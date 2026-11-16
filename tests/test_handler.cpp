@@ -48,7 +48,7 @@ int main() {
   seconds = 0;
   for (auto bad : {"/remind x y", "/remind", "/remind 10", "/remind 99999999999 x"}) {
     auto t = texts(bot.text(bad));
-    expect(seconds == 0 && t.size() == 1 && (t[0].contains("Usage: /remind <s> <text>") || t[0].contains("Usage: /remind <arg1> <arg2>")),
+    expect(seconds == 0 && t.size() == 1 && t[0].contains("Usage: /remind <s> <text>"),
            std::format("usage for '{}': {}", bad, t.empty() ? "" : t[0]));
   }
   bot.text("/page");
@@ -56,11 +56,9 @@ int main() {
   bot.text("/page 3");
   expect(page == 3, "optional present");
   auto t = texts(bot.text("/page 3 4"));
-  expect(page == 3 && t.size() == 1 && (t[0].contains("[p]") || t[0].contains("[arg1]")), "extra words -> usage with [optional]");
+  expect(page == 3 && t.size() == 1 && t[0].contains("Usage: /page [p]"), "extra words -> usage with [optional]");
   t = texts(bot.text("/named x"));
   expect(t.size() == 1 && t[0].contains("Usage: /named <count> <what>"), "usage names the parameters");
-  t = texts(bot.text("/remind"));
-  std::println("coroutine lambda usage: {}", t.empty() ? "" : t[0]);
 
   bot.language("ru");
   t = texts(bot.text("/remind"));

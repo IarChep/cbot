@@ -1,0 +1,49 @@
+export module cbot.config;
+import std;
+import cbot.error;
+import cbot.json;
+import cbot.tg.updates;
+
+export namespace cbot {
+
+enum class run_mode { polling, webhook };
+
+// config.json; every field is optional. Environment variables win over the file, so a file can be
+// shared without secrets. Add your own fields by deriving: struct my : cbot::config { std::int64_t admin = 0; };
+struct config {
+  std::string token = {};                   // or CBOT_TOKEN
+  run_mode mode = run_mode::polling;
+  tg::webhook_config webhook = {};
+  std::string storage = "memory";           // memory | sqlite:<path> | postgres://... | redis://...; or CBOT_STORAGE
+  std::string parse_mode = {};              // "", "HTML", "Markdown", "MarkdownV2": default for every send
+  int dialog_timeout_s = 600;               // ask() and FSM states; 0 = never expire
+  std::string log_level = "info";           // debug | info | warn | error
+  std::string ca_file = {};                 // TLS roots; empty = the platform's
+};
+
+// Throws config_error with a readable message.
+void validate(const config& c);
+
+std::optional<std::string> env_var(std::string_view name);
+
+// The file's text; "{}" when it does not exist but CBOT_TOKEN is set; else config_error naming the path.
+std::string read_config_file(const std::filesystem::path& path,
+                             const std::function<std::optional<std::string>(std::string_view)>& env);
+
+template <std::derived_from<config> T = config>
+T parse_config(std::string_view json_text, const std::function<std::optional<std::string>(std::string_view)>& env) {
+  auto parsed = json::parse<T>(json_text);
+  if (!parsed) throw config_error(std::format("config: {}", parsed.error()));
+  T c = std::move(*parsed);
+  if (auto t = env("CBOT_TOKEN"); t && !t->empty()) c.token = *t;
+  if (auto s = env("CBOT_STORAGE"); s && !s->empty()) c.storage = *s;
+  validate(c);
+  return c;
+}
+
+template <std::derived_from<config> T = config>
+T load_config(const std::filesystem::path& path = "config.json") {
+  return parse_config<T>(read_config_file(path, env_var), env_var);
+}
+
+}  // namespace cbot

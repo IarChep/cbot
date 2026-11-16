@@ -5,16 +5,123 @@ import cbot.tg.api;
 import cbot.bot.context;
 import cbot.bot.router;
 import cbot.bot.queue;
+import cbot.bot.update_info;
 
 namespace cbot {
 
+namespace {
+
+std::optional<std::pair<std::int64_t, std::int64_t>> dialog_key(const tg::update& u) {
+  auto i = inspect(u);
+  if (!i.chat || !i.from) return std::nullopt;
+  return std::pair(i.chat->id, i.from->id);
+}
+
+}  // namespace
+
+// One handler run. It parks in waiters_ while its handler waits in ask().
+struct dispatcher::session final : dialog_hooks {
+  dispatcher* d;
+  context ctx;
+  net::event changed;  // parked again, or finished
+  net::event resume;   // the next update (or a cancellation) is there
+  std::optional<dialog_cancelled::why> cancelled;
+  bool done = false;
+  std::weak_ptr<session> self;
+
+  session(dispatcher& disp, services& s, tg::update u, std::string raw) : d(&disp), ctx(s, std::move(u), std::move(raw)) {}
+
+  key my_key() const { return key(ctx.chat_id(), ctx.user().id); }
+
+  net::task<void> next_update() override {
+    if (cancelled) throw dialog_cancelled(*cancelled);
+    auto k = my_key();
+    d->waiters_[k] = self.lock();
+    resume.reset();
+    changed.set();  // the queue moves on: a parked dialog is not in flight
+    auto timeout = ctx.env().dialog_timeout;
+    bool woke = true;
+    if (timeout.count() > 0)
+      woke = co_await resume.wait(std::chrono::duration_cast<std::chrono::milliseconds>(timeout));
+    else
+      co_await resume.wait();
+    if (!woke) {
+      if (auto it = d->waiters_.find(k); it != d->waiters_.end() && it->second.get() == this) d->waiters_.erase(it);
+      throw dialog_cancelled(dialog_cancelled::why::timeout);
+    }
+    if (cancelled) throw dialog_cancelled(*cancelled);
+  }
+};
+
+dispatcher::~dispatcher() { shutdown(); }
+
 void dispatcher::push(tg::update u, std::string raw) {
   if (stopped_) return;
-  auto key = update_queue::key_of(u);
-  queue_.push(key, [this, u = std::move(u), raw = std::move(raw)]() mutable -> net::task<void> {
-    context ctx(*s_, std::move(u), std::move(raw));
-    co_await root_->dispatch(ctx);
+  auto k = update_queue::key_of(u);
+  queue_.push(k, [this, u = std::move(u), raw = std::move(raw)]() mutable -> net::task<void> {
+    co_await handle(std::move(u), std::move(raw));
   });
+}
+
+void dispatcher::shutdown() {
+  stopped_ = true;
+  for (auto& [k, s] : std::exchange(waiters_, {})) {
+    s->cancelled = dialog_cancelled::why::shutdown;
+    s->resume.set();
+  }
+}
+
+net::task<void> dispatcher::handle(tg::update u, std::string raw) {
+  auto k = dialog_key(u);
+  auto it = k ? waiters_.find(*k) : waiters_.end();
+  if (it == waiters_.end()) {
+    co_await start(std::move(u), std::move(raw));
+    co_return;
+  }
+  auto s = it->second;
+  context c(*s_, u, raw);  // for the root middleware (antiflood, counters see the answer too)
+  co_await root_->dispatch(c, [&](context& ctx) { return answer(s, ctx, std::move(u), std::move(raw)); });
+}
+
+net::task<void> dispatcher::start(tg::update u, std::string raw) {
+  auto s = std::make_shared<session>(*this, *s_, std::move(u), std::move(raw));
+  s->self = s;
+  detail::context_access::set_dialog(s->ctx, s.get());
+  net::spawn([this, s]() -> net::task<void> {
+    co_await root_->dispatch(s->ctx);
+    s->done = true;
+    s->changed.set();
+  });
+  co_await s->changed.wait();  // finished or parked in ask()
+}
+
+net::task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw) {
+  detail::context_access::parse_command(c, root_->bot_username());
+  auto cmd = std::string(c.command());
+  if (!cmd.empty() && cmd == s_->cancel_command) {
+    co_await cancel(s, dialog_cancelled::why::command);
+    co_await c.reply(c.tr("cbot.cancelled"));
+    co_return;
+  }
+  if (!cmd.empty() && root_->has_command(cmd)) {  // any other command ends the dialog, then runs
+    co_await cancel(s, dialog_cancelled::why::command);
+    co_await root_->route(c);
+    co_return;
+  }
+  waiters_.erase(s->my_key());
+  detail::context_access::replace_update(s->ctx, std::move(u), std::move(raw));
+  s->changed.reset();
+  s->resume.set();
+  co_await s->changed.wait();
+  detail::context_access::set_answered(c, s->ctx.answered());  // a press ask() took is already answered
+}
+
+net::task<void> dispatcher::cancel(std::shared_ptr<session> s, dialog_cancelled::why why) {
+  waiters_.erase(s->my_key());
+  s->cancelled = why;
+  s->changed.reset();
+  s->resume.set();
+  co_await s->changed.wait();  // finished (or parked again, if the handler caught it and asked again)
 }
 
 }  // namespace cbot

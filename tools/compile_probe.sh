@@ -12,7 +12,7 @@ out=$(mktemp -d)
 cd "$build" || { echo "build the bot first: (cd bot && cmake --preset ${PRESET:-schannel} && cmake --build --preset ${PRESET:-schannel})"; exit 2; }
 # same flags as the bot's handler modules, minus dependency/output options
 flags=$(ninja -t commands cbot_app | grep -m1 -- '-fmodule-mapper=' | sed 's/^[^ ]* //; s/ -MD.*//')
-prelude=$(find . -name 'cbot.prelude.gcm' | head -1)
+umbrella=$(find . -name 'cbot.gcm' | head -1)
 [ $# -eq 0 ] && set -- $(ls "$here/probes" | sed 's/\.cppm$//')
 for name in "$@"; do
   src="$here/probes/$name.cppm"
@@ -20,9 +20,9 @@ for name in "$@"; do
     type=${name#type:}
     name=$(echo -n "$type" | tr -c 'A-Za-z0-9' '_')
     src="$out/$name.cppm"
-    printf 'export module probe.%s;\nimport cbot.prelude;\nusing namespace cbot::prelude;\nexport %s probe(%s a) { %s b = std::move(a); return b; }\n' "$name" "$type" "$type" "$type" > "$src"
+    printf 'export module probe.%s;\nimport cbot;\nusing namespace cbot;\nexport %s probe(%s a) { %s b = std::move(a); return b; }\n' "$name" "$type" "$type" "$type" > "$src"
   fi
-  printf '$root .\nprobe.%s %s/%s.gcm\ncbot.prelude %s\n' "$name" "$out" "$name" "$prelude" > "$out/$name.modmap"
+  printf '$root .\nprobe.%s %s/%s.gcm\ncbot %s\n' "$name" "$out" "$name" "$umbrella" > "$out/$name.modmap"
   start=$(date +%s)
   eval g++ $flags -fmodules-ts -fmodule-mapper="$out/$name.modmap" -x c++ -ftime-report -o "$out/$name.obj" -c "$src" 2> "$out/$name.time"
   rc=$?

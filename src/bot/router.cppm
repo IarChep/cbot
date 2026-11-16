@@ -134,6 +134,11 @@ class router {
 
   // Runs middleware and the matching rule; errors go to on_error (or the log), never out.
   net::task<void> dispatch(context& ctx);
+  // Same middleware and error handling, `last` instead of rule selection (the dispatcher: answers to ask()).
+  net::task<void> dispatch(context& ctx, std::move_only_function<net::task<void>(context&)> last);
+  // Rule selection and the rule's own middleware, without the root's middleware.
+  net::task<void> route(context& ctx);
+  const std::string& bot_username() const noexcept { return username_; }
 
  protected:
   // A command whose name is only known at run time (cbot::bot's cancel command).
@@ -147,7 +152,6 @@ class router {
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);
   void add_callback_prefix(std::string prefix, std::string type);
-  net::task<void> route(context& ctx);
   net::task<void> run_rule(rule& r, context& ctx);
   net::task<void> report(context& ctx, std::exception_ptr e);
   bool matches(const rule& r, const context& c) const;

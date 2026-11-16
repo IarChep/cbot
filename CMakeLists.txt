@@ -54,7 +54,9 @@ cbot_add(cbot_lib
           src/bot/antiflood.cppm
           src/bot/i18n.cppm
           src/bot/update_info.cppm
-          src/prelude.cppm
+          src/app/config.cppm
+          src/app/bot.cppm
+          src/cbot.cppm
   SOURCES src/net/loop.cpp
           src/http/message.cpp
           src/http/multipart.cpp
@@ -71,6 +73,8 @@ cbot_add(cbot_lib
           src/bot/router.cpp
           src/bot/dispatcher.cpp
           src/testing/fake_bot.cpp
+          src/app/config.cpp
+          src/app/bot.cpp
           src/bot/queue.cpp
           src/bot/filters.cpp
           src/bot/jobs.cpp
@@ -151,6 +155,8 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_router)
   cbot_test(test_handler)
   cbot_test(test_bot)
+  cbot_test(test_dialog)
+  cbot_test(test_config)
   cbot_test(test_bot_api)
   cbot_test(test_queue)
   cbot_test(test_tools)

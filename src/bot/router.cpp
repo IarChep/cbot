@@ -130,11 +130,15 @@ bool router::matches(const rule& r, const context& c) const {
 }
 
 net::task<void> router::dispatch(context& ctx) {
+  co_await dispatch(ctx, [this](context& c) { return route(c); });
+}
+
+net::task<void> router::dispatch(context& ctx, std::move_only_function<net::task<void>(context&)> last) {
   std::exception_ptr failure;
   try {
     next::chain ch;
     for (auto& m : scope_->mw) ch.mw.push_back(&m);
-    ch.last = [this, &ctx] { return route(ctx); };
+    ch.last = [&last, &ctx] { return last(ctx); };
     ch.c = &ctx;
     co_await next::run(ch, 0);
   } catch (...) {
@@ -186,6 +190,12 @@ net::task<void> router::run_rule(rule& r, context& ctx) {
 }
 
 net::task<void> router::report(context& ctx, std::exception_ptr e) {
+  try {
+    std::rethrow_exception(e);
+  } catch (const dialog_cancelled&) {
+    co_return;  // a dialog that ended without an answer is not a failure
+  } catch (...) {
+  }
   if (!on_error_) {
     log::exception(e);
     co_return;

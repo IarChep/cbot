@@ -1,9 +1,9 @@
 import std;
-import cbot.prelude;
+import cbot;
 import cbot.bot.queue;
 import cbot.testing;
 
-using namespace cbot::prelude;
+using namespace cbot;
 using namespace std::chrono_literals;
 using cbot::update_queue;
 

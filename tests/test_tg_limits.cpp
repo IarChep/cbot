@@ -1,9 +1,9 @@
 import std;
-import cbot.prelude;
+import cbot;
 import cbot.testing;
 import cbot.testing.tg;
 
-using namespace cbot::prelude;
+using namespace cbot;
 using namespace std::chrono_literals;
 using clk = cbot::net::clock;
 

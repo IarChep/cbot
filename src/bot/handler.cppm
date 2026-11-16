@@ -128,7 +128,7 @@ std::string param_list() {
     if (i > 0) {
       using P = [:std::meta::type_of(p):];
       using T = std::remove_cvref_t<P>;
-      // GCC 16 gives no names for some lambdas (coroutines among them): then arg1, arg2, ...
+      // an unnamed parameter is shown as arg1, arg2, ...
       std::string name = std::format("arg{}", i);
       if constexpr (std::meta::has_identifier(p)) name = std::meta::identifier_of(p);
       if (!out.empty()) out += ' ';

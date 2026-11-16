@@ -41,15 +41,17 @@ std::string html(std::string_view text) {
 
 // ---- context ----
 
-context::context(services& s, tg::update u, std::string raw)
-    : s_(&s), upd_(std::move(u)), raw_(std::move(raw)), info_(inspect(upd_)) {}
+context::context(services& s, tg::update u, std::string raw) : s_(&s), raw_(std::move(raw)) {
+  upd_.push_back(std::move(u));
+  info_ = inspect(upd_.back());
+}
 
 context::~context() = default;
 
 void context::replace_update(tg::update u, std::string raw) {
-  upd_ = std::move(u);
+  upd_.push_back(std::move(u));
   raw_ = std::move(raw);
-  info_ = inspect(upd_);
+  info_ = inspect(upd_.back());
   command_.clear();
   args_.clear();
   answered_ = false;
@@ -78,8 +80,9 @@ std::string_view context::text() const noexcept {
 void context::parse_command(std::string_view bot_username) {
   command_.clear();
   args_.clear();
-  if (!upd_.message || !upd_.message->text) return;
-  std::string_view t = *upd_.message->text;
+  auto& u = upd_.back();
+  if (!u.message || !u.message->text) return;
+  std::string_view t = *u.message->text;
   if (!t.starts_with('/')) return;
   auto end = t.find_first_of(" \n");
   auto head = t.substr(1, end == t.npos ? t.npos : end - 1);
@@ -188,6 +191,21 @@ net::task<void> context::answer(std::string toast, bool alert) {
 net::task<void> context::edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
   tg::sent_message target(api(), msg());  // lives in this frame while the edit runs
   co_await target.edit_text(std::move(text), std::move(keyboard));
+}
+
+namespace {
+struct choice {
+  static constexpr std::string_view callback_prefix = "cbot.choice";
+  std::size_t i = 0;
+};
+}  // namespace
+
+net::task<std::size_t> context::choose(std::string question, std::vector<std::string> options) {
+  tg::keyboard kb;
+  for (std::size_t i = 0; i < options.size(); ++i) kb.row().button(std::move(options[i]), choice{i});
+  ask_options<choice> opts;
+  opts.keyboard = kb.build();
+  co_return (co_await ask<choice>(std::move(question), std::move(opts))).i;
 }
 
 std::string context::fsm_key() const { return std::format("fsm:{}:{}", chat_id(), user().id); }

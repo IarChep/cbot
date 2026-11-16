@@ -20,6 +20,41 @@ namespace detail {
 struct context_access;
 }
 
+// Thrown into a handler waiting in ask() when the dialog ends without an answer. Not an error:
+// uncaught, it just ends the handler (on_error is not called).
+struct dialog_cancelled : error {
+  enum class why { command, timeout, shutdown } reason;
+  explicit dialog_cancelled(why w)
+      : error(w == why::command ? "dialog cancelled by a command"
+              : w == why::timeout ? "dialog timed out"
+                                  : "dialog cancelled: the bot is stopping"),
+        reason(w) {}
+};
+
+// How ask() waits for the next update of its (chat, user); implemented by the dispatcher.
+class dialog_hooks {
+ public:
+  virtual net::task<void> next_update() = 0;  // the context now shows it; throws dialog_cancelled
+
+ protected:
+  ~dialog_hooks() = default;
+};
+
+template <class T>
+struct ask_options {
+  std::function<bool(const T&)> check = {};  // between(1, 150), not_empty(), or your own
+  std::string retry = {};                    // sent on a wrong answer; empty = tr("cbot.retry")
+  std::variant<std::monostate, tg::inline_keyboard_markup, tg::reply_keyboard_markup, tg::reply_keyboard_remove,
+               tg::force_reply>
+      keyboard = {};                          // shown with the question
+};
+
+// Checks for ask_options::check.
+inline constexpr auto between = [](auto lo, auto hi) {
+  return [lo, hi](const auto& v) { return lo <= v && v <= hi; };
+};
+inline constexpr auto not_empty = [] { return [](const auto& v) { return !v.empty(); }; };
+
 // The part of cbot::bot that handlers reach through c.bot(): the class bot itself lives in module
 // cbot.app, which depends on this one.
 class bot_base {
@@ -48,6 +83,7 @@ struct services {
   jobs_t* jobs = nullptr;
   bot_base* owner = nullptr;
   std::chrono::seconds dialog_timeout{600};   // ask() and FSM states; 0 = forever
+  std::string cancel_command = "cancel";      // ends a running ask(); "" = only other commands do
 };
 
 // What reply() can show under a message; keyboard / reply_keyboard / remove_keyboard() convert.
@@ -98,7 +134,7 @@ class context {
   context& operator=(const context&) = delete;
   ~context();
 
-  const tg::update& update() const noexcept { return upd_; }
+  const tg::update& update() const noexcept { return upd_.back(); }
   std::string_view raw() const noexcept { return raw_; }  // the update as Telegram sent it
   std::string_view kind() const noexcept { return info_.kind; }  // "message", "callback_query", ...
 
@@ -112,7 +148,7 @@ class context {
   const tg::chat& chat() const;
   std::int64_t chat_id() const { return chat().id; }
   const tg::callback_query* callback() const noexcept {
-    return upd_.callback_query ? &*upd_.callback_query : nullptr;
+    return upd_.back().callback_query ? &*upd_.back().callback_query : nullptr;
   }
   std::string_view text() const noexcept;     // message text, else caption; "" for a button press
   std::string_view command() const noexcept { return command_; }  // "ping" for "/ping@me a b"
@@ -148,6 +184,17 @@ class context {
   // Stops a button's spinner (optionally with a toast / alert); done automatically if not called.
   net::task<void> answer(std::string toast = {}, bool alert = false);
   bool answered() const noexcept { return answered_; }
+
+  // --- dialogs: the handler waits for the user's next message (or button press) ---
+  // T: std::string (text), integers / double (the whole text parsed), tg::message (any message), or a
+  // button data struct (keyboard::button(text, T{...}); the press is answered). A wrong answer gets
+  // `retry` and the question stays open. Afterwards c.msg() / c.text() show the answer; references
+  // taken earlier stay valid. /cancel (bot_base::cancel_command), another registered command or
+  // services::dialog_timeout throw dialog_cancelled into the handler.
+  template <class T = std::string>
+  net::task<T> ask(std::string question, ask_options<T> opts = {});
+  // Inline buttons, one per option; the index of the pressed one.
+  net::task<std::size_t> choose(std::string question, std::vector<std::string> options);
 
   // Text in the user's language: the bot's texts, then cbot's built-in ones.
   template <class... A>
@@ -214,14 +261,18 @@ class context {
       return std::format("{}:{}:{}", scope, id, typeid(T).name());
   }
 
+  template <class T>
+  std::optional<T> answer_of();
+
   services* s_;
-  tg::update upd_;
+  std::deque<tg::update> upd_;  // a dialog's updates: references into earlier ones stay valid
   std::string raw_;
   update_info info_;
   std::string command_, args_;
   bool answered_ = false;
   std::optional<fsm_record> fsm_;  // loaded once per update
   std::unordered_map<std::type_index, std::any> data_;
+  dialog_hooks* dialog_ = nullptr;
 };
 
 namespace detail {
@@ -229,8 +280,53 @@ namespace detail {
 struct context_access {
   static void parse_command(context& c, std::string_view bot_username) { c.parse_command(bot_username); }
   static void replace_update(context& c, tg::update u, std::string raw) { c.replace_update(std::move(u), std::move(raw)); }
+  static void set_dialog(context& c, dialog_hooks* d) { c.dialog_ = d; }
+  static void set_answered(context& c, bool a) { c.answered_ = a; }
 };
 }  // namespace detail
+
+// ---- ask ----
+
+template <class T>
+std::optional<T> context::answer_of() {
+  auto& u = upd_.back();
+  if constexpr (std::same_as<T, tg::message>) {
+    if (u.message) return *u.message;
+    return std::nullopt;
+  } else if constexpr (std::same_as<T, std::string>) {
+    if (u.message && u.message->text) return *u.message->text;
+    return std::nullopt;
+  } else if constexpr (std::integral<T> || std::floating_point<T>) {
+    if (!u.message || !u.message->text) return std::nullopt;
+    std::string_view t = *u.message->text;
+    auto b = t.find_first_not_of(" \n");
+    if (b == t.npos) return std::nullopt;
+    t = t.substr(b, t.find_last_not_of(" \n") - b + 1);
+    T v{};
+    auto [p, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
+    if (ec != std::errc() || p != t.data() + t.size()) return std::nullopt;
+    return v;
+  } else {
+    static_assert(json::serializable<T> && std::is_class_v<T>,
+                  "ask<T>: T must be std::string, a number, tg::message or a button data struct");
+    if (!u.callback_query) return std::nullopt;
+    return tg::decode_callback<T>(u.callback_query->data.value_or(""));
+  }
+}
+
+template <class T>
+net::task<T> context::ask(std::string question, ask_options<T> opts) {
+  if (!has_chat() || !has_user()) throw cbot::error("ask needs a chat and a user");
+  if (!dialog_) throw cbot::error("ask needs a running bot (or testing::fake_bot)");
+  co_await reply(std::move(question), std::move(opts.keyboard));
+  for (;;) {
+    co_await dialog_->next_update();
+    auto v = answer_of<T>();
+    if (callback() && v) co_await answer();
+    if (v && (!opts.check || opts.check(*v))) co_return std::move(*v);
+    co_await reply(opts.retry.empty() ? tr("cbot.retry") : opts.retry);
+  }
+}
 
 // ---- fsm templates ----
 
