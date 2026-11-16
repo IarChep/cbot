@@ -1,0 +1,96 @@
+import std;
+import cbot.error;
+import cbot.net;
+import cbot.storage;
+import cbot.storage.memory;
+#ifdef CBOT_WITH_SQLITE
+import cbot.storage.sqlite;
+#endif
+import cbot.testing;
+
+using namespace cbot;
+using storage::sql_value;
+
+struct counter {
+  int n = 0;
+};
+
+net::task<void> kv_suite(storage::kv_store& kv, std::string name) {
+  co_await kv.set("a", "1");
+  expect(co_await kv.get("a") == "1", name + " kv_basic: get");
+  expect(co_await kv.remove("a"), name + " kv_basic: remove existing");
+  expect(!(co_await kv.get("a")), name + " kv_basic: gone");
+  expect(!(co_await kv.remove("a")), name + " kv_basic: remove missing");
+
+  co_await kv.set("u:1", "{}");
+  co_await kv.set("u:2", "{}");
+  co_await kv.set("v:1", "{}");
+  auto u = co_await kv.scan("u:");
+  expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", name + " kv_scan");
+
+  co_await storage::set(kv, "c", counter{3});
+  auto c = co_await storage::get<counter>(kv, "c");
+  expect(c && c->n == 3, name + " kv_typed");
+  expect(!(co_await storage::get<counter>(kv, "missing")), name + " kv_typed missing");
+}
+
+#ifdef CBOT_WITH_SQLITE
+net::task<void> sql_suite(storage::sql_database& db) {
+  co_await db.query("CREATE TABLE t(a INTEGER, b TEXT)");
+  auto ins = co_await db.query("INSERT INTO t VALUES(?, ?)", {std::int64_t{1}, std::string("x")});
+  expect(ins.affected == 1, "sql insert affected");
+  auto r = co_await db.query("SELECT a, b FROM t");
+  expect(r.columns == std::vector<std::string>{"a", "b"}, "sql_query: columns");
+  expect(r.rows.size() == 1 && r.rows[0] == std::vector<sql_value>{std::int64_t{1}, std::string("x")}, "sql_query: row");
+
+  try {
+    co_await db.transaction([](storage::sql_database& tx) -> net::task<void> {
+      co_await tx.query("INSERT INTO t VALUES(2, 'y')");
+      throw std::runtime_error("abort");
+    });
+    expect(false, "sql_rollback: exception propagates");
+  } catch (const std::runtime_error&) {
+  }
+  auto cnt = co_await db.query("SELECT count(*) FROM t");
+  expect(cnt.rows[0][0] == sql_value{std::int64_t{1}}, "sql_rollback: insert undone");
+
+  co_await db.transaction([](storage::sql_database& tx) -> net::task<void> {
+    co_await tx.query("INSERT INTO t VALUES(3, NULL)");
+  });
+  auto nul = co_await db.query("SELECT b FROM t WHERE a = 3");
+  expect(nul.rows.size() == 1 && std::holds_alternative<std::monostate>(nul.rows[0][0]), "sql commit + NULL");
+
+  bool threw = false;
+  try {
+    co_await db.query("SELEC 1");
+  } catch (const storage_error&) {
+    threw = true;
+  }
+  expect(threw, "sql_error");
+
+  threw = false;
+  try {
+    co_await db.query("SELECT 1; DELETE FROM t");
+  } catch (const storage_error&) {
+    threw = true;
+  }
+  expect(threw, "multiple statements rejected");
+}
+#endif
+
+int main() {
+  net::event_loop loop;
+  auto mem = storage::make_memory_kv();
+  loop.run(kv_suite(*mem, "memory"));
+#ifdef CBOT_WITH_SQLITE
+  auto path = std::filesystem::temp_directory_path() / "cbot_test.db";
+  std::filesystem::remove(path);
+  {
+    auto db = storage::open_sqlite(path);
+    loop.run(kv_suite(*db, "sqlite"));
+    loop.run(sql_suite(*db));
+  }
+  std::filesystem::remove(path);
+#endif
+  return finish();
+}

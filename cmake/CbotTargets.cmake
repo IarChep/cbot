@@ -1,0 +1,63 @@
+# Declarative helpers: add files/libs to a target only when the given tags hold.
+#
+#   cbot_add(cbot_lib WHEN windows
+#            MODULES src/net/win/iocp.cppm          # C++ module interface units
+#            SOURCES src/net/win/loop_iocp.cpp      # implementation units / plain sources
+#            LIBS    ws2_32 mswsock                 # linked PUBLIC (INTERFACE for interface targets)
+#            DEFINES SOME_MACRO=1)                  # compile definitions, same visibility
+#
+#   cbot_test(test_tls LABELS network)              # tests/test_tls.cpp + ctest entry
+#   cbot_test(test_storage WHEN sqlite)
+#   cbot_test(test_png LIBS cbot_app)             # extra libraries
+include_guard(GLOBAL)
+
+function(_cbot_visibility target out)
+  get_target_property(type ${target} TYPE)
+  if(type STREQUAL "INTERFACE_LIBRARY")
+    set(${out} INTERFACE PARENT_SCOPE)
+  else()
+    set(${out} PUBLIC PARENT_SCOPE)
+  endif()
+endfunction()
+
+function(cbot_add target)
+  cmake_parse_arguments(A "" "" "WHEN;MODULES;SOURCES;LIBS;DEFINES" ${ARGN})
+  cbot_has(ok ${A_WHEN})
+  if(NOT ok)
+    return()
+  endif()
+  _cbot_visibility(${target} vis)
+  if(A_MODULES)
+    target_sources(${target} PUBLIC FILE_SET CXX_MODULES FILES ${A_MODULES})
+  endif()
+  if(A_SOURCES)
+    target_sources(${target} PRIVATE ${A_SOURCES})
+  endif()
+  if(A_LIBS)
+    target_link_libraries(${target} ${vis} ${A_LIBS})
+  endif()
+  if(A_DEFINES)
+    target_compile_definitions(${target} ${vis} ${A_DEFINES})
+  endif()
+endfunction()
+
+function(cbot_test name)
+  cmake_parse_arguments(T "" "" "WHEN;LABELS;LIBS" ${ARGN})
+  cbot_has(ok ${T_WHEN})
+  if(NOT ok)
+    return()
+  endif()
+  add_executable(${name} tests/${name}.cpp)
+  target_link_libraries(${name} PRIVATE cbot_testing ${T_LIBS})
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" LABELS "${T_LABELS}")
+endfunction()
+
+# cbot_find(<var> WHEN <tags>... NAMES <names>...): find_library(REQUIRED) only when the tags hold.
+function(cbot_find var)
+  cmake_parse_arguments(F "" "" "WHEN;NAMES" ${ARGN})
+  cbot_has(ok ${F_WHEN})
+  if(ok)
+    find_library(${var} NAMES ${F_NAMES} REQUIRED)
+  endif()
+endfunction()

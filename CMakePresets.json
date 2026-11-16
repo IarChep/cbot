@@ -1,0 +1,32 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      }
+    },
+    { "name": "schannel", "inherits": "base", "cacheVariables": { "CBOT_TLS": "schannel" } },
+    { "name": "openssl",  "inherits": "base", "cacheVariables": { "CBOT_TLS": "openssl" } },
+    { "name": "mbedtls",  "inherits": "base", "cacheVariables": { "CBOT_TLS": "mbedtls" } },
+    { "name": "wolfssl",  "inherits": "base", "cacheVariables": { "CBOT_TLS": "wolfssl" } }
+  ],
+  "buildPresets": [
+    { "name": "schannel", "configurePreset": "schannel" },
+    { "name": "openssl",  "configurePreset": "openssl" },
+    { "name": "mbedtls",  "configurePreset": "mbedtls" },
+    { "name": "wolfssl",  "configurePreset": "wolfssl" }
+  ],
+  "testPresets": [
+    { "name": "schannel", "configurePreset": "schannel", "output": { "outputOnFailure": true } },
+    { "name": "openssl",  "configurePreset": "openssl",  "output": { "outputOnFailure": true } },
+    { "name": "mbedtls",  "configurePreset": "mbedtls",  "output": { "outputOnFailure": true } },
+    { "name": "wolfssl",  "configurePreset": "wolfssl",  "output": { "outputOnFailure": true } }
+  ]
+}
