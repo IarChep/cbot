@@ -11,11 +11,19 @@ class api;  // defined in :core (same module)
 // changes nothing ("message is not modified") is not an error.
 class sent_message {
  public:
-  sent_message(api& a, message m) : api_(&a), target_(chat_target{m.chat.id, m.message_id}), msg_(std::move(m)) {}
-  sent_message(api& a, std::string inline_message_id) : api_(&a), target_(std::move(inline_message_id)) {}
+  // Special members live in api.cpp: a bot module holding a sent_message never compiles tg::message's.
+  sent_message(api& a, message m);
+  sent_message(api& a, std::string inline_message_id);
+  sent_message(const sent_message&);
+  sent_message(sent_message&&) noexcept;
+  sent_message& operator=(const sent_message&);
+  sent_message& operator=(sent_message&&) noexcept;
+  ~sent_message();
 
-  // Latest known state (refreshed by edits that return the message; empty for inline messages).
-  const std::optional<message>& msg() const noexcept { return msg_; }
+  // Latest known state (refreshed by edits that return the message); nullptr for inline messages.
+  const message* msg() const noexcept { return msg_.get(); }
+  const message& operator*() const;  // std::logic_error for inline messages
+  const message* operator->() const { return &**this; }
 
   net::task<void> edit_text(std::string text, std::optional<inline_keyboard_markup> keyboard = {});
   net::task<void> edit_caption(std::string caption, std::optional<inline_keyboard_markup> keyboard = {});
@@ -36,7 +44,7 @@ class sent_message {
 
   api* api_;
   std::variant<chat_target, std::string> target_;
-  std::optional<message> msg_;
+  std::shared_ptr<const message> msg_;
 };
 
 }  // namespace cbot::tg

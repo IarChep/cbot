@@ -7,6 +7,7 @@ import cbot.json;
 import cbot.http.client;
 import cbot.tg.methods;
 import :sent_message;
+import :methods;
 
 export namespace cbot::tg {
 
@@ -43,11 +44,13 @@ struct rate_limits {
   std::chrono::milliseconds group_interval{3000};  // chats with negative ids and @channels
 };
 
-// Every Bot API method, three ways:
-//   co_await api(tg::send_message{.chat_id = id, .text = "hi"});   // result type from the struct
-//   co_await api.send_message({.chat_id = id, .text = "hi"});       // generated short call
-//   co_await api.send(tg::send_photo{...});                         // -> sent_message (editable)
-class api : public api_methods<api> {
+// Every Bot API method:
+//   co_await api.send_message({.chat_id = id, .text = "hi"});       // short call; Message -> sent_message
+//   co_await api.send(tg::send_photo{...});                         // same, picked by the params type
+//   co_await api(tg::send_message{.chat_id = id, .text = "hi"});   // generic: result type from the struct.
+// The generic call instantiates JSON code and returns tg::message by value in the caller's module, which
+// costs minutes of compile time there; short calls are compiled once, in the library.
+class api : public api_methods {
  public:
   api(std::string token, transport t) : token_(std::move(token)), transport_(std::move(t)) {}
 
@@ -67,19 +70,7 @@ class api : public api_methods<api> {
     return call<typename P::result_type>(P::method, params);
   }
 
-  // Any method that returns a Message, wrapped so the message can be edited later.
-  template <api_params P>
-    requires std::same_as<typename P::result_type, message>
-  net::task<sent_message> send(const P& params) {
-    return wrap_sent(call<message>(P::method, params));
-  }
-
-  // Albums: 2..10 items, else std::invalid_argument before anything is sent (hides the generated call).
-  net::task<std::vector<message>> send_media_group(const tg::send_media_group& p) {
-    if (p.media.size() < 2 || p.media.size() > 10)
-      throw std::invalid_argument(std::format("sendMediaGroup: needs 2..10 items, got {}", p.media.size()));
-    return (*this)(p);
-  }
+  using api_methods::send;
 
   // --- receiving files ---
   net::task<std::string> download(std::string file_id);
@@ -92,6 +83,11 @@ class api : public api_methods<api> {
   net::task<http::response> send(http::request r) { return transport_(std::move(r)); }
 
  private:
+  friend class api_methods;
+  template <api_params P>
+  net::task<sent_message> send_impl(const P& params) {
+    return wrap_sent(call<message>(P::method, params));
+  }
   template <class R>
   net::task<R> perform(std::string method, http::request req, std::optional<net::clock::time_point> not_before = {});
   // Reserves a send slot for `method` (to `chat`, if known); nullopt = not rate limited.

@@ -3,5 +3,6 @@
 export module cbot.tg.api;
 export import :core;
 export import :sent_message;
+export import :methods;
 export import :keyboard;
 export import cbot.tg.methods;  // every Bot API method (params structs) and, through it, every type

@@ -3,7 +3,10 @@
 (https://github.com/PaulSonOfLars/telegram-bot-api-spec):
 
   src/tg/gen/types.cppm    module cbot.tg.types    every type
-  src/tg/gen/methods.cppm  module cbot.tg.methods  every method as a params struct + api_methods<Api>
+  src/tg/gen/methods.cppm      module cbot.tg.methods     every method as a params struct
+  src/tg/gen/api_methods.cppm  partition cbot.tg.api:methods  api.send_message({...}) & co, declared
+  src/tg/gen/methods.cpp       module cbot.tg.api          ...and defined here, so every method's JSON is
+                                                           instantiated once, in the library
 
   python tools/gen_botapi.py [spec.json | URL]      (run from lib/)
 
@@ -200,8 +203,7 @@ class Gen:
             if t in self.wrapped:
                 v = self.variant_of(t)
                 out.append(f'// {first_sentence(self.types[t].get("description"))}')
-                out.append(f'struct {snake(t)} : {v} {{\n  using json_variant = {v};\n'
-                           f'  using json_variant::json_variant;\n}};')
+                out.append(f'struct {snake(t)} : {v} {{\n  using variant::variant;\n}};')
             else:
                 out.append(self.struct(t))
             out.append('')
@@ -211,9 +213,9 @@ class Gen:
     def methods_module(self):
         methods = self.spec['methods']
         type_names = {snake(t) for t in self.types}
-        out = [self.header(), 'export module cbot.tg.methods;', 'import std;', 'import cbot.net;',
+        out = [self.header(), 'export module cbot.tg.methods;', 'import std;',
                'export import cbot.tg.types;', '', 'export namespace cbot::tg {', '']
-        shortcuts = []
+        self.shortcuts = []  # (snake name, result type, has fields, all fields optional)
         for name, m in methods.items():
             sname = snake(name)
             if sname in type_names:
@@ -227,15 +229,48 @@ class Gen:
             del self.types[name]
             out.append('')
             all_optional = all(not f['required'] for f in m.get('fields', []))
-            if not m.get('fields'):
-                shortcuts.append(f'  net::task<{result}> {sname}() {{ return self()(tg::{sname}{{}}); }}')
-            else:
-                default = ' = {}' if all_optional else ''
-                shortcuts.append(f'  net::task<{result}> {sname}(tg::{sname} p{default}) {{ return self()(p); }}')
-        out.append('// Short calls, mixed into tg::api: api.send_message({...}) is api(tg::send_message{...}).')
-        out.append('template <class Api>\nstruct api_methods {')
-        out += shortcuts
-        out.append('\n private:\n  Api& self() { return static_cast<Api&>(*this); }\n};')
+            self.shortcuts.append((sname, result, bool(m.get('fields')), all_optional))
+        out.append('}  // namespace cbot::tg')
+        return '\n'.join(out) + '\n'
+
+    # Short calls are plain member functions defined in methods.cpp: a bot module calling
+    # api.send_message({...}) instantiates no JSON code and never handles a tg::message by value
+    # (Message results come back as sent_message), which keeps its compile time in seconds.
+    @staticmethod
+    def returns(result):
+        return 'sent_message' if result == 'tg::message' else result
+
+    def api_methods_module(self):
+        out = [self.header(), 'export module cbot.tg.api:methods;', 'import std;', 'import cbot.net;',
+               'import cbot.tg.methods;', 'import :sent_message;', '', 'export namespace cbot::tg {', '',
+               '// Every Bot API method as api.<method>({...}); methods returning a Message return sent_message.',
+               'class api_methods {', ' public:']
+        for sname, result, has_fields, all_optional in self.shortcuts:
+            args = f'tg::{sname} p{" = {}" if all_optional else ""}' if has_fields else ''
+            out.append(f'  net::task<{self.returns(result)}> {sname}({args});')
+        out.append('\n  // Same as the short call, chosen by the params type (generic code: context::reply(P)).')
+        for sname, result, has_fields, _ in self.shortcuts:
+            if result == 'tg::message':
+                out.append(f'  net::task<sent_message> send(tg::{sname} p);')
+        out.append('\n protected:\n  api_methods() = default;\n};\n\n}  // namespace cbot::tg')
+        return '\n'.join(out) + '\n'
+
+    def methods_impl(self):
+        out = [self.header(), 'module cbot.tg.api;', 'import std;', 'import cbot.net;', '',
+               'namespace cbot::tg {', '']
+        for sname, result, has_fields, _ in self.shortcuts:
+            args = f'tg::{sname} p' if has_fields else ''
+            arg = 'p' if has_fields else f'tg::{sname}{{}}'
+            check = ''
+            if sname == 'send_media_group':  # Telegram's limit, checked before anything is sent
+                check = ('  if (p.media.size() < 2 || p.media.size() > 10)\n'
+                         '    throw std::invalid_argument(std::format("sendMediaGroup: needs 2..10 items, got {}", '
+                         'p.media.size()));\n')
+            call = (f'static_cast<api&>(*this).send_impl({arg})' if result == 'tg::message'
+                    else f'static_cast<api&>(*this)({arg})')
+            out.append(f'net::task<{self.returns(result)}> api_methods::{sname}({args}) {{\n{check}  return {call};\n}}')
+            if result == 'tg::message':
+                out.append(f'net::task<sent_message> api_methods::send(tg::{sname} p) {{ return {sname}(std::move(p)); }}')
         out.append('\n}  // namespace cbot::tg')
         return '\n'.join(out) + '\n'
 
@@ -255,6 +290,8 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'types.cppm').write_text(g.types_module(), encoding='utf-8', newline='\n')
     (OUT / 'methods.cppm').write_text(g.methods_module(), encoding='utf-8', newline='\n')
+    (OUT / 'api_methods.cppm').write_text(g.api_methods_module(), encoding='utf-8', newline='\n')
+    (OUT / 'methods.cpp').write_text(g.methods_impl(), encoding='utf-8', newline='\n')
     print(f'{spec["version"]}: {len(g.types)} types ({len(g.indirect)} shared_ptr fields), '
           f'{len(spec["methods"])} methods -> {OUT}')
     for t, f in sorted(g.indirect):

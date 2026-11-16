@@ -3035,8 +3035,7 @@ struct rich_text_reference_link {
 
 // This object represents a rich formatted text.
 struct rich_text : std::variant<std::string, std::vector<tg::rich_text>, tg::rich_text_bold, tg::rich_text_italic, tg::rich_text_underline, tg::rich_text_strikethrough, tg::rich_text_spoiler, tg::rich_text_date_time, tg::rich_text_text_mention, tg::rich_text_subscript, tg::rich_text_superscript, tg::rich_text_marked, tg::rich_text_code, tg::rich_text_custom_emoji, tg::rich_text_mathematical_expression, tg::rich_text_url, tg::rich_text_email_address, tg::rich_text_phone_number, tg::rich_text_bank_card_number, tg::rich_text_ton_address, tg::rich_text_mention, tg::rich_text_hashtag, tg::rich_text_cashtag, tg::rich_text_bot_command, tg::rich_text_button, tg::rich_text_anchor, tg::rich_text_anchor_link, tg::rich_text_reference, tg::rich_text_reference_link> {
-  using json_variant = std::variant<std::string, std::vector<tg::rich_text>, tg::rich_text_bold, tg::rich_text_italic, tg::rich_text_underline, tg::rich_text_strikethrough, tg::rich_text_spoiler, tg::rich_text_date_time, tg::rich_text_text_mention, tg::rich_text_subscript, tg::rich_text_superscript, tg::rich_text_marked, tg::rich_text_code, tg::rich_text_custom_emoji, tg::rich_text_mathematical_expression, tg::rich_text_url, tg::rich_text_email_address, tg::rich_text_phone_number, tg::rich_text_bank_card_number, tg::rich_text_ton_address, tg::rich_text_mention, tg::rich_text_hashtag, tg::rich_text_cashtag, tg::rich_text_bot_command, tg::rich_text_button, tg::rich_text_anchor, tg::rich_text_anchor_link, tg::rich_text_reference, tg::rich_text_reference_link>;
-  using json_variant::json_variant;
+  using variant::variant;
 };
 
 // This object represents a button in a RichMessage.

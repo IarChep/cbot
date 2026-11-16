@@ -82,7 +82,7 @@ int main() {
     expect(ok && ft.requests[1].body.contains(R"("scope":{"type":"all_private_chats"})"),
            std::format("short call writes the union tag: {}", ft.requests[1].body));
     auto m = loop.run(api.send_dice({.chat_id = 5}));
-    expect(m.dice && m.dice->value == 4, "short call returns the result type");
+    expect(m->dice && m->dice->value == 4, "short call returns sent_message for Message results");
   }
   return finish();
 }

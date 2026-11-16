@@ -88,6 +88,20 @@ net::task<sent_message> api::wrap_sent(net::task<message> t) { co_return sent_me
 
 // ---- sent_message ----
 
+sent_message::sent_message(api& a, message m)
+    : api_(&a), target_(chat_target{m.chat.id, m.message_id}), msg_(std::make_shared<const message>(std::move(m))) {}
+sent_message::sent_message(api& a, std::string inline_message_id) : api_(&a), target_(std::move(inline_message_id)) {}
+sent_message::sent_message(const sent_message&) = default;
+sent_message::sent_message(sent_message&&) noexcept = default;
+sent_message& sent_message::operator=(const sent_message&) = default;
+sent_message& sent_message::operator=(sent_message&&) noexcept = default;
+sent_message::~sent_message() = default;
+
+const message& sent_message::operator*() const {
+  if (!msg_) throw std::logic_error("sent_message: an inline message has no Message");
+  return *msg_;
+}
+
 template <class P>
 P sent_message::targeted() const {
   P p{};
@@ -111,7 +125,7 @@ net::task<void> sent_message::edit(P params) {
     co_return;  // same content: nothing to do
   }
   if (result.starts_with('{')) {
-    if (auto m = json::parse<message>(result)) msg_ = std::move(*m);
+    if (auto m = json::parse<message>(result)) msg_ = std::make_shared<const message>(std::move(*m));
   }
 }
 

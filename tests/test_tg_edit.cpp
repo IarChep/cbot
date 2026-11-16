@@ -105,6 +105,12 @@ int main() {
     tg::api api("T", ft.make());
     auto sm = loop.run(api.send(tg::send_message{.chat_id = 5, .text = "hi"}));
     expect(sm.msg() && sm.msg()->message_id == 7, "send() returns sent_message");
+    expect(sm->message_id == 7 && (*sm).chat.id == 5, "sent_message: operator-> and operator*");
+    auto copy = sm;
+    expect(copy.msg() == sm.msg(), "sent_message: copies share the message");
+    tg::sent_message inl(api, std::string("inline-1"));
+    expect(inl.msg() == nullptr, "sent_message: inline has no message");
+    expect_throws<std::logic_error>([&] { (void)*inl; }, "sent_message: *inline throws");
     loop.run(api.answer_callback_query({.callback_query_id = "q1", .text = "done"}));
     expect(ft.requests.at(1).target == "/botT/answerCallbackQuery" &&
                ft.requests.at(1).body.contains(R"("callback_query_id":"q1")"),

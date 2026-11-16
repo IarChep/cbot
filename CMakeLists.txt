@@ -32,6 +32,7 @@ cbot_add(cbot_lib
           src/tg/gen/types.cppm
           src/tg/gen/methods.cppm
           src/tg/sent_message.cppm
+          src/tg/gen/api_methods.cppm
           src/tg/keyboard.cppm
           src/tg/api_core.cppm
           src/tg/api.cppm
@@ -50,6 +51,7 @@ cbot_add(cbot_lib
           src/http/client.cpp
           src/http/server.cpp
           src/tg/api.cpp
+          src/tg/gen/methods.cpp
           src/tg/updates.cpp
           src/storage/redis.cpp
           src/bot/context.cpp
