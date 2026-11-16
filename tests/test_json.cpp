@@ -28,6 +28,27 @@ struct outer {
   std::shared_ptr<const inner> next;
   raw_json extra;
 };
+// discriminator under another key (ChatMember style)
+struct owner_m {
+  static constexpr std::string_view json_type = "creator";
+  static constexpr std::string_view json_tag = "status";
+  std::int64_t id = 0;
+};
+struct left_m {
+  static constexpr std::string_view json_type = "left";
+  static constexpr std::string_view json_tag = "status";
+  std::int64_t id = 0;
+};
+// self-recursive union (RichText style): a class derived from its variant
+struct rich;
+struct bold_m {
+  static constexpr std::string_view json_type = "bold";
+  std::shared_ptr<const rich> text;
+};
+struct rich : std::variant<std::string, std::vector<rich>, bold_m> {
+  using json_variant = std::variant<std::string, std::vector<rich>, bold_m>;
+  using json_variant::json_variant;
+};
 struct with_id {
   std::variant<std::int64_t, std::string> chat_id;
   double ratio = 0;
@@ -96,6 +117,26 @@ int main() {
     auto b = cbot::json::parse<with_id>(R"({"chat_id":"@channel","grid":[]})");
     expect(b && std::get<std::string>(b->chat_id) == "@channel", "int/string variant: string");
     expect(cbot::json::serialize(with_id{"@c"}).contains(R"("chat_id":"@c")"), "variant serialize by value");
+  }
+  {
+    using member = std::variant<owner_m, left_m>;
+    auto m = cbot::json::parse<member>(R"({"status":"left","id":4})");
+    expect(m && std::get<left_m>(*m).id == 4, "json_tag: read by status");
+    expect(cbot::json::serialize(member{owner_m{.id = 1}}) == R"({"status":"creator","id":1})", "json_tag: write");
+    expect(cbot::json::serialize(owner_m{.id = 2}) == R"({"status":"creator","id":2})", "tagged struct alone writes tag");
+  }
+  {
+    auto r = cbot::json::parse<rich>(R"(["a",{"type":"bold","text":"b"},[{"type":"bold","text":["c"]}]])");
+    expect(r.has_value(), "rich: parses");
+    if (r) {
+      auto& items = std::get<std::vector<rich>>(*r);
+      expect(items.size() == 3 && std::get<std::string>(items[0]) == "a", "rich: string alternative");
+      expect(std::get<std::string>(*std::get<bold_m>(items[1]).text) == "b", "rich: tagged object alternative");
+      std::visit([](auto&&) {}, *r);  // usable as a variant
+    }
+    expect(cbot::json::serialize(rich{bold_m{std::make_shared<const rich>("x")}}) == R"({"type":"bold","text":"x"})",
+           "rich: write");
+    expect(!cbot::json::parse<rich>("5"), "rich: number matches nothing");
   }
   expect(cbot::json::extract(R"({"ok":true,"result":{"id":5}})", "result") == R"({"id":5})", "extract");
   return finish();

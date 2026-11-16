@@ -11,8 +11,11 @@ import std;
 //  * bool, integers (range-checked), floating point, std::string, enums (enumerator name),
 //    nested structs, std::vector, std::optional / std::shared_ptr (absent or null = empty;
 //    empty ones are not written), raw_json (subtree kept as text)
-//  * std::variant: alternatives with `static constexpr std::string_view json_type` are chosen by
-//    the "type" key (and write it); otherwise by JSON kind (number / string / object / array)
+//  * std::variant: an object goes to the alternative whose `static constexpr std::string_view
+//    json_type` matches its "type" key (or the key named by `json_tag`, e.g. "status"); anything
+//    else (and objects when no alternative is tagged) by JSON kind (number / string / object / array).
+//    A tagged struct always writes its tag. A class with `using json_variant = std::variant<...>`
+//    deriving from it is (de)serialized as that variant (for self-recursive unions).
 //  * unknown keys are ignored; a missing member without default initializer is an error
 //  * a type with `to_json() const` is written as whatever that returns (write-only)
 export namespace cbot::json {
@@ -83,6 +86,15 @@ concept tagged = requires {
   { T::json_type } -> std::convertible_to<std::string_view>;
 };
 
+template <class T>
+consteval std::string_view tag_key() {
+  if constexpr (requires { T::json_tag; }) return T::json_tag;
+  else return "type";
+}
+
+template <class T>
+concept variant_class = requires { typename T::json_variant; } && std::derived_from<T, typename T::json_variant>;
+
 consteval std::string_view key_of(std::meta::info member) {
   auto n = std::meta::identifier_of(member);
   if (n.ends_with('_')) n.remove_suffix(1);
@@ -120,14 +132,17 @@ bool kind_matches(yyjson_val* v) {
 template <class... A>
 void read_variant(yyjson_val* v, std::variant<A...>& out, std::string& path) {
   bool done = false;
-  if constexpr ((tagged<A> && ...)) {
-    if (!yyjson_is_obj(v)) fail(path, "expected object");
-    yyjson_val* t = yyjson_obj_get(v, "type");
-    if (!t || !yyjson_is_str(t)) fail(path, "missing \"type\"");
-    std::string_view type(yyjson_get_str(t), yyjson_get_len(t));
+  if (yyjson_is_obj(v) && (tagged<A> || ...)) {
+    std::string_view type;
     (
         [&] {
-          if (!done && type == A::json_type) {
+          if constexpr (tagged<A>) {
+            if (done) return;
+            constexpr std::string_view key = tag_key<A>();
+            yyjson_val* t = yyjson_obj_getn(v, key.data(), key.size());
+            if (!t || !yyjson_is_str(t)) return;
+            type = std::string_view(yyjson_get_str(t), yyjson_get_len(t));
+            if (type != A::json_type) return;
             A a{};
             read(v, a, path);
             out = std::move(a);
@@ -135,20 +150,22 @@ void read_variant(yyjson_val* v, std::variant<A...>& out, std::string& path) {
           }
         }(),
         ...);
-    if (!done) fail(path, std::format("unknown type \"{}\"", type));
-  } else {
-    (
-        [&] {
+    if (!done) fail(path, type.empty() ? std::string("missing type tag") : std::format("unknown type \"{}\"", type));
+    return;
+  }
+  (
+      [&] {
+        if constexpr (!tagged<A>) {
           if (!done && kind_matches<A>(v)) {
             A a{};
             read(v, a, path);
             out = std::move(a);
             done = true;
           }
-        }(),
-        ...);
-    if (!done) fail(path, std::format("unexpected {}", yyjson_get_type_desc(v)));
-  }
+        }
+      }(),
+      ...);
+  if (!done) fail(path, std::format("unexpected {}", yyjson_get_type_desc(v)));
 }
 
 template <class T>
@@ -225,6 +242,8 @@ void read(yyjson_val* v, T& out, std::string& path) {
     }
   } else if constexpr (is_variant<T>) {
     read_variant(v, out, path);
+  } else if constexpr (variant_class<T>) {
+    read_variant(v, static_cast<typename T::json_variant&>(out), path);
   } else {
     static_assert(std::is_aggregate_v<T>, "json: unsupported type");
     read_struct(v, out, path);
@@ -281,22 +300,16 @@ yyjson_mut_val* write(yyjson_mut_doc* d, const T& v) {
     for (const auto& x : v) yyjson_mut_arr_append(arr, write(d, x));
     return arr;
   } else if constexpr (is_variant<T>) {
-    return std::visit(
-        [&]<class A>(const A& a) -> yyjson_mut_val* {
-          if constexpr (tagged<A>) {
-            auto* obj = yyjson_mut_obj(d);
-            std::string_view type = A::json_type;
-            yyjson_mut_obj_add(obj, yyjson_mut_str(d, "type"), yyjson_mut_strn(d, type.data(), type.size()));
-            write_fields(d, obj, a);
-            return obj;
-          } else {
-            return write(d, a);
-          }
-        },
-        v);
+    return std::visit([&](const auto& a) { return write(d, a); }, v);
+  } else if constexpr (variant_class<T>) {
+    return write(d, static_cast<const typename T::json_variant&>(v));
   } else {
     static_assert(std::is_aggregate_v<T>, "json: unsupported type");
     auto* obj = yyjson_mut_obj(d);
+    if constexpr (tagged<T>) {
+      constexpr std::string_view key = tag_key<T>(), type = T::json_type;
+      yyjson_mut_obj_add(obj, yyjson_mut_strn(d, key.data(), key.size()), yyjson_mut_strn(d, type.data(), type.size()));
+    }
     write_fields(d, obj, v);
     return obj;
   }
