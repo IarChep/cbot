@@ -15,7 +15,65 @@ bool iequals(std::string_view a, std::string_view b) {
   return std::ranges::equal(a, b, [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); });
 }
 
+struct bot_command {
+  std::string command;
+  std::string description;
+};
+struct set_my_commands_params {
+  std::vector<bot_command> commands;
+};
+
+void log_failure(std::exception_ptr e) {
+  try {
+    std::rethrow_exception(e);
+  } catch (const std::exception& x) {
+    log::exception(x);
+  } catch (...) {
+    log::error("non-standard exception");
+  }
+}
+
 }  // namespace
+
+std::string describe(std::exception_ptr e) {
+  try {
+    std::rethrow_exception(e);
+  } catch (const std::exception& x) {
+    return x.what();
+  } catch (...) {
+    return "unknown exception";
+  }
+}
+
+router& router::command(command_name name, std::string description, handler h) {
+  descriptions_.emplace_back(std::string(name.value), std::move(description));
+  return command(name, std::move(h));
+}
+
+router& router::on_error(error_handler h) {
+  on_error_ = std::move(h);
+  return *this;
+}
+
+net::task<void> router::publish_commands(tg::api& api) {
+  set_my_commands_params p;
+  for (auto& [name, desc] : descriptions_) p.commands.push_back({name, desc});
+  co_await api.call<bool>("setMyCommands", p);
+}
+
+net::task<void> router::report(context& ctx, std::exception_ptr e) {
+  if (!on_error_) {
+    log_failure(e);
+    co_return;
+  }
+  std::exception_ptr secondary;
+  try {
+    co_await on_error_(ctx, e);
+  } catch (...) {
+    secondary = std::current_exception();  // the error handler itself failed
+  }
+  if (secondary) log_failure(secondary);
+}
 
 std::optional<media_kind> kind_of(const tg::message& m) {
   if (m.photo) return media_kind::photo;
@@ -87,11 +145,13 @@ net::task<void> next::operator()() const {
 }
 
 net::task<void> router::dispatch(context& ctx) {
+  std::exception_ptr failure;
   try {
     co_await next(*this, ctx, 0)();
-  } catch (const std::exception& e) {
-    log::exception(e);  // from middleware; handler errors are caught in route()
+  } catch (...) {
+    failure = std::current_exception();  // from middleware; handler errors are reported in route()
   }
+  if (failure) co_await report(ctx, failure);
   if (ctx.callback() && !ctx.answered()) {
     try {
       co_await ctx.answer();  // no handler answered: stop the button's spinner anyway
@@ -107,11 +167,13 @@ net::task<void> router::route(context& ctx) {
   for (auto& r : rules_) {
     if (!r.state.empty() && ctx.state_cache != r.state) continue;
     if (!r.match(ctx)) continue;
+    std::exception_ptr failure;
     try {
       co_await r.h(ctx);
-    } catch (const std::exception& e) {
-      log::exception(e);
+    } catch (...) {
+      failure = std::current_exception();
     }
+    if (failure) co_await report(ctx, failure);
     co_return;
   }
 }
