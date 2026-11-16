@@ -1,7 +1,5 @@
 module cbot.bot.antiflood;
 import std;
-import cbot.json;
-import cbot.log;
 import cbot.net;
 import cbot.tg.api;
 import cbot.bot.router;
@@ -24,13 +22,12 @@ struct flood_state {
 middleware antiflood(double per_second, int burst, std::move_only_function<net::task<void>(context&)> on_drop) {
   auto st = std::make_shared<flood_state>(per_second, double(burst), std::move(on_drop));
   return [st](context& c, next n) -> net::task<void> {
-    auto* u = c.user();
-    if (!u) {
+    if (!c.has_user()) {
       co_await n();
       co_return;
     }
     auto now = net::clock::now();
-    auto [it, fresh] = st->users.try_emplace(u->id, flood_state::bucket{st->burst, now});
+    auto [it, fresh] = st->users.try_emplace(c.user().id, flood_state::bucket{st->burst, now});
     auto& b = it->second;
     b.tokens = std::min(st->burst, b.tokens + std::chrono::duration<double>(now - b.last).count() * st->rate);
     b.last = now;

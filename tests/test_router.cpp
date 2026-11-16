@@ -2,110 +2,257 @@ import std;
 import cbot.error;
 import cbot.net;
 import cbot.tg.api;
-import cbot.bot.context;
+import cbot.storage;
+import cbot.storage.database;
 import cbot.bot.router;
+import cbot.testing.bot;
 import cbot.testing;
-import cbot.testing.tg;
 
 using namespace cbot;
+using namespace std::chrono_literals;
+using net::task;
 
-tg::update text_update(std::string text) {
-  tg::update u;
-  u.update_id = 1;
-  tg::message m;
-  m.message_id = 1;
-  m.chat.id = 5;
-  m.text = std::move(text);
-  u.message = std::move(m);
-  return u;
+namespace a {
+enum class step { one, two };
 }
-
-tg::update photo_update() {
-  auto u = text_update("");
-  u.message->text.reset();
-  u.message->photo = std::vector<tg::photo_size>{{"f", "u", 1, 1, std::nullopt}};
-  return u;
+namespace b {
+enum class step { one, two };
 }
+enum class s { a, b };
 
-tg::update video_update() {
-  auto u = text_update("");
-  u.message->text.reset();
-  u.message->video = tg::video{"v", "u"};
-  return u;
+struct press {
+  int n = 0;
+};
+struct cnt {
+  static constexpr std::string_view callback_prefix = "cnt";
+  int delta = 0;
+};
+struct user_role {
+  std::string name;
+};
+struct form {
+  std::string name;
+  int age = 0;
+};
+
+// Counts KV calls of the store under test.
+struct counting_kv final : storage::kv_store {
+  storage::kv_store& inner;
+  int gets = 0, sets = 0;
+  explicit counting_kv(storage::kv_store& k) : inner(k) {}
+  task<std::optional<std::string>> get(std::string k) override {
+    ++gets;
+    return inner.get(std::move(k));
+  }
+  task<void> set(std::string k, std::string v, std::chrono::seconds ttl = {}) override {
+    ++sets;
+    return inner.set(std::move(k), std::move(v), ttl);
+  }
+  task<bool> remove(std::string k) override { return inner.remove(std::move(k)); }
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string p) override { return inner.scan(std::move(p)); }
+  task<std::int64_t> incr(std::string k, std::int64_t by = 1) override { return inner.incr(std::move(k), by); }
+};
+
+bool sent_text(const std::vector<testing::sent>& out, std::string_view text) {
+  return std::ranges::any_of(out, [&](auto& s) { return s.json.contains(std::format(R"("text":"{}")", text)); });
 }
 
 int main() {
-  net::event_loop loop;
-  testing::fake_transport ft;
-  tg::api api("T", ft.make());
-
-  std::vector<std::string> log;
-  cbot::router r;
-  r.set_bot_username("mybot");
-  r.command("ping", [&](cbot::context& c) -> net::task<void> {
-     log.push_back(std::format("ping[{}]", c.args()));
-     co_return;
-   })
-      .command("boom", [&](cbot::context&) -> net::task<void> {
-        throw std::runtime_error("handler failed");
-        co_return;
-      })
-      .on<cbot::media_kind::photo>([&](cbot::context&) -> net::task<void> {
-        log.push_back("photo");
-        co_return;
-      })
-      .on_media([&](cbot::context&) -> net::task<void> {
-        log.push_back("media");
-        co_return;
-      })
-      .on_callback([&](cbot::context& c) -> net::task<void> {
-        log.push_back("cb:" + *c.callback()->data);
-        co_return;
-      })
-      .on_text([&](cbot::context& c) -> net::task<void> {
-        log.push_back("text:" + *c.msg()->text);
-        co_return;
-      });
-  // r.command("Bad Name", ...);  // must not compile: invalid command name (checked manually)
-
-  auto run = [&](tg::update u) {
-    log.clear();
-    cbot::context ctx(api, std::move(u), "{}");
-    loop.run(r.dispatch(ctx));
-    return log.empty() ? std::string() : log[0];
-  };
-
-  expect(run(text_update("/ping")) == "ping[]", "command_match: plain");
-  expect(run(text_update("/ping@mybot")) == "ping[]", "command_match: own mention");
-  expect(run(text_update("/ping@MyBot  arg x")) == "ping[arg x]", "command_match: args, mention case-insensitive");
-  expect(run(text_update("/ping@otherbot")) == "text:/ping@otherbot", "router_utf8_and_bot_mention: other bot");
-  expect(run(text_update("/pingx")) == "text:/pingx", "router_utf8_and_bot_mention: prefix is not a match");
-  expect(run(text_update("Привет 👋")) == "text:Привет 👋", "router_utf8_and_bot_mention: utf8 intact");
-  expect(run(photo_update()) == "photo", "first_match_wins: photo rule");
-  expect(run(video_update()) == "media", "first_match_wins: media fallback");
-
+  // ---- kinds, priorities, commands ----
   {
-    tg::update u;
-    u.callback_query = tg::callback_query{"q", tg::user{1, false, "A"}, std::nullopt, std::nullopt, "ci", "data1"};
-    expect(run(std::move(u)) == "cb:data1", "callback_routed");
+    testing::fake_bot bot;
+    std::vector<std::string> log;
+    auto& r = bot.routes();
+    r.set_bot_username("me");
+    r.on_text([&](context& c) { log.push_back("text:" + std::string(c.text())); });
+    r.command("ping", [&](context& c) { log.push_back("ping[" + std::string(c.args()) + "]"); });
+    r.on_state(s::a, [&](context&) { log.push_back("state a"); });
+    r.command("ban", [&](context&) { log.push_back("ban"); }, F::from(42));
+    r.command("go", [&](context& c) -> task<> {
+      co_await c.state().set(s::a);
+    });
+    r.on_edited([&](context&) { log.push_back("edited"); });
+    r.on_channel_post([&](context&) { log.push_back("post"); });
+    r.on_inline([&](context&) { log.push_back("inline"); });
+    r.on(F::update(&tg::update::my_chat_member), [&](context& c) { log.push_back(std::string(c.kind())); });
+    r.on_media(media_kind::photo, [&](context&) { log.push_back("photo"); });
+    r.on_media([&](context&) { log.push_back("media"); });
+    r.on_callback([&](context& c) { log.push_back("cb:" + c.callback()->data.value_or("")); });
+
+    auto run = [&](auto&& feed) {
+      log.clear();
+      feed();
+      return log.empty() ? std::string() : log[0];
+    };
+    expect(run([&] { bot.text("/ping"); }) == "ping[]", "command registered after on_text still wins");
+    expect(run([&] { bot.text("/unknown"); }) == "text:/unknown", "unknown command -> on_text");
+    expect(run([&] { bot.text("/ping@other_bot"); }) == "text:/ping@other_bot", "command for another bot");
+    expect(run([&] { bot.text("/ping@ME arg x"); }) == "ping[arg x]", "own mention, case-insensitive, args");
+    expect(run([&] { bot.text("Привет 👋"); }) == "text:Привет 👋", "utf8 intact");
+    expect(run([&] { bot.text("/ban", 7, 7); }) == "text:/ban", "filtered command falls through to the rest");
+    expect(run([&] { bot.text("/ban", 42, 42); }) == "ban", "filtered command matches");
+    bot.text("/go");
+    expect(run([&] { bot.text("hello"); }) == "state a", "state rule registered after on_text wins");
+    expect(run([&] { bot.text("x", 2, 2); }) == "text:x", "other chat: no state");
+
+    auto edited = R"({"update_id":90,"edited_message":{"message_id":1,"date":0,"edit_date":1,
+                    "chat":{"id":3,"type":"private"},"text":"/ping"}})";
+    expect(run([&] { bot.feed_json(edited); }) == "edited", "edited /ping goes to on_edited, not the command");
+    auto post = R"({"update_id":91,"channel_post":{"message_id":1,"date":0,"chat":{"id":-100,"type":"channel","title":"c"},
+                  "text":"/ping"}})";
+    expect(run([&] { bot.feed_json(post); }) == "post", "channel post -> on_channel_post only");
+    auto inl = R"({"update_id":92,"inline_query":{"id":"q","from":{"id":9,"is_bot":false,"first_name":"C"},"query":"","offset":""}})";
+    expect(run([&] { bot.feed_json(inl); }) == "inline", "inline_query -> on_inline");
+    auto member = R"({"update_id":93,"my_chat_member":{"chat":{"id":-10,"type":"group","title":"g"},
+                    "from":{"id":11,"is_bot":false,"first_name":"D"},"date":1,
+                    "old_chat_member":{"status":"left","user":{"id":1,"is_bot":true,"first_name":"me"}},
+                    "new_chat_member":{"status":"member","user":{"id":1,"is_bot":true,"first_name":"me"}}}})";
+    expect(run([&] { bot.feed_json(member); }) == "my_chat_member", "on(F::update(...)) for any kind");
+    auto photo = R"({"update_id":94,"message":{"message_id":1,"date":0,"chat":{"id":4,"type":"private"},"caption":"c",
+                   "photo":[{"file_id":"f","file_unique_id":"u","width":1,"height":1}]}})";
+    expect(run([&] { bot.feed_json(photo); }) == "photo", "on_media(kind) before on_media");
+    auto video = R"({"update_id":95,"message":{"message_id":1,"date":0,"chat":{"id":4,"type":"private"},
+                   "video":{"file_id":"v","file_unique_id":"u","width":1,"height":1,"duration":1}}})";
+    expect(run([&] { bot.feed_json(video); }) == "media", "any media");
+    expect(run([&] { bot.press("data1"); }) == "cb:data1", "callback routed");
   }
 
-  expect(run(text_update("/boom")).empty(), "handler_throws: dispatch does not throw");
-  expect(run(text_update("/ping")) == "ping[]", "handler_throws: next dispatch fine");
-
+  // ---- F::text vs F::caption ----
   {
-    cbot::context ctx(api, text_update("x"), "{}");
-    expect_throws<cbot::error>([&] { ctx.kv(); }, "kv_missing_throws");
-    expect(cbot::kind_of(*photo_update().message) == cbot::media_kind::photo, "kind_of photo");
-    expect(!cbot::kind_of(*text_update("t").message), "kind_of text = none");
+    testing::fake_bot bot;
+    std::string seen;
+    bot.routes().on(F::text(), [&](context&) { seen = "text"; });
+    bot.routes().on(F::caption(), [&](context&) { seen = "caption"; });
+    bot.feed_json(R"({"update_id":1,"message":{"message_id":1,"date":0,"chat":{"id":4,"type":"private"},"caption":"c",
+                  "photo":[{"file_id":"f","file_unique_id":"u","width":1,"height":1}]}})");
+    expect(seen == "caption", "F::text is false for a captioned photo, F::caption true");
+  }
+
+  // ---- typed callbacks ----
+  {
+    testing::fake_bot bot;
+    int got = 0;
+    bot.routes().on_callback<cnt>([&](context&, cnt c) { got = c.delta; });
+    auto out = bot.press(R"(cnt:{"delta":-1})");
+    expect(got == -1, "on_callback<T> routes and decodes");
+    expect(out.size() == 1 && out[0].method == "answerCallbackQuery", "unanswered callback answered automatically");
+    got = 0;
+    out = bot.press(R"(cnt:{"delta":"x"})");
+    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery", "Review Focus 4: wrong type");
+    out = bot.press(R"(cnt:{)");
+    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery", "Review Focus 4: cut data");
+    expect_throws<std::logic_error>([&] { bot.routes().on_callback<cnt>([](context&, cnt) {}); },
+                                    "two on_callback<T> with one prefix");
+    router r2;
+    r2.on_state(a::step::one, [](context&) {});
+    r2.on_state(b::step::one, [](context&) {});  // qualified keys: no clash
+    expect(true, "same enum name in two namespaces");
+  }
+
+  // ---- errors through middleware, next() twice, context data, sub-routers ----
+  {
+    testing::fake_bot bot;
+    auto& r = bot.routes();
+    bool seen = false;
+    int errors = 0;
+    std::string role;
+    r.use([&](context& c, next n) -> task<> {
+      c.set(user_role{"admin"});
+      try {
+        co_await n();
+      } catch (...) {
+        seen = true;
+        throw;
+      }
+    });
+    r.on_error([&](context&, std::exception_ptr) -> task<> {
+      ++errors;
+      co_return;
+    });
+    r.command("boom", [](context&) -> task<> {
+      throw std::runtime_error("handler failed");
+      co_return;
+    });
+    r.command("role", [&](context& c) { role = c.get<user_role>().name; });
+    r.command("nothing", [&](context& c) { (void)c.get<form>(); });
+
+    router admin;
+    std::vector<std::string> trace;
+    admin.filter(F::from(42));
+    admin.use([&](context&, next n) -> task<> {
+      trace.push_back("admin mw");
+      co_await n();
+    });
+    admin.command("secret", [&](context&) { trace.push_back("secret"); });
+    r.include(std::move(admin));
+    r.on_text([&](context&) { trace.push_back("root text"); });
+
+    bot.text("/boom");
+    expect(seen && errors == 1, "handler exception passes through middleware, on_error once");
+    bot.text("/role");
+    expect(role == "admin", "c.set in middleware -> c.get in handler");
+    errors = 0;
+    bot.text("/nothing");
+    expect(errors == 1, "c.get without set -> cbot::error -> on_error");
+    bot.text("/secret", 7, 7);
+    expect(trace == std::vector<std::string>{"root text"}, "sub-router filter: other user falls through");
+    trace.clear();
+    bot.text("/secret", 42, 42);
+    expect(trace == std::vector<std::string>{"admin mw", "secret"}, "sub-router rule with its middleware");
+    trace.clear();
+    bot.text("hi", 42, 42);
+    expect(trace == std::vector<std::string>{"root text"}, "sub-router middleware not run for root rules");
   }
   {
-    ft.replies.emplace_back(R"({"ok":true,"result":{"message_id":2,"date":1,"chat":{"id":5,"type":"private"}}})");
-    cbot::context ctx(api, text_update("x"), "{}");
-    auto sent = loop.run(ctx.reply("hello"));
-    expect(ft.requests.back().body.contains(R"("chat_id":5)") && ft.requests.back().body.contains(R"("text":"hello")"),
-           "reply goes to the same chat");
-    expect(sent.msg()->message_id == 2, "reply returns sent_message");
+    testing::fake_bot bot;
+    int errors = 0;
+    std::string what;
+    bot.routes().use([](context&, next n) -> task<> {
+      co_await n();
+      co_await n();
+    });
+    bot.routes().on_error([&](context&, std::exception_ptr e) -> task<> {
+      ++errors;
+      what = describe(e);
+      co_return;
+    });
+    bot.routes().on_text([](context&) {});
+    bot.text("x");
+    expect(errors == 1 && what.contains("twice"), "next() twice -> logic_error -> on_error: " + what);
+  }
+
+  // ---- FSM: one read and one write per step, TTL, clear ----
+  {
+    testing::fake_bot bot;
+    counting_kv kv(bot.db().kv());
+    storage::database counted(std::shared_ptr<storage::kv_store>(std::shared_ptr<void>(), &kv));
+    bot.env().db = &counted;
+    auto& r = bot.routes();
+    r.command("start", [](context& c) -> task<> { co_await c.state().set(s::a, form{"Ann"}); });
+    r.on_state(s::a, [](context& c) -> task<> {
+      auto f = co_await c.state().data<form>();
+      f.age = 30;
+      co_await c.state().set(s::b, f);
+    });
+    std::string name;
+    r.on_state(s::b, [&](context& c) -> task<> {
+      name = (co_await c.state().data<form>()).name;
+      co_await c.state().clear();
+    });
+    bot.text("/start");
+    kv.gets = kv.sets = 0;
+    bot.text("30");
+    expect(kv.gets == 1 && kv.sets == 1, std::format("dialog step: 1 get + 1 set (got {} + {})", kv.gets, kv.sets));
+    bot.text("again");
+    expect(name == "Ann", "data kept across steps");
+    expect(!bot.loop().run(bot.db().kv().get("fsm:1:1")), "clear removes the key");
+
+    bot.env().dialog_timeout = 1s;
+    bot.text("/start");
+    bot.loop().run(net::sleep(1100ms));
+    name.clear();
+    bot.text("again");
+    expect(name.empty(), "state expires after dialog_timeout");
   }
   return finish();
 }

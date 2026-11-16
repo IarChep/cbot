@@ -27,6 +27,9 @@ using net::run_blocking;
 // routing
 using cbot::context;
 using cbot::router;
+using cbot::predicate;
+using cbot::markup;
+using cbot::html;
 using cbot::next;
 using cbot::media_kind;
 using cbot::kind_of;
@@ -40,6 +43,8 @@ using cbot::deep_link;
 // Telegram building blocks
 using tg::input_file;
 using tg::keyboard;
+using tg::reply_keyboard;
+using tg::remove_keyboard;
 using tg::sent_message;
 
 // the rest by short name: tg::send_photo, tg::message, storage::get<T>, log::info, ...

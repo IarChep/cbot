@@ -44,7 +44,10 @@ cbot_add(cbot_lib
           src/storage/memory.cppm
           src/storage/redis.cppm
           src/bot/context.cppm
+          src/bot/handler.cppm
           src/bot/router.cppm
+          src/bot/dispatcher.cppm
+          src/testing/fake_bot.cppm
           src/bot/queue.cppm
           src/bot/filters.cppm
           src/bot/jobs.cppm
@@ -66,6 +69,8 @@ cbot_add(cbot_lib
           src/storage/database.cpp
           src/bot/context.cpp
           src/bot/router.cpp
+          src/bot/dispatcher.cpp
+          src/testing/fake_bot.cpp
           src/bot/queue.cpp
           src/bot/filters.cpp
           src/bot/jobs.cpp
@@ -144,6 +149,8 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_redis)
   cbot_test(test_postgres WHEN postgres LABELS postgres)
   cbot_test(test_router)
+  cbot_test(test_handler)
+  cbot_test(test_bot)
   cbot_test(test_bot_api)
   cbot_test(test_queue)
   cbot_test(test_tools)

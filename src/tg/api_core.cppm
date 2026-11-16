@@ -79,8 +79,10 @@ class api : public api_methods {
   const std::string& token() const noexcept { return token_; }
 
   rate_limits limits;
+  // Filled into every method that has an unset `parse_mode` ("HTML", "MarkdownV2"; "" = none).
+  std::string default_parse_mode;
   // Direct access to the transport (file downloads).
-  net::task<http::response> send(http::request r) { return transport_(std::move(r)); }
+  net::task<http::response> raw_request(http::request r) { return transport_(std::move(r)); }
 
  private:
   friend class api_methods;
@@ -94,6 +96,8 @@ class api : public api_methods {
   std::optional<net::clock::time_point> reserve(std::string_view method, const chat_id_t* chat);
   template <class P>
   http::request build_request(std::string_view method, const P& params);
+  template <class P>
+  http::request serialize_request(std::string_view method, const P& params);
   net::task<sent_message> wrap_sent(net::task<message> t);
   http::request make_request(std::string_view method, std::string json_body, upload_collector files);
 
@@ -111,7 +115,11 @@ constexpr int max_retries = 3;
 
 [[noreturn]] void throw_api_error(std::string_view method, std::string_view description, int code,
                                   std::optional<int> retry_after) {
-  throw api_error(std::format("{}: {}", method, description), code, retry_after);
+  // the usual cause: user text echoed with parse_mode set
+  std::string_view hint = description.contains("can't parse entities")
+                              ? " (text contains markup characters: wrap user input in html())"
+                              : "";
+  throw api_error(std::format("{}: {}{}", method, description, hint), code, retry_after);
 }
 
 template <class R>
@@ -143,6 +151,19 @@ net::task<R> api::perform(std::string method, http::request req, std::optional<n
 
 template <class P>
 http::request api::build_request(std::string_view method, const P& params) {
+  if constexpr (std::copy_constructible<P> &&
+                requires { requires std::same_as<decltype(P::parse_mode), std::optional<std::string>>; }) {
+    if (!default_parse_mode.empty() && !params.parse_mode) {
+      auto with_mode = params;
+      with_mode.parse_mode = default_parse_mode;
+      return serialize_request(method, with_mode);
+    }
+  }
+  return serialize_request(method, params);
+}
+
+template <class P>
+http::request api::serialize_request(std::string_view method, const P& params) {
   upload_collector files;
   begin_upload(files);
   std::string body;

@@ -14,6 +14,7 @@ class sent_message {
   // Special members live in api.cpp: a bot module holding a sent_message never compiles tg::message's.
   sent_message(api& a, message m);
   sent_message(api& a, std::string inline_message_id);
+  sent_message(api& a, std::int64_t chat_id, std::int64_t message_id);  // a copy: no Message known
   sent_message(const sent_message&);
   sent_message(sent_message&&) noexcept;
   sent_message& operator=(const sent_message&);

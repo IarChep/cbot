@@ -4,118 +4,226 @@ import cbot.error;
 import cbot.json;
 import cbot.net;
 import cbot.storage;
+import cbot.storage.database;
 import cbot.tg.api;
 import cbot.bot.update_info;
 
 namespace cbot {
 
-const tg::message* context::msg() const noexcept { return inspect(upd_).message; }
+// ---- bot_base ----
+
+tg::api& bot_base::api() {
+  if (!api_) throw cbot::error("the bot has not started yet");
+  return *api_;
+}
+storage::database& bot_base::db() {
+  if (!db_) throw cbot::error("storage is opened when the bot starts");
+  return *db_;
+}
+const tg::user& bot_base::me() const {
+  if (!me_) throw cbot::error("me() is known after the bot has started");
+  return *me_;
+}
+
+std::string html(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char ch : text) {
+    switch (ch) {
+      case '&': out += "&amp;"; break;
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      default: out += ch;
+    }
+  }
+  return out;
+}
+
+// ---- context ----
+
+context::context(services& s, tg::update u, std::string raw)
+    : s_(&s), upd_(std::move(u)), raw_(std::move(raw)), info_(inspect(upd_)) {}
+
+context::~context() = default;
+
+void context::replace_update(tg::update u, std::string raw) {
+  upd_ = std::move(u);
+  raw_ = std::move(raw);
+  info_ = inspect(upd_);
+  command_.clear();
+  args_.clear();
+  answered_ = false;
+}
+
+const tg::message& context::msg() const {
+  if (!info_.message) throw cbot::error(std::format("this update ({}) has no message", info_.kind));
+  return *info_.message;
+}
+const tg::user& context::user() const {
+  if (!info_.from) throw cbot::error(std::format("this update ({}) has no user", info_.kind));
+  return *info_.from;
+}
+const tg::chat& context::chat() const {
+  if (!info_.chat) throw cbot::error(std::format("this update ({}) has no chat", info_.kind));
+  return *info_.chat;
+}
 
 std::string_view context::text() const noexcept {
-  auto* m = msg();
-  if (!m || callback()) return {};  // a button press has no text of its own
-  if (m->text) return *m->text;
-  if (m->caption) return *m->caption;
+  if (!info_.message || callback()) return {};  // a button press has no text of its own
+  if (info_.message->text) return *info_.message->text;
+  if (info_.message->caption) return *info_.message->caption;
   return {};
 }
 
-const tg::user* context::user() const noexcept { return inspect(upd_).from; }
-
-std::optional<std::int64_t> context::chat_id() const noexcept {
-  auto* c = inspect(upd_).chat;
-  return c ? std::optional(c->id) : std::nullopt;
+void context::parse_command(std::string_view bot_username) {
+  command_.clear();
+  args_.clear();
+  if (!upd_.message || !upd_.message->text) return;
+  std::string_view t = *upd_.message->text;
+  if (!t.starts_with('/')) return;
+  auto end = t.find_first_of(" \n");
+  auto head = t.substr(1, end == t.npos ? t.npos : end - 1);
+  auto name = head;
+  if (auto at = head.find('@'); at != head.npos) {
+    auto mention = head.substr(at + 1);
+    name = head.substr(0, at);
+    auto same = std::ranges::equal(mention, bot_username, [](char a, char b) {
+      return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+    });
+    if (!bot_username.empty() && !same) return;  // addressed to another bot
+  }
+  command_ = name;
+  auto rest = end == t.npos ? std::string_view() : t.substr(end + 1);
+  rest.remove_prefix(std::min(rest.find_first_not_of(" \n"), rest.size()));
+  args_ = rest;
 }
 
-std::int64_t context::require_chat() const {
-  auto id = chat_id();
-  if (!id) throw cbot::error("this update has no chat");
-  return *id;
+storage::database& context::db() {
+  if (!s_->db) throw cbot::error("no storage configured");
+  return *s_->db;
 }
 
-storage::kv_store& context::kv() {
-  if (!kv_) throw cbot::error("no key-value store configured");
-  return *kv_;
+bot_base& context::bot() {
+  if (!s_->owner) throw cbot::error("c.bot() is available in a bot started with bot::run()");
+  return *s_->owner;
 }
 
-storage::sql_database& context::sql() {
-  if (!sql_) throw cbot::error("no SQL database configured");
-  return *sql_;
+const i18n& context::texts() const {
+  static const i18n builtin;
+  return s_->texts ? *s_->texts : builtin;
 }
 
-net::task<tg::sent_message> context::reply(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
-  tg::send_message p{.chat_id = require_chat(), .text = std::move(text)};
-  if (keyboard) p.reply_markup = std::move(*keyboard);
-  return api_->send(p);
+std::string_view context::language() const noexcept {
+  return info_.from && info_.from->language_code ? std::string_view(*info_.from->language_code) : std::string_view();
 }
 
-net::task<tg::sent_message> context::reply_photo(tg::input_file photo, std::optional<std::string> caption) {
-  return reply(tg::send_photo{.photo = std::move(photo), .caption = std::move(caption)});
+namespace {
+
+using reply_markup_t = decltype(tg::send_message::reply_markup);
+
+reply_markup_t to_reply_markup(markup m) {
+  return std::visit(
+      []<class M>(M&& v) -> reply_markup_t {
+        if constexpr (std::same_as<std::remove_cvref_t<M>, std::monostate>)
+          return std::nullopt;
+        else
+          return std::move(v);
+      },
+      std::move(m));
 }
 
-net::task<tg::sent_message> context::reply_document(tg::input_file document, std::optional<std::string> caption) {
-  return reply(tg::send_document{.document = std::move(document), .caption = std::move(caption)});
+}  // namespace
+
+net::task<tg::sent_message> context::reply(std::string text, markup m) {
+  tg::send_message p{.chat_id = chat_id(), .text = std::move(text)};
+  p.reply_markup = to_reply_markup(std::move(m));
+  return api().send(std::move(p));
 }
 
-net::task<void> context::answer(std::string text, bool alert) {
+net::task<tg::sent_message> context::quote(std::string text, markup m) {
+  tg::send_message p{.chat_id = chat_id(), .text = std::move(text)};
+  p.reply_parameters = tg::reply_parameters{.message_id = msg().message_id};
+  p.reply_markup = to_reply_markup(std::move(m));
+  return api().send(std::move(p));
+}
+
+net::task<tg::sent_message> context::reply_photo(tg::input_file f, std::optional<std::string> caption) {
+  return reply(tg::send_photo{.photo = std::move(f), .caption = std::move(caption)});
+}
+net::task<tg::sent_message> context::reply_document(tg::input_file f, std::optional<std::string> caption) {
+  return reply(tg::send_document{.document = std::move(f), .caption = std::move(caption)});
+}
+net::task<tg::sent_message> context::reply_video(tg::input_file f, std::optional<std::string> caption) {
+  return reply(tg::send_video{.video = std::move(f), .caption = std::move(caption)});
+}
+net::task<tg::sent_message> context::reply_audio(tg::input_file f, std::optional<std::string> caption) {
+  return reply(tg::send_audio{.audio = std::move(f), .caption = std::move(caption)});
+}
+net::task<tg::sent_message> context::reply_voice(tg::input_file f, std::optional<std::string> caption) {
+  return reply(tg::send_voice{.voice = std::move(f), .caption = std::move(caption)});
+}
+net::task<tg::sent_message> context::reply_animation(tg::input_file f, std::optional<std::string> caption) {
+  return reply(tg::send_animation{.animation = std::move(f), .caption = std::move(caption)});
+}
+net::task<tg::sent_message> context::reply_sticker(tg::input_file f) {
+  return reply(tg::send_sticker{.sticker = std::move(f)});
+}
+
+net::task<tg::sent_message> context::copy_to(std::int64_t chat) {
+  tg::copy_message p{.chat_id = chat, .from_chat_id = chat_id(), .message_id = msg().message_id};
+  auto id = co_await api().copy_message(std::move(p));
+  co_return tg::sent_message(api(), chat, id.message_id_);
+}
+
+net::task<void> context::answer(std::string toast, bool alert) {
   auto* q = callback();
   if (!q || answered_) co_return;
   answered_ = true;
   tg::answer_callback_query p{.callback_query_id = q->id};
-  if (!text.empty()) p.text = std::move(text);
+  if (!toast.empty()) p.text = std::move(toast);
   if (alert) p.show_alert = true;
-  co_await api_->answer_callback_query(p);
+  co_await api().answer_callback_query(std::move(p));
 }
 
 net::task<void> context::edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
-  auto* m = msg();
-  if (!m) throw cbot::error("edit: this update has no message");
-  tg::sent_message target(*api_, *m);  // lives in this frame while the edit runs
+  tg::sent_message target(api(), msg());  // lives in this frame while the edit runs
   co_await target.edit_text(std::move(text), std::move(keyboard));
 }
 
-std::string context::fsm_key() const {
-  auto* u = user();
-  return std::format("fsm:{}:{}", require_chat(), u ? u->id : 0);
-}
+std::string context::fsm_key() const { return std::format("fsm:{}:{}", chat_id(), user().id); }
 
 // ---- fsm ----
 
-std::int64_t fsm::unix_now() {
-  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
-
-net::task<fsm::record> fsm::load() {
-  auto raw = co_await c_->kv().get(c_->fsm_key());
-  record r;
+net::task<void> fsm::load() {
+  if (c_->fsm_) co_return;
+  auto key = c_->fsm_key();
+  auto raw = co_await c_->db().kv().get(key);
+  context::fsm_record r;
   if (raw) {
-    auto v = json::parse<record>(*raw);
-    if (!v) throw storage_error(std::format("fsm record: {}", v.error()));
+    auto v = json::parse<context::fsm_record>(*raw);
+    if (!v) throw storage_error(std::format("fsm record '{}': {}", key, v.error()));
     r = std::move(*v);
-    if (r.expires != 0 && unix_now() >= r.expires) {  // abandoned conversation: forget it
-      r = record{};
-      co_await c_->kv().remove(c_->fsm_key());
-    }
   }
-  c_->state_cache = r.state;
-  co_return r;
+  c_->fsm_ = std::move(r);
 }
 
-net::task<void> fsm::save(record r) {
-  c_->state_cache = r.state;
-  if (r.state.empty() && r.data.text.empty())
-    co_await c_->kv().remove(c_->fsm_key());
-  else
-    co_await c_->kv().set(c_->fsm_key(), json::serialize(r));
+net::task<void> fsm::save() {
+  auto& r = *c_->fsm_;
+  if (r.state.empty() && r.data.text.empty()) {
+    co_await c_->db().kv().remove(c_->fsm_key());
+    co_return;
+  }
+  co_await c_->db().kv().set(c_->fsm_key(), json::serialize(r), c_->s_->dialog_timeout);
 }
 
 net::task<void> fsm::clear() {
-  c_->state_cache = std::string();
-  co_await c_->kv().remove(c_->fsm_key());
+  c_->fsm_ = context::fsm_record{};
+  co_await c_->db().kv().remove(c_->fsm_key());
 }
 
 net::task<std::string> fsm::current() {
-  if (!c_->state_cache) co_await load();
-  co_return *c_->state_cache;
+  co_await load();
+  co_return c_->fsm_->state;
 }
 
 }  // namespace cbot

@@ -9,13 +9,19 @@ import cbot.bot.context;
 
 namespace cbot {
 
-namespace {
+// Middleware and filter of one router; included routers point to the router they joined.
+struct router::scope {
+  std::vector<middleware> mw;
+  predicate filter;
+  std::shared_ptr<scope> parent;
+};
 
-bool iequals(std::string_view a, std::string_view b) {
-  return std::ranges::equal(a, b, [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); });
-}
-
-}  // namespace
+struct router::rule {
+  predicate when;
+  handler h;
+  std::shared_ptr<scope> owner;
+  std::string state;  // state rules only
+};
 
 std::string describe(std::exception_ptr e) {
   try {
@@ -27,9 +33,64 @@ std::string describe(std::exception_ptr e) {
   }
 }
 
-router& router::command(command_name name, std::string description, handler h) {
-  descriptions_.emplace_back(std::string(name.value), std::move(description));
-  return command(name, std::move(h));
+router::router() : scope_(std::make_shared<scope>()) {}
+router::router(router&&) noexcept = default;
+router& router::operator=(router&&) noexcept = default;
+router::~router() = default;
+
+predicate router::any_media() {
+  return predicate([](const context& c) { return c.has_msg() && kind_of(c.msg()).has_value(); });
+}
+
+router& router::add(predicate when, handler h) {
+  others_.push_back(std::make_shared<rule>(std::move(when), std::move(h), scope_));
+  return *this;
+}
+
+router& router::add_command(std::string name, std::string description, handler h, predicate p) {
+  if (!description.empty()) descriptions_.emplace_back(name, std::move(description));
+  commands_[std::move(name)].push_back(std::make_shared<rule>(std::move(p), std::move(h), scope_));
+  return *this;
+}
+
+router& router::add_state(std::string key, predicate when, handler h) {
+  state_rules_.push_back(std::make_shared<rule>(std::move(when), std::move(h), scope_, std::move(key)));
+  return *this;
+}
+
+void router::add_state_key(std::string key, std::string type) {
+  auto [it, fresh] = state_keys_.try_emplace(key, type);
+  if (!fresh && it->second != type)
+    throw std::logic_error(std::format("two state enums map to the same key \"{}\"", key));
+}
+
+void router::add_callback_prefix(std::string prefix, std::string type) {
+  if (!callback_prefixes_.try_emplace(prefix, std::move(type)).second)
+    throw std::logic_error(std::format(
+        "on_callback: callback prefix \"{}\" is registered twice (two handlers for one type, or two types with "
+        "the same name: give one a `static constexpr std::string_view callback_prefix`)",
+        prefix));
+}
+
+router& router::use(middleware m) {
+  scope_->mw.push_back(std::move(m));
+  return *this;
+}
+
+router& router::filter(predicate p) {
+  scope_->filter = std::move(scope_->filter) && std::move(p);
+  return *this;
+}
+
+router& router::include(router sub) {
+  for (auto& [k, v] : sub.state_keys_) add_state_key(k, v);
+  for (auto& [k, v] : sub.callback_prefixes_) add_callback_prefix(k, v);
+  sub.scope_->parent = scope_;
+  std::ranges::move(sub.state_rules_, std::back_inserter(state_rules_));
+  std::ranges::move(sub.others_, std::back_inserter(others_));
+  for (auto& [name, rules] : sub.commands_) std::ranges::move(rules, std::back_inserter(commands_[name]));
+  std::ranges::move(sub.descriptions_, std::back_inserter(descriptions_));
+  return *this;
 }
 
 router& router::on_error(error_handler h) {
@@ -37,10 +98,91 @@ router& router::on_error(error_handler h) {
   return *this;
 }
 
+void router::set_bot_username(std::string username) { username_ = std::move(username); }
+
+bool router::has_command(std::string_view name) const { return commands_.contains(std::string(name)); }
+
 net::task<void> router::publish_commands(tg::api& api) {
   tg::set_my_commands p;
   for (auto& [name, desc] : descriptions_) p.commands.push_back({.command = name, .description = desc});
-  co_await api.set_my_commands(p);
+  co_await api.set_my_commands(std::move(p));
+}
+
+net::task<void> next::operator()() const {
+  if (*called_) throw std::logic_error("next() called twice");
+  *called_ = true;
+  co_await run(*ch_, i_);
+}
+
+net::task<void> next::run(chain& ch, std::size_t i) {
+  if (i == ch.mw.size()) {
+    co_await ch.last();
+    co_return;
+  }
+  bool called = false;
+  co_await (*ch.mw[i])(*ch.c, next(ch, i + 1, called));
+}
+
+bool router::matches(const rule& r, const context& c) const {
+  for (auto* s = r.owner.get(); s; s = s->parent.get())
+    if (!s->filter(c)) return false;
+  return r.when(c);
+}
+
+net::task<void> router::dispatch(context& ctx) {
+  std::exception_ptr failure;
+  try {
+    next::chain ch;
+    for (auto& m : scope_->mw) ch.mw.push_back(&m);
+    ch.last = [this, &ctx] { return route(ctx); };
+    ch.c = &ctx;
+    co_await next::run(ch, 0);
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  if (failure) co_await report(ctx, failure);
+  if (ctx.callback() && !ctx.answered()) {
+    try {
+      co_await ctx.answer();  // no handler answered: stop the button's spinner anyway
+    } catch (...) {
+      log::exception(std::current_exception());
+    }
+  }
+}
+
+net::task<void> router::route(context& ctx) {
+  detail::context_access::parse_command(ctx, username_);
+  rule* hit = nullptr;
+  if (!state_rules_.empty() && ctx.has_chat() && ctx.has_user() && ctx.env().db) {
+    auto state = co_await ctx.state().current();
+    if (!state.empty()) {
+      auto it = std::ranges::find_if(state_rules_, [&](auto& r) { return r->state == state && matches(*r, ctx); });
+      if (it != state_rules_.end()) hit = it->get();
+    }
+  }
+  if (!hit && !ctx.command().empty()) {
+    if (auto c = commands_.find(std::string(ctx.command())); c != commands_.end()) {
+      auto it = std::ranges::find_if(c->second, [&](auto& r) { return matches(*r, ctx); });
+      if (it != c->second.end()) hit = it->get();
+    }
+  }
+  if (!hit) {
+    auto it = std::ranges::find_if(others_, [&](auto& r) { return matches(*r, ctx); });
+    if (it != others_.end()) hit = it->get();
+  }
+  if (hit) co_await run_rule(*hit, ctx);
+}
+
+net::task<void> router::run_rule(rule& r, context& ctx) {
+  // middleware of the included routers between the root and the rule, outermost first
+  std::vector<scope*> scopes;
+  for (auto* s = r.owner.get(); s && s != scope_.get(); s = s->parent.get()) scopes.push_back(s);
+  next::chain ch;
+  for (auto* s : scopes | std::views::reverse)
+    for (auto& m : s->mw) ch.mw.push_back(&m);
+  ch.last = [&r, &ctx] { return r.h(ctx); };
+  ch.c = &ctx;
+  co_await next::run(ch, 0);
 }
 
 net::task<void> router::report(context& ctx, std::exception_ptr e) {
@@ -55,109 +197,6 @@ net::task<void> router::report(context& ctx, std::exception_ptr e) {
     secondary = std::current_exception();  // the error handler itself failed
   }
   if (secondary) log::exception(secondary);
-}
-
-std::optional<media_kind> kind_of(const tg::message& m) {
-  if (m.photo) return media_kind::photo;
-  if (m.video) return media_kind::video;
-  if (m.animation) return media_kind::animation;
-  if (m.audio) return media_kind::audio;
-  if (m.document) return media_kind::document;
-  if (m.voice) return media_kind::voice;
-  if (m.video_note) return media_kind::video_note;
-  if (m.sticker) return media_kind::sticker;
-  return std::nullopt;
-}
-
-router& router::command(command_name name, handler h) {
-  rules_.push_back({[this, cmd = std::string(name.value)](context& c) {
-                      auto* m = c.msg();
-                      if (c.callback() || !m || !m->text || !m->text->starts_with('/')) return false;
-                      std::string_view t = *m->text;
-                      auto head = t.substr(1, t.find(' ') == std::string_view::npos ? t.npos : t.find(' ') - 1);
-                      std::string_view name = head, mention;
-                      if (auto at = head.find('@'); at != std::string_view::npos) {
-                        name = head.substr(0, at);
-                        mention = head.substr(at + 1);
-                      }
-                      if (name != cmd) return false;
-                      if (!mention.empty() && !username_.empty() && !iequals(mention, username_)) return false;
-                      auto rest = t.substr(std::min(t.size(), head.size() + 1));
-                      rest.remove_prefix(std::min(rest.find_first_not_of(' '), rest.size()));
-                      c.set_args(std::string(rest));
-                      return true;
-                    },
-                    std::move(h)});
-  return *this;
-}
-
-router& router::on_media(handler h) {
-  return when([](const context& c) { return !c.callback() && c.msg() && kind_of(*c.msg()).has_value(); },
-              std::move(h));
-}
-
-router& router::on_text(handler h) {
-  return when([](const context& c) { return !c.callback() && c.msg() && c.msg()->text.has_value(); }, std::move(h));
-}
-
-router& router::on_callback(handler h) {
-  return when([](const context& c) { return c.callback() != nullptr; }, std::move(h));
-}
-
-router& router::when(filter f, handler h) {
-  rules_.push_back({[f = std::move(f)](context& c) mutable { return f(c); }, std::move(h)});
-  return *this;
-}
-
-void router::set_bot_username(std::string username) { username_ = std::move(username); }
-
-router& router::use(middleware m) {
-  middleware_.push_back(std::move(m));
-  return *this;
-}
-
-net::task<void> next::operator()() const {
-  auto& r = *r_;
-  auto& c = *c_;
-  auto i = i_;
-  if (i < r.middleware_.size())
-    co_await r.middleware_[i](c, next(r, c, i + 1));
-  else
-    co_await r.route(c);
-}
-
-net::task<void> router::dispatch(context& ctx) {
-  std::exception_ptr failure;
-  try {
-    co_await next(*this, ctx, 0)();
-  } catch (...) {
-    failure = std::current_exception();  // from middleware; handler errors are reported in route()
-  }
-  if (failure) co_await report(ctx, failure);
-  if (ctx.callback() && !ctx.answered()) {
-    try {
-      co_await ctx.answer();  // no handler answered: stop the button's spinner anyway
-    } catch (...) {
-      log::exception(std::current_exception());
-    }
-  }
-}
-
-net::task<void> router::route(context& ctx) {
-  // the current state is loaded once, and only when some rule depends on it
-  if (has_state_rules_ && ctx.has_kv() && ctx.chat_id()) co_await ctx.state().current();
-  for (auto& r : rules_) {
-    if (!r.state.empty() && ctx.state_cache != r.state) continue;
-    if (!r.match(ctx)) continue;
-    std::exception_ptr failure;
-    try {
-      co_await r.h(ctx);
-    } catch (...) {
-      failure = std::current_exception();
-    }
-    if (failure) co_await report(ctx, failure);
-    co_return;
-  }
 }
 
 }  // namespace cbot

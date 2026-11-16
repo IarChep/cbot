@@ -1,14 +1,12 @@
 // Translations by the user's language.
 export module cbot.bot.i18n;
 import std;
-import cbot.net;
-import cbot.tg.api;
-import cbot.bot.router;
 
 export namespace cbot {
 
-// Texts per language with std::format placeholders: tr(c, "hello", name). Language = the user's
-// language_code without region ("ru-RU" -> "ru"); falls back to the default language, then to the key.
+// Texts per language with std::format placeholders: c.tr("hello", name). Language = the user's
+// language_code without region ("ru-RU" -> "ru"); falls back to the default language, then to cbot's
+// built-in texts ("cbot.*" keys, en and ru), then to the key itself.
 class i18n {
  public:
   explicit i18n(std::string default_lang = "en") : default_(std::move(default_lang)) {}
@@ -17,12 +15,12 @@ class i18n {
   i18n& load_json(std::string lang, std::string_view json_object);  // {"key": "text", ...}
   i18n& load_dir(const std::filesystem::path& dir);                  // <lang>.json files
 
-  std::string get(std::string_view lang, std::string_view key) const;
-  std::string lang_of(const context& c) const;
+  // `language_code` as Telegram sends it ("ru-RU"), or empty.
+  std::string get(std::string_view language_code, std::string_view key) const;
 
   template <class... A>
-  std::string operator()(const context& c, std::string_view key, A&&... args) const {
-    auto text = get(lang_of(c), key);
+  std::string tr(std::string_view language_code, std::string_view key, A&&... args) const {
+    auto text = get(language_code, key);
     if constexpr (sizeof...(A) == 0) {
       return text;
     } else {

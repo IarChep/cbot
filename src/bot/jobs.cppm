@@ -2,8 +2,6 @@
 export module cbot.bot.jobs;
 import std;
 import cbot.net;
-import cbot.tg.api;
-import cbot.bot.router;
 
 export namespace cbot {
 

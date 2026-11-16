@@ -5,6 +5,8 @@ import cbot.log;
 import cbot.net;
 import cbot.tg.api;
 export import cbot.bot.context;
+export import cbot.bot.filters;
+export import cbot.bot.handler;
 
 export namespace cbot {
 
@@ -20,109 +22,160 @@ struct command_name {
   }
 };
 
-enum class media_kind { photo, video, animation, audio, document, voice, video_note, sticker };
-
-// Which media the message carries (animations also carry `document`; animation wins).
-std::optional<media_kind> kind_of(const tg::message& m);
-
-using handler = std::move_only_function<net::task<void>(context&)>;
-using filter = std::move_only_function<bool(const context&)>;
-
 class router;
 
-// Continues the middleware chain (and finally the routing). Call it at most once.
+// Continues the middleware chain (and finally the handler). Call it at most once.
 class next {
  public:
   net::task<void> operator()() const;
 
  private:
   friend class router;
-  next(router& r, context& c, std::size_t i) : r_(&r), c_(&c), i_(i) {}
-  router* r_;
-  context* c_;
+  struct chain {
+    std::vector<std::move_only_function<net::task<void>(context&, next)>*> mw;
+    std::move_only_function<net::task<void>()> last;
+    context* c;
+  };
+  next(chain& ch, std::size_t i, bool& called) : ch_(&ch), i_(i), called_(&called) {}
+  static net::task<void> run(chain& ch, std::size_t i);
+  chain* ch_;
   std::size_t i_;
+  bool* called_;
 };
 
-// Runs around every update, in registration order: code before `co_await n()` runs on the way in,
-// after it on the way out; not calling n() stops the update.
+// Runs around updates: code before `co_await n()` on the way in, after it on the way out (an
+// exception from the handler passes through); not calling n() stops the update.
 using middleware = std::move_only_function<net::task<void>(context&, next)>;
 
-// Called when a handler or middleware throws (instead of just logging it).
+// Called once per update whose handler or middleware threw (instead of just logging it).
 using error_handler = std::move_only_function<net::task<void>(context&, std::exception_ptr)>;
 
 // "what()" of an exception_ptr, for error handlers.
 std::string describe(std::exception_ptr e);
 
-// Rules are tried in registration order; the first match handles the update. Handlers that throw
-// are logged and do not affect other updates. Rules without a state match in any state (as in
-// aiogram), so register state handlers before catch-alls like on_text.
+// Which rule handles an update: rules of the current FSM state first, then commands, then the
+// other rules in registration order (first match wins). command / on_text / on_media / on_state
+// see new messages only; edits and channel posts go to on_edited / on_channel_post.
+// Every registration takes an optional filter as its last argument.
 class router {
  public:
-  router& use(middleware m);
+  router();
+  router(router&&) noexcept;
+  router& operator=(router&&) noexcept;
+  ~router();
 
-  router& command(command_name name, handler h);
-  // Same, listed in the Telegram command menu by publish_commands().
-  router& command(command_name name, std::string description, handler h);
-  template <media_kind K>
-  router& on(handler h) {
-    return when([](const context& c) { return !c.callback() && c.msg() && kind_of(*c.msg()) == K; }, std::move(h));
+  template <class Fn>
+  router& command(command_name name, Fn f, predicate p = {}) {
+    return add_command(std::string(name.value), {}, make_command_handler(name.value, std::move(f)), std::move(p));
   }
-  router& on_media(handler h);
-  router& on_text(handler h);
-  router& on_callback(handler h);
-  // Typed button data (see tg::keyboard::button(text, T)): f(context&, T) -> task<void>.
-  template <class T, class F>
-  router& on_callback(F f);
-  // Messages from a chat+user currently in `state` (see context::state()).
-  template <class E>
-    requires std::is_enum_v<E>
-  router& on_state(E state, handler h);
-  router& when(filter f, handler h);
+  // Same, listed in the Telegram command menu.
+  template <class Fn>
+  router& command(command_name name, std::string description, Fn f, predicate p = {}) {
+    return add_command(std::string(name.value), std::move(description), make_command_handler(name.value, std::move(f)),
+                       std::move(p));
+  }
+  template <class Fn>
+  router& on_text(Fn f, predicate p = {}) {
+    return add(F::new_message() && F::text() && std::move(p), make_handler(std::move(f)));
+  }
+  template <class Fn>
+  router& on_media(Fn f, predicate p = {}) {
+    return add(F::new_message() && any_media() && std::move(p), make_handler(std::move(f)));
+  }
+  template <class Fn>
+  router& on_media(media_kind kind, Fn f, predicate p = {}) {
+    return add(F::new_message() && F::media(kind) && std::move(p), make_handler(std::move(f)));
+  }
+  template <class Fn>
+  router& on_callback(Fn f, predicate p = {}) {
+    return add(F::callback() && std::move(p), make_handler(std::move(f)));
+  }
+  // Typed button data (keyboard::button(text, T{...})): f(context&, T).
+  template <class T, class Fn>
+    requires std::invocable<Fn&, context&, T>
+  router& on_callback(Fn f, predicate p = {});
+  // Rules for a chat+user in `state` (c.state()); new messages only, unless `p` says otherwise
+  // (F::callback() for buttons).
+  template <enumeration E, class Fn>
+  router& on_state(E state, Fn f, predicate p = {}) {
+    add_state_key(json::enum_key(state), typeid(E).name());
+    return add_state(json::enum_key(state), p.always() ? F::new_message() : std::move(p), make_handler(std::move(f)));
+  }
+  template <class Fn>
+  router& on_edited(Fn f, predicate p = {}) {
+    return add(F::update(&tg::update::edited_message) && std::move(p), make_handler(std::move(f)));
+  }
+  template <class Fn>
+  router& on_channel_post(Fn f, predicate p = {}) {
+    return add(F::update(&tg::update::channel_post) && std::move(p), make_handler(std::move(f)));
+  }
+  template <class Fn>
+  router& on_inline(Fn f, predicate p = {}) {
+    return add(F::update(&tg::update::inline_query) && std::move(p), make_handler(std::move(f)));
+  }
+  // Any update the filter accepts: on(F::update(&tg::update::my_chat_member), h).
+  template <class Fn>
+  router& on(predicate p, Fn f) {
+    return add(std::move(p), make_handler(std::move(f)));
+  }
 
+  router& use(middleware m);
+  // Applies to every rule of this router (and of routers included into it).
+  router& filter(predicate p);
+  // `sub`'s rules join here, at this point of the order; its filter and middleware apply to them only.
+  router& include(router sub);
   router& on_error(error_handler h);
 
   // Commands addressed to another bot ("/cmd@other_bot") are not matched.
   void set_bot_username(std::string username);
-
+  bool has_command(std::string_view name) const;
   // setMyCommands with every command registered with a description.
   net::task<void> publish_commands(tg::api& api);
 
+  // Runs middleware and the matching rule; errors go to on_error (or the log), never out.
   net::task<void> dispatch(context& ctx);
 
- private:
-  friend class next;
-  net::task<void> report(context& ctx, std::exception_ptr e);
-  error_handler on_error_;
-  std::vector<std::pair<std::string, std::string>> descriptions_;
-  struct rule {
-    std::move_only_function<bool(context&)> match;
-    handler h;
-    std::string state;  // empty = any state
-  };
-  net::task<void> route(context& ctx);
+ protected:
+  // A command whose name is only known at run time (cbot::bot's cancel command).
+  router& add_command(std::string name, std::string description, handler h, predicate p);
 
-  std::vector<middleware> middleware_;
-  std::vector<rule> rules_;
+ private:
+  struct scope;
+  struct rule;
+  static predicate any_media();
+  router& add(predicate when, handler h);
+  router& add_state(std::string key, predicate when, handler h);
+  void add_state_key(std::string key, std::string type);
+  void add_callback_prefix(std::string prefix, std::string type);
+  net::task<void> route(context& ctx);
+  net::task<void> run_rule(rule& r, context& ctx);
+  net::task<void> report(context& ctx, std::exception_ptr e);
+  bool matches(const rule& r, const context& c) const;
+
+  std::shared_ptr<scope> scope_;
+  std::vector<std::shared_ptr<rule>> state_rules_, others_;
+  std::unordered_map<std::string, std::vector<std::shared_ptr<rule>>> commands_;
+  std::vector<std::pair<std::string, std::string>> descriptions_;
+  std::unordered_map<std::string, std::string> state_keys_, callback_prefixes_;  // -> type, for clashes
+  error_handler on_error_;
   std::string username_;
-  bool has_state_rules_ = false;
 };
 
-template <class T, class F>
-router& router::on_callback(F f) {
-  return when(
-      [](const context& c) { return c.callback() && tg::decode_callback<T>(c.callback()->data.value_or("")); },
-      [f = std::move(f)](context& c) mutable -> net::task<void> {
-        auto data = tg::decode_callback<T>(c.callback()->data.value_or(""));
-        co_await f(c, std::move(*data));
-      });
-}
-
-template <class E>
-  requires std::is_enum_v<E>
-router& router::on_state(E state, handler h) {
-  has_state_rules_ = true;
-  rules_.push_back({[](context& c) { return !c.callback() && c.msg() != nullptr; }, std::move(h), json::enum_key(state)});
-  return *this;
+template <class T, class Fn>
+  requires std::invocable<Fn&, context&, T>
+router& router::on_callback(Fn f, predicate p) {
+  constexpr auto prefix = tg::callback_prefix_of<T>();
+  add_callback_prefix(std::string(prefix), typeid(T).name());
+  return add(F::callback_data_starts_with(std::format("{}:", prefix)) && std::move(p),
+             [f = std::move(f)](context& c) mutable -> net::task<void> {
+               auto raw = c.callback()->data.value_or("");
+               auto data = tg::decode_callback<T>(raw);
+               if (!data) {  // an old button, or data that no longer fits T: the router answers it
+                 log::warn("button data '{}' does not parse as {}", raw, json::qualified_name<T>());
+                 co_return;
+               }
+               co_await detail::deliver(c, [&] { return f(c, std::move(*data)); });
+             });
 }
 
 }  // namespace cbot

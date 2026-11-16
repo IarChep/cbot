@@ -78,7 +78,7 @@ net::task<std::string> api::download(std::string file_id) {
   auto f = co_await get_file({.file_id = file_id});
   if (!f.file_path)
     throw api_error(std::format("download {}: no file_path (file too big?)", file_id), 0, std::nullopt);
-  auto resp = co_await send(http::request{"GET", std::format("/file/bot{}/{}", token_, *f.file_path), {}, {}});
+  auto resp = co_await raw_request(http::request{"GET", std::format("/file/bot{}/{}", token_, *f.file_path), {}, {}});
   if (resp.status != 200)
     throw api_error(std::format("download {}: HTTP {}", file_id, resp.status), resp.status, std::nullopt);
   co_return std::move(resp.body);
@@ -91,6 +91,8 @@ net::task<sent_message> api::wrap_sent(net::task<message> t) { co_return sent_me
 sent_message::sent_message(api& a, message m)
     : api_(&a), target_(chat_target{m.chat.id, m.message_id}), msg_(std::make_shared<const message>(std::move(m))) {}
 sent_message::sent_message(api& a, std::string inline_message_id) : api_(&a), target_(std::move(inline_message_id)) {}
+sent_message::sent_message(api& a, std::int64_t chat_id, std::int64_t message_id)
+    : api_(&a), target_(chat_target{chat_id, message_id}) {}
 sent_message::sent_message(const sent_message&) = default;
 sent_message::sent_message(sent_message&&) noexcept = default;
 sent_message& sent_message::operator=(const sent_message&) = default;

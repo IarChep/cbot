@@ -3,8 +3,6 @@ import std;
 import cbot.json;
 import cbot.log;
 import cbot.net;
-import cbot.tg.api;
-import cbot.bot.router;
 
 namespace cbot {
 

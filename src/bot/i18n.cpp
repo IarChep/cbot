@@ -1,12 +1,28 @@
 module cbot.bot.i18n;
 import std;
 import cbot.json;
-import cbot.log;
-import cbot.net;
-import cbot.tg.api;
-import cbot.bot.router;
 
 namespace cbot {
+
+namespace {
+
+// What cbot itself says (usage hints, dialog retries, /cancel); a bot overrides them with add().
+std::string_view builtin(std::string_view lang, std::string_view key) {
+  struct text {
+    std::string_view key, en, ru;
+  };
+  static constexpr text texts[] = {
+      {"cbot.usage", "Usage: /{} {}", "Формат: /{} {}"},
+      {"cbot.retry", "That doesn't look right, please try again.", "Не подходит, попробуйте ещё раз."},
+      {"cbot.cancelled", "Cancelled.", "Отменено."},
+      {"cbot.nothing_to_cancel", "Nothing to cancel.", "Нечего отменять."},
+  };
+  for (auto& t : texts)
+    if (t.key == key) return lang == "ru" ? t.ru : t.en;
+  return {};
+}
+
+}  // namespace
 
 i18n& i18n::add(std::string lang, std::string key, std::string text) {
   texts_[std::move(lang)].insert_or_assign(std::move(key), std::move(text));
@@ -29,19 +45,16 @@ i18n& i18n::load_dir(const std::filesystem::path& dir) {
   return *this;
 }
 
-std::string i18n::get(std::string_view lang, std::string_view key) const {
+std::string i18n::get(std::string_view language_code, std::string_view key) const {
+  auto lang = language_code.substr(0, language_code.find('-'));
+  if (lang.empty()) lang = default_;
   for (auto l : {lang, std::string_view(default_)}) {
     if (auto t = texts_.find(l); t != texts_.end())
       if (auto it = t->second.find(key); it != t->second.end()) return it->second;
   }
+  for (auto l : {lang, std::string_view(default_)})
+    if (auto b = builtin(l, key); !b.empty()) return std::string(b);
   return std::string(key);
-}
-
-std::string i18n::lang_of(const context& c) const {
-  auto* u = c.user();
-  if (!u || !u->language_code || u->language_code->empty()) return default_;
-  auto code = *u->language_code;
-  return code.substr(0, code.find('-'));
 }
 
 }  // namespace cbot
