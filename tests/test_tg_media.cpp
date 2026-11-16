@@ -29,7 +29,7 @@ int main() {
     testing::fake_transport ft;
     ft.replies.emplace_back(ok_msg);
     tg::api api("TOKEN123", ft.make());
-    auto m = loop.run(api.send_photo({.chat_id = 5, .photo = tg::input_file::id("AgAD")}));
+    auto m = loop.run(api.send(tg::send_photo{.chat_id = 5, .photo = tg::input_file::id("AgAD")}));
     auto& r = ft.requests.at(0);
     expect(!r.multipart && r.body.contains(R"("photo":"AgAD")") && r.body.contains(R"("chat_id":5)"),
            std::format("photo_by_id: {}", r.body));

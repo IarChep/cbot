@@ -80,9 +80,15 @@ class context {
 
   // Sends text to this chat.
   net::task<tg::sent_message> reply(std::string text, std::optional<tg::inline_keyboard_markup> keyboard = {});
-  // Sends anything to this chat; chat_id is filled in: reply(tg::send_photo_params{.photo = f}).
-  template <class P>
-    requires requires { P::method; }
+  // Any Bot API method: co_await c(tg::send_dice{.chat_id = *c.chat_id()}) (same as c.api()(...)).
+  template <tg::api_params P>
+  net::task<typename P::result_type> operator()(const P& params) {
+    return (*api_)(params);
+  }
+  // Sends anything that returns a Message to this chat; chat_id is filled in:
+  // reply(tg::send_photo{.photo = f}).
+  template <tg::api_params P>
+    requires std::same_as<typename P::result_type, tg::message>
   net::task<tg::sent_message> reply(P params) {
     params.chat_id = require_chat();
     return api_->send(params);  // serialized before returning: nothing dangles

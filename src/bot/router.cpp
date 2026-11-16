@@ -15,14 +15,6 @@ bool iequals(std::string_view a, std::string_view b) {
   return std::ranges::equal(a, b, [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); });
 }
 
-struct bot_command {
-  std::string command;
-  std::string description;
-};
-struct set_my_commands_params {
-  std::vector<bot_command> commands;
-};
-
 void log_failure(std::exception_ptr e) {
   try {
     std::rethrow_exception(e);
@@ -56,9 +48,9 @@ router& router::on_error(error_handler h) {
 }
 
 net::task<void> router::publish_commands(tg::api& api) {
-  set_my_commands_params p;
-  for (auto& [name, desc] : descriptions_) p.commands.push_back({name, desc});
-  co_await api.call<bool>("setMyCommands", p);
+  tg::set_my_commands p;
+  for (auto& [name, desc] : descriptions_) p.commands.push_back({.command = name, .description = desc});
+  co_await api.set_my_commands(p);
 }
 
 net::task<void> router::report(context& ctx, std::exception_ptr e) {

@@ -51,22 +51,24 @@ storage::sql_database& context::sql() {
 }
 
 net::task<tg::sent_message> context::reply(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
-  return api_->send_message({.chat_id = require_chat(), .text = std::move(text), .reply_markup = std::move(keyboard)});
+  tg::send_message p{.chat_id = require_chat(), .text = std::move(text)};
+  if (keyboard) p.reply_markup = std::move(*keyboard);
+  return api_->send(p);
 }
 
 net::task<tg::sent_message> context::reply_photo(tg::input_file photo, std::optional<std::string> caption) {
-  return reply(tg::send_photo_params{.photo = std::move(photo), .caption = std::move(caption)});
+  return reply(tg::send_photo{.photo = std::move(photo), .caption = std::move(caption)});
 }
 
 net::task<tg::sent_message> context::reply_document(tg::input_file document, std::optional<std::string> caption) {
-  return reply(tg::send_document_params{.document = std::move(document), .caption = std::move(caption)});
+  return reply(tg::send_document{.document = std::move(document), .caption = std::move(caption)});
 }
 
 net::task<void> context::answer(std::string text, bool alert) {
   auto* q = callback();
   if (!q || answered_) co_return;
   answered_ = true;
-  tg::answer_callback_query_params p{.callback_query_id = q->id};
+  tg::answer_callback_query p{.callback_query_id = q->id};
   if (!text.empty()) p.text = std::move(text);
   if (alert) p.show_alert = true;
   co_await api_->answer_callback_query(p);

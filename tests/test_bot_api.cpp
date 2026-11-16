@@ -60,7 +60,7 @@ int main() {
     context ctx(api, text_from(3, "hello"), "{}");
     expect(ctx.text() == "hello" && ctx.user() && ctx.user()->id == 3 && ctx.chat_id() == 5, "text/user/chat_id");
     ft.replies.emplace_back(ok_msg);
-    auto sent = loop.run(ctx.reply(tg::send_photo_params{.photo = input_file::id("AgAD"), .caption = "c"}));
+    auto sent = loop.run(ctx.reply(tg::send_photo{.photo = input_file::id("AgAD"), .caption = "c"}));
     auto& r = ft.requests.back();
     expect(r.target == "/botT/sendPhoto" && r.body.contains(R"("chat_id":5)") && r.body.contains(R"("photo":"AgAD")"),
            std::format("reply(params) fills chat_id: {}", r.body));

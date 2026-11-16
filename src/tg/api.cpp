@@ -8,7 +8,6 @@ import cbot.http.client;
 namespace cbot::tg {
 
 namespace {
-thread_local upload_collector* t_upload = nullptr;
 constexpr std::string_view attach_prefix = "attach://";
 }  // namespace
 
@@ -33,23 +32,6 @@ std::optional<net::clock::time_point> api::reserve(std::string_view method, cons
   }
   global_next_ = slot + limits.global_interval;
   return slot;
-}
-
-void begin_upload(upload_collector& c) { t_upload = &c; }
-void end_upload() { t_upload = nullptr; }
-
-std::string input_file::to_json() const {
-  if (auto* s = std::get_if<std::string>(&src)) return *s;
-  if (std::holds_alternative<std::monostate>(src)) throw std::invalid_argument("input_file is empty");
-  if (!t_upload) throw std::logic_error("local input_file serialized outside an API call");
-  auto name = std::format("file{}", t_upload->files.size());
-  if (auto* p = std::get_if<std::filesystem::path>(&src)) {
-    t_upload->files.push_back(http::part{name, p->filename().string(), "", *p});
-  } else {
-    auto& b = std::get<bytes_t>(src);
-    t_upload->files.push_back(http::part{name, b.filename.empty() ? name : b.filename, "", b.data});
-  }
-  return std::string(attach_prefix) + name;
 }
 
 http::request api::make_request(std::string_view method, std::string json_body, upload_collector files) {
@@ -92,14 +74,8 @@ net::task<std::string> api::call_raw(std::string_view method, std::string json_p
   co_return std::move(result.text);
 }
 
-net::task<std::vector<message>> api::send_media_group(const send_media_group_params& p) {
-  if (p.media.size() < 2 || p.media.size() > 10)
-    throw std::invalid_argument(std::format("sendMediaGroup: needs 2..10 items, got {}", p.media.size()));
-  return call<std::vector<message>>("sendMediaGroup", p);
-}
-
 net::task<std::string> api::download(std::string file_id) {
-  auto f = co_await get_file(file_id);
+  auto f = co_await get_file({.file_id = file_id});
   if (!f.file_path)
     throw api_error(std::format("download {}: no file_path (file too big?)", file_id), 0, std::nullopt);
   auto resp = co_await send(http::request{"GET", std::format("/file/bot{}/{}", token_, *f.file_path), {}, {}});
@@ -109,10 +85,6 @@ net::task<std::string> api::download(std::string file_id) {
 }
 
 net::task<sent_message> api::wrap_sent(net::task<message> t) { co_return sent_message(*this, co_await std::move(t)); }
-
-net::task<void> api::answer_callback_query(const answer_callback_query_params& p) {
-  co_await call<bool>("answerCallbackQuery", p);
-}
 
 // ---- sent_message ----
 
@@ -129,11 +101,11 @@ P sent_message::targeted() const {
 }
 
 template <class P>
-net::task<void> sent_message::edit(std::string_view method, P params) {
+net::task<void> sent_message::edit(P params) {
   std::string result;
   try {
     // chat messages come back as Message, inline ones as `true`
-    result = (co_await api_->call<json::raw_json>(method, params)).text;
+    result = (co_await api_->call<json::raw_json>(P::method, params)).text;
   } catch (const api_error& e) {
     if (!(e.code == 400 && std::string_view(e.what()).contains("message is not modified"))) throw;
     co_return;  // same content: nothing to do
@@ -144,36 +116,36 @@ net::task<void> sent_message::edit(std::string_view method, P params) {
 }
 
 net::task<void> sent_message::edit_text(std::string text, std::optional<inline_keyboard_markup> keyboard) {
-  auto p = targeted<edit_message_text_params>();
+  auto p = targeted<edit_message_text>();
   p.text = std::move(text);
   p.reply_markup = std::move(keyboard);
-  return edit("editMessageText", std::move(p));
+  return edit(std::move(p));
 }
 
 net::task<void> sent_message::edit_caption(std::string caption, std::optional<inline_keyboard_markup> keyboard) {
-  auto p = targeted<edit_message_caption_params>();
+  auto p = targeted<edit_message_caption>();
   p.caption = std::move(caption);
   p.reply_markup = std::move(keyboard);
-  return edit("editMessageCaption", std::move(p));
+  return edit(std::move(p));
 }
 
 net::task<void> sent_message::edit_media(input_media media, std::optional<inline_keyboard_markup> keyboard) {
-  auto p = targeted<edit_message_media_params>();
+  auto p = targeted<edit_message_media>();
   p.media = std::move(media);
   p.reply_markup = std::move(keyboard);
-  return edit("editMessageMedia", std::move(p));
+  return edit(std::move(p));
 }
 
 net::task<void> sent_message::edit_keyboard(inline_keyboard_markup keyboard) {
-  auto p = targeted<edit_message_reply_markup_params>();
+  auto p = targeted<edit_message_reply_markup>();
   p.reply_markup = std::move(keyboard);
-  return edit("editMessageReplyMarkup", std::move(p));
+  return edit(std::move(p));
 }
 
 net::task<void> sent_message::remove() {
   auto* c = std::get_if<chat_target>(&target_);
   if (!c) throw std::logic_error("inline messages cannot be deleted");
-  co_await api_->call<bool>("deleteMessage", delete_message_params{c->chat_id, c->message_id});
+  co_await (*api_)(delete_message{.chat_id = c->chat_id, .message_id = c->message_id});
 }
 
 net::task<void> api::download(std::string file_id, std::filesystem::path to) {

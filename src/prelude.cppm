@@ -39,7 +39,8 @@ using tg::input_file;
 using tg::keyboard;
 using tg::sent_message;
 
-// the rest by short name: tg::send_photo_params, storage::get<T>, log::info, ...
+// the rest by short name: tg::send_photo, tg::message, storage::get<T>, log::info, ...
+// Any Bot API method: co_await c(tg::send_dice{...}), c.api().send_dice({...}) or c.reply(tg::send_photo{...}).
 namespace tg = cbot::tg;
 namespace storage = cbot::storage;
 namespace log = cbot::log;

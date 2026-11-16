@@ -43,7 +43,7 @@ class keyboard {
   auto&& button(this Self&& self, std::string text, std::string callback_data) {
     if (callback_data.size() > 64)  // Bot API limit, in bytes
       throw std::invalid_argument(std::format("callback_data is {} bytes, limit is 64", callback_data.size()));
-    self.current().push_back({std::move(text), std::nullopt, std::move(callback_data)});
+    self.current().push_back({.text = std::move(text), .callback_data = std::move(callback_data)});
     return std::forward<Self>(self);
   }
 
@@ -56,7 +56,7 @@ class keyboard {
 
   template <class Self>
   auto&& url(this Self&& self, std::string text, std::string url) {
-    self.current().push_back({std::move(text), std::move(url), std::nullopt});
+    self.current().push_back({.text = std::move(text), .url = std::move(url)});
     return std::forward<Self>(self);
   }
 

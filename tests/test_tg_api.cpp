@@ -63,5 +63,26 @@ int main() {
       expect(m.reply_to_message && m.reply_to_message->text == "hi", "parse_update: reply_to_message");
     }
   }
+  {
+    // generated API: call by params struct, result type from the struct, tagged unions both ways
+    testing::fake_transport ft;
+    ft.replies.push_back(R"({"ok":true,"result":{"status":"administrator","user":{"id":7,"is_bot":false,"first_name":"A"},
+      "can_be_edited":false,"is_anonymous":false,"can_manage_chat":true}})");
+    ft.replies.push_back(R"({"ok":true,"result":true})");
+    ft.replies.push_back(R"({"ok":true,"result":{"message_id":9,"date":1,"chat":{"id":5,"type":"private"},
+      "dice":{"emoji":"🎲","value":4}}})");
+    tg::api api("T", ft.make());
+    tg::chat_member member = loop.run(api(tg::get_chat_member{.chat_id = -100, .user_id = 7}));
+    auto* admin = std::get_if<tg::chat_member_administrator>(&member);
+    expect(admin && admin->user.id == 7 && admin->can_manage_chat, "typed call: union read by status");
+    expect(ft.requests[0].target == "/botT/getChatMember" && ft.requests[0].body.contains(R"("chat_id":-100)"),
+           "typed call: method + params");
+    bool ok = loop.run(api.set_my_commands(
+        {.commands = {{.command = "a", .description = "b"}}, .scope = tg::bot_command_scope_all_private_chats{}}));
+    expect(ok && ft.requests[1].body.contains(R"("scope":{"type":"all_private_chats"})"),
+           std::format("short call writes the union tag: {}", ft.requests[1].body));
+    auto m = loop.run(api.send_dice({.chat_id = 5}));
+    expect(m.dice && m.dice->value == 4, "short call returns the result type");
+  }
   return finish();
 }

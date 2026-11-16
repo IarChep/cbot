@@ -28,8 +28,9 @@ cbot_add(cbot_lib
           src/tls/config.cppm
           src/tls/tls.cppm
           src/json/json.cppm
-          src/tg/types.cppm
-          src/tg/media.cppm
+          src/tg/input_file.cppm
+          src/tg/gen/types.cppm
+          src/tg/gen/methods.cppm
           src/tg/sent_message.cppm
           src/tg/keyboard.cppm
           src/tg/api_core.cppm

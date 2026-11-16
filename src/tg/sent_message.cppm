@@ -1,54 +1,11 @@
 export module cbot.tg.api:sent_message;
 import std;
 import cbot.net;
-import cbot.tg.types;
-import :media;
+import cbot.tg.methods;
 
 export namespace cbot::tg {
 
 class api;  // defined in :core (same module)
-
-// --- edit* / delete parameters: exactly one target, chat+message or inline_message_id ---
-struct edit_message_text_params {
-  std::optional<chat_id_t> chat_id;
-  std::optional<std::int64_t> message_id;
-  std::optional<std::string> inline_message_id;
-  std::string text;
-  std::optional<std::string> parse_mode;
-  std::optional<inline_keyboard_markup> reply_markup;
-};
-struct edit_message_caption_params {
-  std::optional<chat_id_t> chat_id;
-  std::optional<std::int64_t> message_id;
-  std::optional<std::string> inline_message_id;
-  std::optional<std::string> caption;
-  std::optional<std::string> parse_mode;
-  std::optional<inline_keyboard_markup> reply_markup;
-};
-struct edit_message_media_params {
-  std::optional<chat_id_t> chat_id;
-  std::optional<std::int64_t> message_id;
-  std::optional<std::string> inline_message_id;
-  input_media media;
-  std::optional<inline_keyboard_markup> reply_markup;
-};
-struct edit_message_reply_markup_params {
-  std::optional<chat_id_t> chat_id;
-  std::optional<std::int64_t> message_id;
-  std::optional<std::string> inline_message_id;
-  std::optional<inline_keyboard_markup> reply_markup;
-};
-struct delete_message_params {
-  chat_id_t chat_id;
-  std::int64_t message_id = 0;
-};
-struct answer_callback_query_params {
-  std::string callback_query_id;
-  std::optional<std::string> text;
-  std::optional<bool> show_alert;
-  std::optional<std::string> url;
-  std::optional<int> cache_time;
-};
 
 // A message the bot sent (or an inline message it can edit). Edits of any kind; an edit that
 // changes nothing ("message is not modified") is not an error.
@@ -75,7 +32,7 @@ class sent_message {
   template <class P>
   P targeted() const;
   template <class P>
-  net::task<void> edit(std::string_view method, P params);
+  net::task<void> edit(P params);
 
   api* api_;
   std::variant<chat_target, std::string> target_;
