@@ -35,6 +35,23 @@ std::string extract(std::string_view json, std::string_view key);
 // Top-level members of a JSON object in order: string values unquoted, others as JSON text.
 std::vector<std::pair<std::string, std::string>> fields(std::string_view object_json);
 
+// Unqualified name of a (non-template) type: type_name<vote>() == "vote".
+template <class T>
+consteval std::string_view type_name() {
+  return std::meta::identifier_of(^^T);
+}
+
+// "<enum>.<enumerator>", e.g. enum_key(signup::age) == "signup.age".
+template <class E>
+  requires std::is_enum_v<E>
+std::string enum_key(E value) {
+  std::string_view name = "?";
+  template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E))) {
+    if (value == [:e:]) name = std::meta::identifier_of(e);
+  }
+  return std::format("{}.{}", type_name<E>(), name);
+}
+
 }  // namespace cbot::json
 
 namespace cbot::json::detail {

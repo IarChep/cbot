@@ -1,5 +1,7 @@
 export module cbot.bot.router;
 import std;
+import cbot.json;
+import cbot.log;
 import cbot.net;
 import cbot.tg.api;
 export import cbot.bot.context;
@@ -26,18 +28,47 @@ std::optional<media_kind> kind_of(const tg::message& m);
 using handler = std::move_only_function<net::task<void>(context&)>;
 using filter = std::move_only_function<bool(const context&)>;
 
-// Rules are tried in registration order; the first match handles the update. A handler that
-// throws is logged and does not affect other updates.
+class router;
+
+// Continues the middleware chain (and finally the routing). Call it at most once.
+class next {
+ public:
+  net::task<void> operator()() const;
+
+ private:
+  friend class router;
+  next(router& r, context& c, std::size_t i) : r_(&r), c_(&c), i_(i) {}
+  router* r_;
+  context* c_;
+  std::size_t i_;
+};
+
+// Runs around every update, in registration order: code before `co_await n()` runs on the way in,
+// after it on the way out; not calling n() stops the update.
+using middleware = std::move_only_function<net::task<void>(context&, next)>;
+
+// Rules are tried in registration order; the first match handles the update. Handlers that throw
+// are logged and do not affect other updates. Rules without a state match in any state (as in
+// aiogram), so register state handlers before catch-alls like on_text.
 class router {
  public:
+  router& use(middleware m);
+
   router& command(command_name name, handler h);
   template <media_kind K>
   router& on(handler h) {
-    return when([](const context& c) { return c.msg() && kind_of(*c.msg()) == K; }, std::move(h));
+    return when([](const context& c) { return !c.callback() && c.msg() && kind_of(*c.msg()) == K; }, std::move(h));
   }
   router& on_media(handler h);
   router& on_text(handler h);
   router& on_callback(handler h);
+  // Typed button data (see tg::keyboard::button(text, T)): f(context&, T) -> task<void>.
+  template <class T, class F>
+  router& on_callback(F f);
+  // Messages from a chat+user currently in `state` (see context::state()).
+  template <class E>
+    requires std::is_enum_v<E>
+  router& on_state(E state, handler h);
   router& when(filter f, handler h);
 
   // Commands addressed to another bot ("/cmd@other_bot") are not matched.
@@ -46,12 +77,36 @@ class router {
   net::task<void> dispatch(context& ctx);
 
  private:
+  friend class next;
   struct rule {
     std::move_only_function<bool(context&)> match;
     handler h;
+    std::string state;  // empty = any state
   };
+  net::task<void> route(context& ctx);
+
+  std::vector<middleware> middleware_;
   std::vector<rule> rules_;
   std::string username_;
+  bool has_state_rules_ = false;
 };
+
+template <class T, class F>
+router& router::on_callback(F f) {
+  return when(
+      [](const context& c) { return c.callback() && tg::decode_callback<T>(c.callback()->data.value_or("")); },
+      [f = std::move(f)](context& c) mutable -> net::task<void> {
+        auto data = tg::decode_callback<T>(c.callback()->data.value_or(""));
+        co_await f(c, std::move(*data));
+      });
+}
+
+template <class E>
+  requires std::is_enum_v<E>
+router& router::on_state(E state, handler h) {
+  has_state_rules_ = true;
+  rules_.push_back({[](context& c) { return !c.callback() && c.msg() != nullptr; }, std::move(h), json::enum_key(state)});
+  return *this;
+}
 
 }  // namespace cbot::bot

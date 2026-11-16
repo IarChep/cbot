@@ -45,6 +45,12 @@ class api {
   net::task<sent_message> send_video_note(const send_video_note_params& p) { return sent("sendVideoNote", p); }
   net::task<sent_message> send_sticker(const send_sticker_params& p) { return sent("sendSticker", p); }
   net::task<void> answer_callback_query(const answer_callback_query_params& p);
+  // Any send* parameters that name their method (send_photo_params::method == "sendPhoto").
+  template <class P>
+    requires requires { P::method; }
+  net::task<sent_message> send(const P& params) {
+    return sent(P::method, params);
+  }
   // Albums: 2..10 items, else std::invalid_argument before anything is sent.
   net::task<std::vector<message>> send_media_group(const send_media_group_params& p);
 

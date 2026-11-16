@@ -32,7 +32,7 @@ std::optional<media_kind> kind_of(const tg::message& m) {
 router& router::command(command_name name, handler h) {
   rules_.push_back({[this, cmd = std::string(name.value)](context& c) {
                       auto* m = c.msg();
-                      if (!m || !m->text || !m->text->starts_with('/')) return false;
+                      if (c.callback() || !m || !m->text || !m->text->starts_with('/')) return false;
                       std::string_view t = *m->text;
                       auto head = t.substr(1, t.find(' ') == std::string_view::npos ? t.npos : t.find(' ') - 1);
                       std::string_view name = head, mention;
@@ -52,11 +52,12 @@ router& router::command(command_name name, handler h) {
 }
 
 router& router::on_media(handler h) {
-  return when([](const context& c) { return c.msg() && kind_of(*c.msg()).has_value(); }, std::move(h));
+  return when([](const context& c) { return !c.callback() && c.msg() && kind_of(*c.msg()).has_value(); },
+              std::move(h));
 }
 
 router& router::on_text(handler h) {
-  return when([](const context& c) { return c.msg() && c.msg()->text.has_value(); }, std::move(h));
+  return when([](const context& c) { return !c.callback() && c.msg() && c.msg()->text.has_value(); }, std::move(h));
 }
 
 router& router::on_callback(handler h) {
@@ -70,8 +71,41 @@ router& router::when(filter f, handler h) {
 
 void router::set_bot_username(std::string username) { username_ = std::move(username); }
 
+router& router::use(middleware m) {
+  middleware_.push_back(std::move(m));
+  return *this;
+}
+
+net::task<void> next::operator()() const {
+  auto& r = *r_;
+  auto& c = *c_;
+  auto i = i_;
+  if (i < r.middleware_.size())
+    co_await r.middleware_[i](c, next(r, c, i + 1));
+  else
+    co_await r.route(c);
+}
+
 net::task<void> router::dispatch(context& ctx) {
+  try {
+    co_await next(*this, ctx, 0)();
+  } catch (const std::exception& e) {
+    log::exception(e);  // from middleware; handler errors are caught in route()
+  }
+  if (ctx.callback() && !ctx.answered()) {
+    try {
+      co_await ctx.answer();  // no handler answered: stop the button's spinner anyway
+    } catch (const std::exception& e) {
+      log::exception(e);
+    }
+  }
+}
+
+net::task<void> router::route(context& ctx) {
+  // the current state is loaded once, and only when some rule depends on it
+  if (has_state_rules_ && ctx.has_kv() && ctx.chat_id()) co_await ctx.state().current();
   for (auto& r : rules_) {
+    if (!r.state.empty() && ctx.state_cache != r.state) continue;
     if (!r.match(ctx)) continue;
     try {
       co_await r.h(ctx);

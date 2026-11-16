@@ -91,6 +91,7 @@ using input_media =
 
 // --- send* parameters (Bot API names; use designated initializers) ---
 struct send_message_params {
+  static constexpr std::string_view method = "sendMessage";
   chat_id_t chat_id;
   std::string text;
   std::optional<std::string> parse_mode;
@@ -100,6 +101,7 @@ struct send_message_params {
   std::optional<bool> disable_notification;
 };
 struct send_photo_params {
+  static constexpr std::string_view method = "sendPhoto";
   chat_id_t chat_id;
   input_file photo;
   std::optional<std::string> caption;
@@ -110,6 +112,7 @@ struct send_photo_params {
   std::optional<bool> disable_notification;
 };
 struct send_video_params {
+  static constexpr std::string_view method = "sendVideo";
   chat_id_t chat_id;
   input_file video;
   std::optional<input_file> thumbnail;
@@ -125,6 +128,7 @@ struct send_video_params {
   std::optional<bool> disable_notification;
 };
 struct send_animation_params {
+  static constexpr std::string_view method = "sendAnimation";
   chat_id_t chat_id;
   input_file animation;
   std::optional<input_file> thumbnail;
@@ -139,6 +143,7 @@ struct send_animation_params {
   std::optional<bool> disable_notification;
 };
 struct send_audio_params {
+  static constexpr std::string_view method = "sendAudio";
   chat_id_t chat_id;
   input_file audio;
   std::optional<input_file> thumbnail;
@@ -152,6 +157,7 @@ struct send_audio_params {
   std::optional<bool> disable_notification;
 };
 struct send_document_params {
+  static constexpr std::string_view method = "sendDocument";
   chat_id_t chat_id;
   input_file document;
   std::optional<input_file> thumbnail;
@@ -162,6 +168,7 @@ struct send_document_params {
   std::optional<bool> disable_notification;
 };
 struct send_voice_params {
+  static constexpr std::string_view method = "sendVoice";
   chat_id_t chat_id;
   input_file voice;
   std::optional<std::string> caption;
@@ -172,6 +179,7 @@ struct send_voice_params {
   std::optional<bool> disable_notification;
 };
 struct send_video_note_params {
+  static constexpr std::string_view method = "sendVideoNote";
   chat_id_t chat_id;
   input_file video_note;
   std::optional<input_file> thumbnail;
@@ -182,6 +190,7 @@ struct send_video_note_params {
   std::optional<bool> disable_notification;
 };
 struct send_sticker_params {
+  static constexpr std::string_view method = "sendSticker";
   chat_id_t chat_id;
   input_file sticker;
   std::optional<std::string> emoji;
