@@ -3,8 +3,9 @@ import std;
 import cbot.log;
 import cbot.net;
 import cbot.tg.api;
+import cbot.bot.update_info;
 
-namespace cbot::bot {
+namespace cbot {
 
 void update_queue::push(std::optional<std::int64_t> key, job j) {
   ++in_flight_;
@@ -53,14 +54,6 @@ net::task<bool> update_queue::idle(std::chrono::milliseconds timeout) {
   co_return true;
 }
 
-std::optional<std::int64_t> update_queue::key_of(const tg::update& u) {
-  for (auto* m : {&u.message, &u.edited_message, &u.channel_post, &u.edited_channel_post})
-    if (*m) return (*m)->chat.id;
-  if (u.callback_query) {
-    if (u.callback_query->message) return u.callback_query->message->chat.id;
-    return u.callback_query->from.id;
-  }
-  return std::nullopt;
-}
+std::optional<std::int64_t> update_queue::key_of(const tg::update& u) { return ordering_key(inspect(u)); }
 
-}  // namespace cbot::bot
+}  // namespace cbot

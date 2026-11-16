@@ -3,7 +3,7 @@ import std;
 import cbot.net;
 import cbot.tg.api;
 
-export namespace cbot::bot {
+export namespace cbot {
 
 // Runs update handlers: one chat's updates strictly in order (so FSM steps never race), different
 // chats in parallel. Keyless jobs run immediately.
@@ -30,4 +30,4 @@ class update_queue {
   net::event idle_;
 };
 
-}  // namespace cbot::bot
+}  // namespace cbot

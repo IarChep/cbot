@@ -6,7 +6,7 @@ import cbot.testing.tg;
 
 using namespace cbot::prelude;
 using namespace std::chrono_literals;
-using cbot::bot::F;
+using cbot::F;
 
 tg::update msg(std::int64_t user, std::string text, std::string chat_type = "private", std::int64_t chat = 5) {
   tg::update u;
@@ -28,7 +28,7 @@ int main() {
 
   // ---- jobs ----
   {
-    cbot::bot::jobs jq;
+    cbot::jobs_t jq;
     int once = 0, rep = 0, failing = 0;
     jq.run_once(20ms, [&]() -> task<> {
       ++once;
@@ -55,8 +55,8 @@ int main() {
 
     using namespace std::chrono;
     auto noon = sys_days{2026y / 11 / 16} + 12h;
-    expect(cbot::bot::next_daily(noon, 13h) == noon + 1h, "next_daily later today");
-    expect(cbot::bot::next_daily(noon, 9h) == noon + 21h, "next_daily tomorrow");
+    expect(cbot::next_daily(noon, 13h) == noon + 1h, "next_daily later today");
+    expect(cbot::next_daily(noon, 9h) == noon + 21h, "next_daily tomorrow");
   }
 
   // ---- filters ----
@@ -87,9 +87,9 @@ int main() {
 
   // ---- deep links ----
   {
-    expect(cbot::bot::deep_link("my_bot", "ref-42_x") == "https://t.me/my_bot?start=ref-42_x", "deep_link");
-    expect_throws<std::invalid_argument>([] { cbot::bot::deep_link("b", "bad payload!"); }, "deep_link validates payload");
-    expect_throws<std::invalid_argument>([] { cbot::bot::deep_link("b", std::string(65, 'a')); }, "deep_link max 64");
+    expect(cbot::deep_link("my_bot", "ref-42_x") == "https://t.me/my_bot?start=ref-42_x", "deep_link");
+    expect_throws<std::invalid_argument>([] { cbot::deep_link("b", "bad payload!"); }, "deep_link validates payload");
+    expect_throws<std::invalid_argument>([] { cbot::deep_link("b", std::string(65, 'a')); }, "deep_link max 64");
   }
 
   // ---- command descriptions -> setMyCommands ----
@@ -114,7 +114,7 @@ int main() {
       co_return;
     });
     r.on_error([&](context& c, std::exception_ptr e) -> task<> {
-      seen = std::format("{}: {}", c.text(), cbot::bot::describe(e));
+      seen = std::format("{}: {}", c.text(), cbot::describe(e));
       co_return;
     });
     context c(api, msg(1, "x"), "{}");
@@ -126,7 +126,7 @@ int main() {
   {
     router r;
     int handled = 0, dropped = 0;
-    r.use(cbot::bot::antiflood(1.0, 2, [&](context&) -> task<> {
+    r.use(cbot::antiflood(1.0, 2, [&](context&) -> task<> {
       ++dropped;
       co_return;
     }));
@@ -145,7 +145,7 @@ int main() {
 
   // ---- i18n ----
   {
-    cbot::bot::i18n tr("en");
+    cbot::i18n tr("en");
     tr.add("en", "hello", "Hello, {}!").add("ru", "hello", "Привет, {}!");
     tr.load_json("ru", R"({"bye":"Пока"})");
     tg::update ru = msg(1, "x");

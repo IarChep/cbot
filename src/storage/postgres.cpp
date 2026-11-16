@@ -6,15 +6,9 @@ import cbot.error;
 import cbot.log;
 import cbot.net;
 import cbot.storage;
+import cbot.storage.sql_store;
 
 namespace cbot::storage {
-
-struct postgres::impl {
-  PGconn* conn = nullptr;
-  ~impl() {
-    if (conn) PQfinish(conn);
-  }
-};
 
 namespace {
 
@@ -113,87 +107,34 @@ std::string to_dollar_params(std::string_view sql) {
   return out;
 }
 
-struct postgres::tx_view final : sql_database {
-  postgres& db;
-  explicit tx_view(postgres& d) : db(d) {}
-  net::task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
-    return db.run(std::move(sql), std::move(params));
+class postgres_backend final : public sql_backend {
+ public:
+  explicit postgres_backend(PGconn* c) : conn_(c) {}
+  ~postgres_backend() override { PQfinish(conn_); }
+  sql_result exec(const std::string& sql, const std::vector<sql_value>& params) override {
+    return storage::exec(conn_, sql, params);
   }
-  net::task<void> transaction(std::move_only_function<net::task<void>(sql_database&)>) override {
-    throw storage_error("postgres: nested transactions are not supported");
-  }
+  bool is_postgres() const noexcept override { return true; }
+
+ private:
+  PGconn* conn_;
 };
 
-postgres::postgres(std::unique_ptr<impl> p) : p_(std::move(p)) {}
-postgres::~postgres() = default;
-
-net::task<std::shared_ptr<postgres>> open_postgres(std::string conninfo) {
-  auto p = co_await net::run_blocking([conninfo = std::move(conninfo)] {
-    auto i = std::make_unique<postgres::impl>();
-    i->conn = PQconnectdb(conninfo.c_str());
-    if (PQstatus(i->conn) != CONNECTION_OK)
-      throw storage_error("postgres connect: " + trimmed_error(PQerrorMessage(i->conn)));
+net::task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo) {
+  auto conn = co_await net::run_blocking([conninfo = std::move(conninfo)] {
+    PGconn* c = PQconnectdb(conninfo.c_str());
+    if (PQstatus(c) != CONNECTION_OK) {
+      auto msg = trimmed_error(PQerrorMessage(c));
+      PQfinish(c);
+      throw storage_error("postgres connect: " + msg);
+    }
     // server NOTICEs go to our log at debug, not to stderr
-    PQsetNoticeProcessor(i->conn, [](void*, const char* m) { log::debug("postgres: {}", trimmed_error(m)); }, nullptr);
-    exec(i->conn, "CREATE TABLE IF NOT EXISTS cbot_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)", {});
-    return i;
+    PQsetNoticeProcessor(c, [](void*, const char* m) { log::debug("postgres: {}", trimmed_error(m)); }, nullptr);
+    return c;
   });
-  co_return std::make_shared<postgres>(std::move(p));
-}
-
-net::task<sql_result> postgres::run(std::string sql, std::vector<sql_value> params) {
-  co_return co_await net::run_blocking([&] { return exec(p_->conn, sql, params); });
-}
-
-net::task<sql_result> postgres::locked(std::string sql, std::vector<sql_value> params) {
-  auto guard = co_await mtx_.scoped();
-  co_return co_await run(std::move(sql), std::move(params));
-}
-
-net::task<sql_result> postgres::query(std::string sql, std::vector<sql_value> params) {
-  return locked(std::move(sql), std::move(params));
-}
-
-net::task<void> postgres::transaction(std::move_only_function<net::task<void>(sql_database&)> body) {
-  auto guard = co_await mtx_.scoped();
-  co_await run("BEGIN", {});
-  tx_view tx(*this);
-  std::exception_ptr failure;
-  try {
-    co_await body(tx);
-  } catch (...) {
-    failure = std::current_exception();
-  }
-  if (failure) {
-    co_await run("ROLLBACK", {});
-    std::rethrow_exception(failure);
-  }
-  co_await run("COMMIT", {});
-}
-
-net::task<std::optional<std::string>> postgres::get(std::string key) {
-  auto r = co_await locked("SELECT value FROM cbot_kv WHERE key = ?", {std::move(key)});
-  if (r.rows.empty()) co_return std::nullopt;
-  co_return std::get<std::string>(r.rows[0][0]);
-}
-
-net::task<void> postgres::set(std::string key, std::string json) {
-  co_await locked(
-      "INSERT INTO cbot_kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      {std::move(key), std::move(json)});
-}
-
-net::task<bool> postgres::remove(std::string key) {
-  auto r = co_await locked("DELETE FROM cbot_kv WHERE key = ?", {std::move(key)});
-  co_return r.affected > 0;
-}
-
-net::task<std::vector<std::pair<std::string, std::string>>> postgres::scan(std::string prefix) {
-  auto r = co_await locked("SELECT key, value FROM cbot_kv WHERE starts_with(key, ?) ORDER BY key COLLATE \"C\"",
-                           {std::move(prefix)});
-  std::vector<std::pair<std::string, std::string>> out;
-  for (auto& row : r.rows) out.emplace_back(std::get<std::string>(row[0]), std::get<std::string>(row[1]));
-  co_return out;
+  auto s = std::make_shared<sql_store>(std::make_unique<postgres_backend>(conn));
+  co_await s->init();
+  co_return s;
 }
 
 }  // namespace cbot::storage

@@ -38,12 +38,19 @@ cbot_add(cbot_lib
           src/tg/api.cppm
           src/tg/updates.cppm
           src/storage/storage.cppm
+          src/storage/sql_store.cppm
+          src/storage/database.cppm
+          src/storage/open.cppm
           src/storage/memory.cppm
           src/storage/redis.cppm
           src/bot/context.cppm
           src/bot/router.cppm
           src/bot/queue.cppm
-          src/bot/tools.cppm
+          src/bot/filters.cppm
+          src/bot/jobs.cppm
+          src/bot/antiflood.cppm
+          src/bot/i18n.cppm
+          src/bot/update_info.cppm
           src/prelude.cppm
   SOURCES src/net/loop.cpp
           src/http/message.cpp
@@ -54,10 +61,16 @@ cbot_add(cbot_lib
           src/tg/gen/methods.cpp
           src/tg/updates.cpp
           src/storage/redis.cpp
+          src/storage/sql_store.cpp
+          src/storage/open.cpp
+          src/storage/database.cpp
           src/bot/context.cpp
           src/bot/router.cpp
           src/bot/queue.cpp
-          src/bot/tools.cpp)
+          src/bot/filters.cpp
+          src/bot/jobs.cpp
+          src/bot/antiflood.cpp
+          src/bot/i18n.cpp)
 
 cbot_add(cbot_lib WHEN windows
   MODULES src/net/win/iocp.cppm
@@ -107,7 +120,8 @@ cbot_add(cbot_lib WHEN tls:wolfssl  MODULES src/tls/wolfssl.cppm)
 
 # --- test helpers (also used by bots' tests: `import cbot.testing;`) ---
 add_library(cbot_testing STATIC EXCLUDE_FROM_ALL)
-cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm LIBS cbot_lib)
+cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/kv_checks.cppm
+                      SOURCES tests/kv_checks.cpp LIBS cbot_lib)
 
 # --- tests ---
 if(CBOT_BUILD_TESTS)
@@ -126,12 +140,14 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_tg_updates)
   cbot_test(test_tg_limits)
   cbot_test(test_storage)
+  cbot_test(test_database WHEN sqlite)
   cbot_test(test_redis)
   cbot_test(test_postgres WHEN postgres LABELS postgres)
   cbot_test(test_router)
   cbot_test(test_bot_api)
   cbot_test(test_queue)
   cbot_test(test_tools)
+  cbot_test(test_update_info)
   cbot_test(test_tls LABELS network)
   cbot_test(test_http_client_net LABELS network)
   add_test(NAME cmake_cbot_has COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/cbot_has_test.cmake")

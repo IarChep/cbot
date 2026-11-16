@@ -5,7 +5,7 @@ import cbot.testing;
 
 using namespace cbot::prelude;
 using namespace std::chrono_literals;
-using cbot::bot::update_queue;
+using cbot::update_queue;
 
 int main() {
   cbot::net::event_loop loop;

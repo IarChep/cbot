@@ -114,11 +114,7 @@ net::task<resp_value> redis::roundtrip(const std::string& wire) {
 }
 
 net::task<resp_value> redis::command(std::vector<std::string> args) {
-  co_await mtx_.lock();
-  struct unlock_guard {
-    net::async_mutex& m;
-    ~unlock_guard() { m.unlock(); }
-  } guard{mtx_};
+  auto guard = co_await mtx_.scoped();
   auto wire = resp_encode(args);
   resp_value reply;
   for (int attempt = 0;; ++attempt) {
@@ -144,8 +140,18 @@ net::task<std::optional<std::string>> redis::get(std::string key) {
   co_return std::move(r.str);
 }
 
-net::task<void> redis::set(std::string key, std::string json) {
-  co_await command({"SET", cfg_.prefix + key, std::move(json)});
+net::task<void> redis::set(std::string key, std::string json, std::chrono::seconds ttl) {
+  std::vector<std::string> args{"SET", cfg_.prefix + key, std::move(json)};
+  if (ttl.count() > 0) {
+    args.emplace_back("EX");
+    args.push_back(std::to_string(ttl.count()));
+  }
+  co_await command(std::move(args));
+}
+
+net::task<std::int64_t> redis::incr(std::string key, std::int64_t by) {
+  auto r = co_await command({"INCRBY", cfg_.prefix + key, std::to_string(by)});
+  co_return r.num;
 }
 
 net::task<bool> redis::remove(std::string key) {

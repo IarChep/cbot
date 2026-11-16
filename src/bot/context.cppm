@@ -6,7 +6,7 @@ import cbot.net;
 import cbot.tg.api;
 import cbot.storage;
 
-export namespace cbot::bot {
+export namespace cbot {
 
 class context;
 
@@ -175,4 +175,4 @@ net::task<T> fsm::update(F f) {
   co_return value;
 }
 
-}  // namespace cbot::bot
+}  // namespace cbot

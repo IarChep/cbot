@@ -40,29 +40,29 @@ int main() {
   tg::api api("T", ft.make());
 
   std::vector<std::string> log;
-  bot::router r;
+  cbot::router r;
   r.set_bot_username("mybot");
-  r.command("ping", [&](bot::context& c) -> net::task<void> {
+  r.command("ping", [&](cbot::context& c) -> net::task<void> {
      log.push_back(std::format("ping[{}]", c.args()));
      co_return;
    })
-      .command("boom", [&](bot::context&) -> net::task<void> {
+      .command("boom", [&](cbot::context&) -> net::task<void> {
         throw std::runtime_error("handler failed");
         co_return;
       })
-      .on<bot::media_kind::photo>([&](bot::context&) -> net::task<void> {
+      .on<cbot::media_kind::photo>([&](cbot::context&) -> net::task<void> {
         log.push_back("photo");
         co_return;
       })
-      .on_media([&](bot::context&) -> net::task<void> {
+      .on_media([&](cbot::context&) -> net::task<void> {
         log.push_back("media");
         co_return;
       })
-      .on_callback([&](bot::context& c) -> net::task<void> {
+      .on_callback([&](cbot::context& c) -> net::task<void> {
         log.push_back("cb:" + *c.callback()->data);
         co_return;
       })
-      .on_text([&](bot::context& c) -> net::task<void> {
+      .on_text([&](cbot::context& c) -> net::task<void> {
         log.push_back("text:" + *c.msg()->text);
         co_return;
       });
@@ -70,7 +70,7 @@ int main() {
 
   auto run = [&](tg::update u) {
     log.clear();
-    bot::context ctx(api, std::move(u), "{}");
+    cbot::context ctx(api, std::move(u), "{}");
     loop.run(r.dispatch(ctx));
     return log.empty() ? std::string() : log[0];
   };
@@ -94,14 +94,14 @@ int main() {
   expect(run(text_update("/ping")) == "ping[]", "handler_throws: next dispatch fine");
 
   {
-    bot::context ctx(api, text_update("x"), "{}");
+    cbot::context ctx(api, text_update("x"), "{}");
     expect_throws<cbot::error>([&] { ctx.kv(); }, "kv_missing_throws");
-    expect(bot::kind_of(*photo_update().message) == bot::media_kind::photo, "kind_of photo");
-    expect(!bot::kind_of(*text_update("t").message), "kind_of text = none");
+    expect(cbot::kind_of(*photo_update().message) == cbot::media_kind::photo, "kind_of photo");
+    expect(!cbot::kind_of(*text_update("t").message), "kind_of text = none");
   }
   {
     ft.replies.emplace_back(R"({"ok":true,"result":{"message_id":2,"date":1,"chat":{"id":5,"type":"private"}}})");
-    bot::context ctx(api, text_update("x"), "{}");
+    cbot::context ctx(api, text_update("x"), "{}");
     auto sent = loop.run(ctx.reply("hello"));
     expect(ft.requests.back().body.contains(R"("chat_id":5)") && ft.requests.back().body.contains(R"("text":"hello")"),
            "reply goes to the same chat");

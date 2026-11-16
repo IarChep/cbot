@@ -6,6 +6,7 @@ import cbot.net;
 import cbot.storage;
 import cbot.storage.postgres;
 import cbot.testing;
+import cbot.testing.kv;
 
 using namespace cbot;
 using storage::sql_value;
@@ -88,7 +89,11 @@ int main() {
     net::event_loop loop;
     try {
       auto db = loop.run(storage::open_postgres("host=127.0.0.1 port=54329 user=postgres dbname=postgres"));
+      loop.run(db->query("DROP TABLE IF EXISTS cbot_kv"));  // the cluster is reused between runs
+      db = loop.run(storage::open_postgres("host=127.0.0.1 port=54329 user=postgres dbname=postgres"));
       loop.run(kv_suite(*db));
+      loop.run(check_kv(*db, "postgres"));
+      loop.run(check_store(*db, "postgres"));
       loop.run(sql_suite(*db));
     } catch (const std::exception& e) {
       expect(false, std::format("unexpected: {}", e.what()));

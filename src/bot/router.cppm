@@ -6,7 +6,7 @@ import cbot.net;
 import cbot.tg.api;
 export import cbot.bot.context;
 
-export namespace cbot::bot {
+export namespace cbot {
 
 // Command names are checked at compile time: 1..32 chars of [a-z0-9_].
 struct command_name {
@@ -125,4 +125,4 @@ router& router::on_state(E state, handler h) {
   return *this;
 }
 
-}  // namespace cbot::bot
+}  // namespace cbot

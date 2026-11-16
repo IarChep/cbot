@@ -7,7 +7,7 @@ import cbot.storage;
 import cbot.tg.api;
 import cbot.bot.context;
 
-namespace cbot::bot {
+namespace cbot {
 
 namespace {
 
@@ -160,4 +160,4 @@ net::task<void> router::route(context& ctx) {
   }
 }
 
-}  // namespace cbot::bot
+}  // namespace cbot

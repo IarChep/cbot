@@ -5,15 +5,11 @@ import cbot.json;
 import cbot.net;
 import cbot.storage;
 import cbot.tg.api;
+import cbot.bot.update_info;
 
-namespace cbot::bot {
+namespace cbot {
 
-const tg::message* context::msg() const noexcept {
-  for (auto* m : {&upd_.message, &upd_.edited_message, &upd_.channel_post, &upd_.edited_channel_post})
-    if (*m) return &**m;
-  if (upd_.callback_query && upd_.callback_query->message) return &*upd_.callback_query->message;
-  return nullptr;
-}
+const tg::message* context::msg() const noexcept { return inspect(upd_).message; }
 
 std::string_view context::text() const noexcept {
   auto* m = msg();
@@ -23,15 +19,11 @@ std::string_view context::text() const noexcept {
   return {};
 }
 
-const tg::user* context::user() const noexcept {
-  if (upd_.callback_query) return &upd_.callback_query->from;
-  auto* m = msg();
-  return m && m->from ? &*m->from : nullptr;
-}
+const tg::user* context::user() const noexcept { return inspect(upd_).from; }
 
 std::optional<std::int64_t> context::chat_id() const noexcept {
-  auto* m = msg();
-  return m ? std::optional(m->chat.id) : std::nullopt;
+  auto* c = inspect(upd_).chat;
+  return c ? std::optional(c->id) : std::nullopt;
 }
 
 std::int64_t context::require_chat() const {
@@ -126,4 +118,4 @@ net::task<std::string> fsm::current() {
   co_return *c_->state_cache;
 }
 
-}  // namespace cbot::bot
+}  // namespace cbot

@@ -5,6 +5,7 @@ import cbot.net.socket;
 import cbot.storage;
 import cbot.storage.redis;
 import cbot.testing;
+import cbot.testing.kv;
 
 using namespace cbot;
 using namespace cbot::net;
@@ -17,6 +18,14 @@ struct fake_redis {
   std::vector<std::string> log;  // command names in order
   std::string password;
   bool drop_next = false;        // close the connection instead of answering the next command
+  std::map<std::string, clock::time_point> expires;
+  bool expired(const std::string& k) const {
+    auto it = expires.find(k);
+    return it != expires.end() && it->second <= clock::now();
+  }
+  void expire(const std::string& k) {
+    if (expired(k)) data.erase(k), expires.erase(k);
+  }
 };
 
 std::string bulk(std::string_view s) { return std::format("${}\r\n{}\r\n", s.size(), s); }
@@ -61,18 +70,34 @@ task<void> session(tcp_socket s, fake_redis& r) {
     } else if (a[0] == "SELECT" || a[0] == "PING") {
       out = "+OK\r\n";
     } else if (a[0] == "GET") {
+      r.expire(a[1]);
       auto it = r.data.find(a[1]);
       out = it == r.data.end() ? "$-1\r\n" : bulk(it->second);
     } else if (a[0] == "SET") {
       r.data[a[1]] = a[2];
+      r.expires.erase(a[1]);
+      if (a.size() == 5 && a[3] == "EX") r.expires[a[1]] = clock::now() + std::chrono::seconds(std::stoi(a[4]));
       out = "+OK\r\n";
+    } else if (a[0] == "INCRBY") {
+      r.expire(a[1]);
+      long long n = 0;
+      auto& v = r.data[a[1]];
+      auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
+      if (!v.empty() && (ec != std::errc() || p != v.data() + v.size())) {
+        out = "-ERR value is not an integer or out of range\r\n";
+      } else {
+        n += std::stoll(a[2]);
+        v = std::to_string(n);
+        out = std::format(":{}\r\n", n);
+      }
     } else if (a[0] == "DEL") {
+      r.expire(a[1]);
       out = std::format(":{}\r\n", r.data.erase(a[1]));
     } else if (a[0] == "SCAN") {  // everything in one page, cursor 0
       std::string keys;
       int n = 0;
       for (auto& [k, v] : r.data)
-        if (glob_prefix(a[3], k)) ++n, keys += bulk(k);
+        if (glob_prefix(a[3], k) && !r.expired(k)) ++n, keys += bulk(k);
       out = std::format("*2\r\n{}*{}\r\n{}", bulk("0"), n, keys);
     } else if (a[0] == "MGET") {
       out = std::format("*{}\r\n", a.size() - 1);
@@ -144,6 +169,7 @@ int main() {
     srv.drop_next = true;  // server drops the connection mid-command
     co_await db->set("after", "x");
     expect(srv.data.contains("bot:after"), "reconnects and retries after a dropped connection");
+    co_await check_kv(*db, "redis");
   }());
 
   auto bad = storage::open_redis({.host = "127.0.0.1", .port = l.port(), .password = "wrong"});

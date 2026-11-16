@@ -12,10 +12,15 @@ export namespace cbot::storage {
 class kv_store {
  public:
   virtual ~kv_store() = default;
-  virtual net::task<std::optional<std::string>> get(std::string key) = 0;
-  virtual net::task<void> set(std::string key, std::string json) = 0;
+  virtual net::task<std::optional<std::string>> get(std::string key) = 0;  // expired = absent
+  // ttl 0 = forever
+  virtual net::task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) = 0;
   virtual net::task<bool> remove(std::string key) = 0;  // false if it did not exist
-  virtual net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) = 0;  // sorted by key
+  // sorted by key, expired keys skipped
+  virtual net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) = 0;
+  // Atomic add; an absent key counts as 0; the value is stored as decimal text. A value that is not
+  // an integer throws storage_error.
+  virtual net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) = 0;
 };
 
 // Typed access through cbot.json: any reflectable struct can be stored.

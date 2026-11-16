@@ -39,9 +39,10 @@ class redis final : public kv_store {
   net::task<resp_value> command(std::vector<std::string> args);
 
   net::task<std::optional<std::string>> get(std::string key) override;
-  net::task<void> set(std::string key, std::string json) override;
+  net::task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
   net::task<bool> remove(std::string key) override;
   net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
+  net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
 
  private:
   net::task<void> connect();

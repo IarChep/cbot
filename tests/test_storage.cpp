@@ -7,6 +7,7 @@ import cbot.storage.memory;
 import cbot.storage.sqlite;
 #endif
 import cbot.testing;
+import cbot.testing.kv;
 
 using namespace cbot;
 using storage::sql_value;
@@ -82,15 +83,39 @@ int main() {
   net::event_loop loop;
   auto mem = storage::make_memory_kv();
   loop.run(kv_suite(*mem, "memory"));
+  loop.run(check_kv(*mem, "memory"));
 #ifdef CBOT_WITH_SQLITE
   auto path = std::filesystem::temp_directory_path() / "cbot_test.db";
-  std::filesystem::remove(path);
+  auto remove_db = [&] {
+    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(path.string() + ext);
+  };
+  remove_db();
   {
-    auto db = storage::open_sqlite(path);
+    auto db = loop.run(storage::open_sqlite(path));
     loop.run(kv_suite(*db, "sqlite"));
+    loop.run(check_kv(*db, "sqlite"));
+    loop.run(check_store(*db, "sqlite"));
     loop.run(sql_suite(*db));
   }
-  std::filesystem::remove(path);
+  {
+    auto mem_db = loop.run(storage::open_sqlite(":memory:"));
+    loop.run(check_kv(*mem_db, "sqlite :memory:"));
+  }
+  // a phase-2 file keeps KV in table `kv` (no expires_at): renamed and upgraded on open
+  remove_db();
+  {
+    auto db = loop.run(storage::open_sqlite(path));
+    loop.run(db->query("DROP TABLE cbot_kv"));
+    loop.run(db->query("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)"));
+    loop.run(db->query("INSERT INTO kv VALUES('old', '7')"));
+  }
+  {
+    auto db = loop.run(storage::open_sqlite(path));
+    expect(loop.run(db->get("old")) == "7", "sqlite: old kv table migrated");
+    loop.run(db->set("new", "1", std::chrono::seconds(60)));
+    expect(loop.run(db->get("new")) == "1", "sqlite: migrated table has expires_at");
+  }
+  remove_db();
 #endif
   return finish();
 }

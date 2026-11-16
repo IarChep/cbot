@@ -11,7 +11,10 @@ export import cbot.tg.api;
 export import cbot.storage;
 export import cbot.bot.router;
 export import cbot.bot.queue;
-export import cbot.bot.tools;
+export import cbot.bot.filters;
+export import cbot.bot.jobs;
+export import cbot.bot.antiflood;
+export import cbot.bot.i18n;
 
 export namespace cbot::prelude {
 
@@ -22,17 +25,17 @@ using net::spawn;
 using net::run_blocking;
 
 // routing
-using bot::context;
-using bot::router;
-using bot::next;
-using bot::media_kind;
-using bot::kind_of;
-using bot::update_queue;
-using bot::F;
-using bot::jobs;
-using bot::i18n;
-using bot::antiflood;
-using bot::deep_link;
+using cbot::context;
+using cbot::router;
+using cbot::next;
+using cbot::media_kind;
+using cbot::kind_of;
+using cbot::update_queue;
+using cbot::F;
+using cbot::jobs_t;
+using cbot::i18n;
+using cbot::antiflood;
+using cbot::deep_link;
 
 // Telegram building blocks
 using tg::input_file;
