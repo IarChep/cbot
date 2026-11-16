@@ -24,9 +24,9 @@ std::expected<std::size_t, resp_error> resp_parse(std::string_view buf, resp_val
 struct redis_config {
   std::string host = "127.0.0.1";
   std::uint16_t port = 6379;
-  std::string password;  // empty = no AUTH
+  std::string password = {};  // empty = no AUTH
   int db = 0;
-  std::string prefix;    // namespace for every key, e.g. "mybot:"
+  std::string prefix = {};    // namespace for every key, e.g. "mybot:"
 };
 
 // Redis as a kv_store, on our own sockets (no hiredis). One connection, commands serialized;
