@@ -14,8 +14,8 @@ import std;
 //  * std::variant: an object goes to the alternative whose `static constexpr std::string_view
 //    json_type` matches its "type" key (or the key named by `json_tag`, e.g. "status"); anything
 //    else (and objects when no alternative is tagged) by JSON kind (number / string / object / array).
-//    A tagged struct always writes its tag. A class with `using json_variant = std::variant<...>`
-//    deriving from it is (de)serialized as that variant (for self-recursive unions).
+//    A tagged struct always writes its tag. A class deriving publicly from a std::variant is
+//    (de)serialized as that variant (for self-recursive unions).
 //  * unknown keys are ignored; a missing member without default initializer is an error
 //  * a type with `to_json() const` is written as whatever that returns (write-only)
 export namespace cbot::json {
@@ -24,13 +24,6 @@ struct raw_json {
   std::string text;  // empty = absent / null
   bool operator==(const raw_json&) const = default;
 };
-
-// Errors name the path of the offending value, e.g. "result.chat.id: expected integer".
-template <class T>
-std::expected<T, std::string> parse(std::string_view json);
-
-template <class T>
-std::string serialize(const T& value);
 
 // Raw JSON text of a top-level member ("" if absent).
 std::string extract(std::string_view json, std::string_view key);
@@ -44,15 +37,39 @@ consteval std::string_view type_name() {
   return std::meta::identifier_of(^^T);
 }
 
-// "<enum>.<enumerator>", e.g. enum_key(signup::age) == "signup.age".
+// Namespace-qualified name without the leading "::": qualified_name<app::signup>() == "app::signup".
+template <class T>
+consteval std::string_view qualified_name() {
+  std::string out(std::meta::identifier_of(^^T));
+  for (auto p = std::meta::parent_of(^^T); p != ^^::; p = std::meta::parent_of(p))
+    if (std::meta::has_identifier(p)) out = std::string(std::meta::identifier_of(p)) + "::" + out;
+  return std::define_static_string(out);
+}
+
+// Enumerator name, "?" if `value` is not an enumerator.
+template <class E>
+  requires std::is_enum_v<E>
+constexpr std::string_view enum_name(E value) {
+  template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E))) {
+    if (value == [:e:]) return std::meta::identifier_of(e);
+  }
+  return "?";
+}
+
+template <class E>
+  requires std::is_enum_v<E>
+constexpr std::optional<E> enum_from(std::string_view name) {
+  template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E))) {
+    if (name == std::meta::identifier_of(e)) return [:e:];
+  }
+  return std::nullopt;
+}
+
+// "<qualified enum>.<enumerator>", e.g. enum_key(app::signup::age) == "app::signup.age".
 template <class E>
   requires std::is_enum_v<E>
 std::string enum_key(E value) {
-  std::string_view name = "?";
-  template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E))) {
-    if (value == [:e:]) name = std::meta::identifier_of(e);
-  }
-  return std::format("{}.{}", type_name<E>(), name);
+  return std::format("{}.{}", qualified_name<E>(), enum_name(value));
 }
 
 }  // namespace cbot::json
@@ -92,8 +109,47 @@ consteval std::string_view tag_key() {
   else return "type";
 }
 
+// A class deriving publicly from a std::variant (self-recursive unions such as tg::rich_text) is
+// (de)serialized as that variant.
 template <class T>
-concept variant_class = requires { typename T::json_variant; } && std::derived_from<T, typename T::json_variant>;
+consteval std::meta::info variant_base() {
+  std::meta::info out{};
+  if constexpr (std::is_class_v<T> && !is_variant<T>) {
+    template for (constexpr auto b :
+                  std::define_static_array(std::meta::bases_of(^^T, std::meta::access_context::unprivileged()))) {
+      using B = [:std::meta::type_of(b):];
+      if constexpr (is_variant<B>) out = std::meta::type_of(b);
+    }
+  }
+  return out;
+}
+
+template <class T>
+concept variant_class = variant_base<T>() != std::meta::info{};
+
+template <class T>
+  requires variant_class<T>
+using variant_base_t = [:variant_base<T>():];
+
+// Aggregates count as serializable without looking at their fields (self-recursive types).
+template <class T>
+consteval bool check_serializable() {
+  if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || std::same_as<T, std::string> ||
+                std::same_as<T, raw_json>)
+    return true;
+  else if constexpr (is_optional<T> || is_vector<T>)
+    return check_serializable<typename T::value_type>();
+  else if constexpr (is_shared<T>)
+    return check_serializable<std::remove_const_t<typename T::element_type>>();
+  else if constexpr (is_variant<T>)
+    return []<class... A>(std::type_identity<std::variant<A...>>) {
+      return (check_serializable<A>() && ...);
+    }(std::type_identity<T>{});
+  else if constexpr (variant_class<T>)
+    return true;
+  else
+    return std::is_class_v<T> && std::is_aggregate_v<T>;
+}
 
 consteval std::string_view key_of(std::meta::info member) {
   auto n = std::meta::identifier_of(member);
@@ -104,7 +160,12 @@ consteval std::string_view key_of(std::meta::info member) {
 template <class T>
 consteval auto members_of() {
   return std::define_static_array(
-      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
+      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unprivileged()));
+}
+
+template <class T>
+consteval auto bases_of() {
+  return std::define_static_array(std::meta::bases_of(^^T, std::meta::access_context::unprivileged()));
 }
 
 std::string text_of(yyjson_val* v) {
@@ -168,9 +229,13 @@ void read_variant(yyjson_val* v, std::variant<A...>& out, std::string& path) {
   if (!done) fail(path, std::format("unexpected {}", yyjson_get_type_desc(v)));
 }
 
+// Public bases first, then own members, all in the same JSON object.
 template <class T>
-void read_struct(yyjson_val* v, T& out, std::string& path) {
-  if (!yyjson_is_obj(v)) fail(path, std::format("expected object, got {}", yyjson_get_type_desc(v)));
+void read_fields(yyjson_val* v, T& out, std::string& path) {
+  template for (constexpr auto b : bases_of<T>()) {
+    using B = [:std::meta::type_of(b):];
+    read_fields(v, static_cast<B&>(out), path);
+  }
   template for (constexpr auto m : members_of<T>()) {
     constexpr std::string_view key = key_of(m);
     using F = std::remove_cvref_t<decltype(out.[:m:])>;
@@ -187,6 +252,12 @@ void read_struct(yyjson_val* v, T& out, std::string& path) {
     }
     path.resize(mark);
   }
+}
+
+template <class T>
+void read_struct(yyjson_val* v, T& out, std::string& path) {
+  if (!yyjson_is_obj(v)) fail(path, std::format("expected object, got {}", yyjson_get_type_desc(v)));
+  read_fields(v, out, path);
 }
 
 template <class T>
@@ -211,14 +282,9 @@ void read(yyjson_val* v, T& out, std::string& path) {
   } else if constexpr (std::is_enum_v<T>) {
     if (!yyjson_is_str(v)) fail(path, "expected string");
     std::string_view s(yyjson_get_str(v), yyjson_get_len(v));
-    bool found = false;
-    template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^T))) {
-      if (!found && s == std::meta::identifier_of(e)) {
-        out = [:e:];
-        found = true;
-      }
-    }
-    if (!found) fail(path, std::format("unknown value \"{}\"", s));
+    auto e = enum_from<T>(s);
+    if (!e) fail(path, std::format("unknown value \"{}\"", s));
+    out = *e;
   } else if constexpr (is_optional<T>) {
     typename T::value_type x{};
     read(v, x, path);
@@ -243,7 +309,7 @@ void read(yyjson_val* v, T& out, std::string& path) {
   } else if constexpr (is_variant<T>) {
     read_variant(v, out, path);
   } else if constexpr (variant_class<T>) {
-    read_variant(v, static_cast<typename T::json_variant&>(out), path);
+    read_variant(v, static_cast<variant_base_t<T>&>(out), path);
   } else {
     static_assert(std::is_aggregate_v<T>, "json: unsupported type");
     read_struct(v, out, path);
@@ -255,6 +321,10 @@ yyjson_mut_val* write(yyjson_mut_doc* d, const T& v);
 
 template <class T>
 void write_fields(yyjson_mut_doc* d, yyjson_mut_val* obj, const T& v) {
+  template for (constexpr auto b : bases_of<T>()) {
+    using B = [:std::meta::type_of(b):];
+    write_fields(d, obj, static_cast<const B&>(v));
+  }
   template for (constexpr auto m : members_of<T>()) {
     constexpr std::string_view key = key_of(m);
     const auto& f = v.[:m:];
@@ -288,10 +358,7 @@ yyjson_mut_val* write(yyjson_mut_doc* d, const T& v) {
   } else if constexpr (std::same_as<T, std::string>) {
     return yyjson_mut_strncpy(d, v.data(), v.size());
   } else if constexpr (std::is_enum_v<T>) {
-    std::string_view name;
-    template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^T))) {
-      if (v == [:e:]) name = std::meta::identifier_of(e);
-    }
+    std::string_view name = enum_name(v);
     return yyjson_mut_strn(d, name.data(), name.size());  // static storage: no copy needed
   } else if constexpr (nullable<T>) {
     return v ? write(d, *v) : yyjson_mut_null(d);
@@ -302,7 +369,7 @@ yyjson_mut_val* write(yyjson_mut_doc* d, const T& v) {
   } else if constexpr (is_variant<T>) {
     return std::visit([&](const auto& a) { return write(d, a); }, v);
   } else if constexpr (variant_class<T>) {
-    return write(d, static_cast<const typename T::json_variant&>(v));
+    return write(d, static_cast<const variant_base_t<T>&>(v));
   } else {
     static_assert(std::is_aggregate_v<T>, "json: unsupported type");
     auto* obj = yyjson_mut_obj(d);
@@ -331,9 +398,16 @@ std::unique_ptr<yyjson_doc, doc_free> read_doc(std::string_view json, std::strin
 
 }  // namespace cbot::json::detail
 
-namespace cbot::json {
+export namespace cbot::json {
 
+// What parse/serialize/db/state accept: bool, numbers, std::string, enums, raw_json, aggregates, and
+// optional / shared_ptr / vector / variant of those.
 template <class T>
+concept serializable = detail::check_serializable<T>();
+
+// Errors name the path of the offending value, e.g. "result.chat.id: expected integer".
+template <class T>
+  requires serializable<T>
 std::expected<T, std::string> parse(std::string_view json) {
   std::string error;
   auto doc = detail::read_doc(json, error);
@@ -348,7 +422,9 @@ std::expected<T, std::string> parse(std::string_view json) {
   }
 }
 
+// Types with `to_json() const` are accepted here only.
 template <class T>
+  requires serializable<T> || detail::custom<T>
 std::string serialize(const T& value) {
   std::unique_ptr<yyjson_mut_doc, detail::mut_doc_free> doc(yyjson_mut_doc_new(nullptr));
   yyjson_mut_doc_set_root(doc.get(), detail::write(doc.get(), value));
@@ -359,6 +435,10 @@ std::string serialize(const T& value) {
   std::free(s);
   return out;
 }
+
+}  // namespace cbot::json
+
+namespace cbot::json {
 
 std::string extract(std::string_view json, std::string_view key) {
   std::string error;

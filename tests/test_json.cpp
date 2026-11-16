@@ -46,8 +46,20 @@ struct bold_m {
   std::shared_ptr<const rich> text;
 };
 struct rich : std::variant<std::string, std::vector<rich>, bold_m> {
-  using json_variant = std::variant<std::string, std::vector<rich>, bold_m>;
-  using json_variant::json_variant;
+  using variant::variant;
+};
+enum class color { red, green, blue };
+namespace a {
+enum class step { one, two };
+}
+namespace b {
+enum class step { one, two };
+}
+struct base {
+  std::string token;
+};
+struct derived : base {
+  int y = 0;
 };
 struct with_id {
   std::variant<std::int64_t, std::string> chat_id;
@@ -57,6 +69,26 @@ struct with_id {
 };
 
 int main() {
+  {
+    using namespace cbot::json;
+    static_assert(enum_name(color::red) == "red");
+    expect(enum_name(color(7)) == "?", "enum_name: not an enumerator");
+    expect(enum_from<color>("blue") == color::blue, "enum_from: known");
+    expect(!enum_from<color>("x"), "enum_from: unknown");
+    expect(qualified_name<a::step>() == "a::step", std::format("qualified_name: '{}'", qualified_name<a::step>()));
+    expect(qualified_name<a::step>() != qualified_name<b::step>(), "qualified_name: distinct namespaces");
+    expect(qualified_name<color>() == "color", "qualified_name: global");
+    expect(enum_key(a::step::two) == "a::step.two", std::format("enum_key: '{}'", enum_key(a::step::two)));
+    static_assert(serializable<derived> && serializable<std::optional<std::vector<color>>>);
+    static_assert(!serializable<std::mutex> && !serializable<int*>);
+
+    auto d = parse<derived>(R"({"token":"t","y":2})");
+    expect(d && d->token == "t" && d->y == 2, "base class: parse fills base and own fields");
+    auto text = serialize(derived{{"t"}, 2});
+    expect(text == R"({"token":"t","y":2})", std::format("base class: serialize '{}'", text));
+    auto miss = parse<derived>(R"({"y":2})");
+    expect(!miss && miss.error() == "token: missing", std::format("base class: missing required '{}'", miss ? "" : miss.error()));
+  }
   {
     outer o{inner{7, "seven"}, "n", {1, 2, 3}, mode::webhook, "me", video_m{"v", 3},
             std::make_shared<const inner>(inner{8, "eight"}), raw_json{R"({"k":1})"}};
