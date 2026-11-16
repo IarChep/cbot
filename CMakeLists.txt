@@ -39,6 +39,7 @@ cbot_add(cbot_lib
           src/storage/memory.cppm
           src/bot/context.cppm
           src/bot/router.cppm
+          src/bot/queue.cppm
           src/prelude.cppm
   SOURCES src/net/loop.cpp
           src/http/message.cpp
@@ -48,7 +49,8 @@ cbot_add(cbot_lib
           src/tg/api.cpp
           src/tg/updates.cpp
           src/bot/context.cpp
-          src/bot/router.cpp)
+          src/bot/router.cpp
+          src/bot/queue.cpp)
 
 cbot_add(cbot_lib WHEN windows
   MODULES src/net/win/iocp.cppm
@@ -92,6 +94,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_storage)
   cbot_test(test_router)
   cbot_test(test_bot_api)
+  cbot_test(test_queue)
   cbot_test(test_tls LABELS network)
   cbot_test(test_http_client_net LABELS network)
   add_test(NAME cmake_cbot_has COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/cbot_has_test.cmake")

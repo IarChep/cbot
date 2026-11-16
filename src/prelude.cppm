@@ -10,6 +10,7 @@ export import cbot.net;
 export import cbot.tg.api;
 export import cbot.storage;
 export import cbot.bot.router;
+export import cbot.bot.queue;
 
 export namespace cbot::prelude {
 
@@ -25,6 +26,7 @@ using bot::router;
 using bot::next;
 using bot::media_kind;
 using bot::kind_of;
+using bot::update_queue;
 
 // Telegram building blocks
 using tg::input_file;
