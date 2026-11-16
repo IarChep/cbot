@@ -5,6 +5,7 @@
 #   mingw                  MinGW toolchain
 #   tls:<backend>          selected TLS engine: schannel | openssl | mbedtls | wolfssl
 #   sqlite                 SQLite storage adapter enabled
+#   postgres               PostgreSQL storage adapter enabled (libpq)
 #
 # Query them with cbot_has(<out-var> <tag>...) — all tags must hold, "!tag" negates.
 include_guard(GLOBAL)
@@ -13,6 +14,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/CbotTags.cmake)
 set(CBOT_TLS auto CACHE STRING "TLS backend: auto|schannel|openssl|mbedtls|wolfssl")
 set_property(CACHE CBOT_TLS PROPERTY STRINGS auto schannel openssl mbedtls wolfssl)
 option(CBOT_WITH_SQLITE "Build the SQLite storage adapter" ON)
+option(CBOT_WITH_POSTGRES "Build the PostgreSQL storage adapter (needs libpq)" OFF)
 
 # --- OS ---
 if(WIN32)
@@ -43,6 +45,9 @@ if(MINGW)
 endif()
 if(CBOT_WITH_SQLITE)
   list(APPEND CBOT_TAGS sqlite)
+endif()
+if(CBOT_WITH_POSTGRES)
+  list(APPEND CBOT_TAGS postgres)
 endif()
 
 function(cbot_summary)

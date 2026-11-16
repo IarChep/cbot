@@ -9,7 +9,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_C_COMPILER": "gcc",
-        "CMAKE_CXX_COMPILER": "g++"
+        "CMAKE_CXX_COMPILER": "g++",
+        "CBOT_WITH_POSTGRES": "ON"
       }
     },
     { "name": "schannel", "inherits": "base", "cacheVariables": { "CBOT_TLS": "schannel" } },

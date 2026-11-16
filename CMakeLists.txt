@@ -71,6 +71,32 @@ cbot_add(cbot_lib WHEN sqlite
   LIBS    ${SQLITE3_LIB}
   DEFINES CBOT_WITH_SQLITE)
 
+# PostgreSQL through libpq, linked statically with its private dependencies (see libpq.pc). libpq needs the _shlib variants;
+# the plain ones after them supply palloc/pfree (fe_memutils) that _shlib objects reference.
+foreach(_pg_dep pq pgcommon_shlib pgport_shlib pgcommon pgport ssl crypto z zstd lz4 intl iconv)
+  string(TOUPPER ${_pg_dep} _pg_var)
+  cbot_find(PG_${_pg_var}_LIB WHEN postgres NAMES lib${_pg_dep}.a ${_pg_dep})
+  list(APPEND _pg_libs ${PG_${_pg_var}_LIB})
+endforeach()
+# MinGW libpq.a carries its own pthread shim (CRITICAL_SECTION* mutexes). Statically it would replace
+# winpthreads for the whole program (libstdc++ then crashes at startup), so give it private names.
+cbot_has(_pg_mingw postgres mingw)
+if(_pg_mingw)
+  set(_pg_renamed ${CMAKE_CURRENT_BINARY_DIR}/libpq_cbot.a)
+  set(_pg_syms)
+  foreach(_s pthread_self pthread_getspecific pthread_setspecific pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock)
+    list(APPEND _pg_syms --redefine-sym ${_s}=pq_${_s})
+  endforeach()
+  execute_process(COMMAND ${CMAKE_OBJCOPY} ${_pg_syms} ${PG_PQ_LIB} ${_pg_renamed} COMMAND_ERROR_IS_FATAL ANY)
+  list(TRANSFORM _pg_libs REPLACE "^${PG_PQ_LIB}$" ${_pg_renamed})
+endif()
+cbot_add(cbot_lib WHEN postgres
+  MODULES src/storage/postgres.cppm
+  SOURCES src/storage/postgres.cpp
+  LIBS    ${_pg_libs}
+  DEFINES CBOT_WITH_POSTGRES)
+cbot_add(cbot_lib WHEN postgres windows LIBS secur32 wldap32 ws2_32 crypt32)
+
 cbot_add(cbot_lib WHEN tls:schannel MODULES src/tls/schannel.cppm)
 cbot_add(cbot_lib WHEN tls:openssl  MODULES src/tls/openssl.cppm)
 cbot_add(cbot_lib WHEN tls:mbedtls  MODULES src/tls/mbedtls.cppm)
@@ -98,6 +124,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_tg_limits)
   cbot_test(test_storage)
   cbot_test(test_redis)
+  cbot_test(test_postgres WHEN postgres LABELS postgres)
   cbot_test(test_router)
   cbot_test(test_bot_api)
   cbot_test(test_queue)
