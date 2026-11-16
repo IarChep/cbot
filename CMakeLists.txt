@@ -37,6 +37,7 @@ cbot_add(cbot_lib
           src/tg/updates.cppm
           src/storage/storage.cppm
           src/storage/memory.cppm
+          src/storage/redis.cppm
           src/bot/context.cppm
           src/bot/router.cppm
           src/bot/queue.cppm
@@ -49,6 +50,7 @@ cbot_add(cbot_lib
           src/http/server.cpp
           src/tg/api.cpp
           src/tg/updates.cpp
+          src/storage/redis.cpp
           src/bot/context.cpp
           src/bot/router.cpp
           src/bot/queue.cpp
@@ -95,6 +97,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_tg_updates)
   cbot_test(test_tg_limits)
   cbot_test(test_storage)
+  cbot_test(test_redis)
   cbot_test(test_router)
   cbot_test(test_bot_api)
   cbot_test(test_queue)

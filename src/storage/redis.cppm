@@ -1,0 +1,58 @@
+export module cbot.storage.redis;
+import std;
+import cbot.net;
+import cbot.net.socket;
+import cbot.storage;
+
+export namespace cbot::storage {
+
+// RESP2 value.
+struct resp_value {
+  enum class kind { simple, error, integer, bulk, null, array };
+  kind type = kind::null;
+  std::string str;    // simple / error / bulk
+  std::int64_t num = 0;
+  std::vector<resp_value> items;
+};
+
+enum class resp_error { incomplete, malformed };
+
+std::string resp_encode(const std::vector<std::string>& args);  // command as an array of bulk strings
+// Parses one value from the front of `buf`; returns the bytes it used.
+std::expected<std::size_t, resp_error> resp_parse(std::string_view buf, resp_value& out);
+
+struct redis_config {
+  std::string host = "127.0.0.1";
+  std::uint16_t port = 6379;
+  std::string password;  // empty = no AUTH
+  int db = 0;
+  std::string prefix;    // namespace for every key, e.g. "mybot:"
+};
+
+// Redis as a kv_store, on our own sockets (no hiredis). One connection, commands serialized;
+// reconnects and retries once if the connection drops. shortcut: no TLS (rediss://) yet.
+class redis final : public kv_store {
+ public:
+  explicit redis(redis_config cfg) : cfg_(std::move(cfg)) {}
+
+  // Raw command, e.g. command({"INCR", "counter"}). An error reply throws storage_error.
+  net::task<resp_value> command(std::vector<std::string> args);
+
+  net::task<std::optional<std::string>> get(std::string key) override;
+  net::task<void> set(std::string key, std::string json) override;
+  net::task<bool> remove(std::string key) override;
+  net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
+
+ private:
+  net::task<void> connect();
+  net::task<resp_value> roundtrip(const std::string& wire);
+
+  redis_config cfg_;
+  std::optional<net::tcp_socket> sock_;
+  std::string buf_;
+  net::async_mutex mtx_;
+};
+
+std::shared_ptr<redis> open_redis(redis_config cfg);
+
+}  // namespace cbot::storage
