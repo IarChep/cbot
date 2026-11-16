@@ -29,7 +29,7 @@ int main() {
     testing::fake_transport ft;
     ft.replies.emplace_back(ok_msg);
     tg::api api("TOKEN123", ft.make());
-    auto m = loop.run(api.send(tg::send_photo{.chat_id = 5, .photo = tg::input_file::id("AgAD")}));
+    auto m = loop.run(api.send(tg::send_photo{.chat_id = 5, .photo = tg::input_file::from_id("AgAD")}));
     auto& r = ft.requests.at(0);
     expect(!r.multipart && r.body.contains(R"("photo":"AgAD")") && r.body.contains(R"("chat_id":5)"),
            std::format("photo_by_id: {}", r.body));
@@ -40,7 +40,7 @@ int main() {
     testing::fake_transport ft;
     ft.replies.emplace_back(ok_msg);
     tg::api api("T", ft.make());
-    loop.run(api.send_photo({.chat_id = 5, .photo = tg::input_file::path(jpg), .caption = "hi"}));
+    loop.run(api.send_photo({.chat_id = 5, .photo = tg::input_file::from_path(jpg), .caption = "hi"}));
     auto& r = ft.requests.at(0);
     auto* photo = find_part(r, "photo");
     expect(photo && photo->filename == "a.jpg" && std::holds_alternative<std::filesystem::path>(photo->data),
@@ -55,8 +55,8 @@ int main() {
     tg::api api("T", ft.make());
     auto msgs = loop.run(api.send_media_group(
         {.chat_id = 5,
-         .media = {tg::input_media_photo{.media = tg::input_file::path(jpg), .caption = "one"},
-                   tg::input_media_video{.media = tg::input_file::path(mp4)}}}));
+         .media = {tg::input_media_photo{.media = tg::input_file::from_path(jpg), .caption = "one"},
+                   tg::input_media_video{.media = tg::input_file::from_path(mp4)}}}));
     auto& r = ft.requests.at(0);
     auto media = text_of(find_part(r, "media"));
     expect(find_part(r, "file0") && find_part(r, "file1"), "media_group_attach: file parts");
@@ -67,10 +67,10 @@ int main() {
   {
     testing::fake_transport ft;
     tg::api api("T", ft.make());
-    auto one = std::vector<tg::input_media>{tg::input_media_photo{.media = tg::input_file::id("x")}};
+    auto one = std::vector<tg::input_media>{tg::input_media_photo{.media = tg::input_file::from_id("x")}};
     expect_throws<std::invalid_argument>([&] { loop.run(api.send_media_group({.chat_id = 5, .media = one})); },
                                          "media_group_limits: 1 item");
-    auto eleven = std::vector<tg::input_media>(11, tg::input_media_photo{.media = tg::input_file::id("x")});
+    auto eleven = std::vector<tg::input_media>(11, tg::input_media_photo{.media = tg::input_file::from_id("x")});
     expect_throws<std::invalid_argument>([&] { loop.run(api.send_media_group({.chat_id = 5, .media = eleven})); },
                                          "media_group_limits: 11 items");
     expect(ft.requests.empty(), "media_group_limits: nothing sent");

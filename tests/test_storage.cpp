@@ -2,6 +2,7 @@ import std;
 import cbot.error;
 import cbot.net;
 import cbot.storage;
+import cbot.storage.database;
 import cbot.storage.memory;
 #ifdef CBOT_WITH_SQLITE
 import cbot.storage.sqlite;
@@ -29,10 +30,11 @@ net::task<void> kv_suite(storage::kv_store& kv, std::string name) {
   auto u = co_await kv.scan("u:");
   expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", name + " kv_scan");
 
-  co_await storage::set(kv, "c", counter{3});
-  auto c = co_await storage::get<counter>(kv, "c");
+  storage::database typed(std::shared_ptr<storage::kv_store>(std::shared_ptr<void>(), &kv));
+  co_await typed.set("c", counter{3});
+  auto c = co_await typed.get<counter>("c");
   expect(c && c->n == 3, name + " kv_typed");
-  expect(!(co_await storage::get<counter>(kv, "missing")), name + " kv_typed missing");
+  expect(!(co_await typed.get<counter>("missing")), name + " kv_typed missing");
 }
 
 #ifdef CBOT_WITH_SQLITE

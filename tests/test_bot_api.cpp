@@ -80,7 +80,7 @@ int main() {
              out[0].json.contains(R"("from_chat_id":5)") && out[0].json.contains(std::format(R"("message_id":{})", quoted)),
          "copy_to -> copyMessage");
   out = run([](context& c) -> task<> {
-    auto sent = co_await c.reply(tg::send_photo{.photo = tg::input_file::id("AgAD")});
+    auto sent = co_await c.reply(tg::send_photo{.photo = tg::input_file::from_id("AgAD")});
     expect(sent->chat.id == 5, "reply(params) returns sent_message");
   });
   expect(out.size() == 1 && out[0].method == "sendPhoto" && out[0].json.contains(R"("chat_id":5)"), "reply(params)");
@@ -89,7 +89,7 @@ int main() {
   bot.env().api.default_parse_mode = "HTML";
   out = run([](context& c) -> task<> {
     co_await c.reply("a");
-    co_await c.reply_photo(tg::input_file::id("AgAD"), "cap");
+    co_await c.reply_photo(tg::input_file::from_id("AgAD"), "cap");
     co_await c.reply(tg::send_message{.text = "b", .parse_mode = "MarkdownV2"});
     co_await c.reply(tg::send_dice{});
   });

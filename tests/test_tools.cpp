@@ -1,4 +1,5 @@
 import std;
+import cbot.error;
 import cbot.net;
 import cbot.tg.api;
 import cbot.bot.router;
@@ -9,6 +10,15 @@ import cbot.testing;
 using namespace cbot;
 using namespace std::chrono_literals;
 using net::task;
+
+struct reminder {
+  std::int64_t chat = 0;
+  std::string text;
+};
+struct boom {
+  int x = 0;
+};
+struct job_owner_t {};
 
 int main() {
   // ---- jobs ----
@@ -117,6 +127,17 @@ int main() {
     b.text("hi", 2, 2);
     expect(handled == 3 && dropped == 1, std::format("antiflood: burst 2 per user ({} handled, {} dropped)", handled, dropped));
   }
+  {
+    testing::fake_bot b;
+    cbot::antiflood flood(1000.0, 1);  // a bucket refills in 1 ms
+    b.routes().use(flood);
+    b.routes().on_text([](context&) {});
+    for (int user = 1; user <= 300; ++user) b.push_text("x", user, user);
+    b.settle();
+    b.loop().run(net::sleep(10ms));
+    b.text("x", 999, 999);
+    expect(flood.tracked_users() <= 1, std::format("antiflood forgets refilled buckets ({} users)", flood.tracked_users()));
+  }
 
   // ---- i18n ----
   {
@@ -128,6 +149,56 @@ int main() {
     expect(tr.tr("ru", "bye") == "Пока", "i18n load_json");
     expect(tr.tr("en", "bye") == "bye", "i18n missing key falls back to the key");
     expect(tr.tr("de", "cbot.retry") == "That doesn't look right, please try again.", "built-in texts, English fallback");
+  }
+  // ---- persistent typed jobs ----
+  {
+    testing::fake_bot b;
+    auto& loop = b.loop();
+    auto& kv = b.db().kv();
+    cbot::jobs_t j;
+    job_owner_t owner;
+    std::vector<std::string> got;
+    j.on<reminder>([&](job_owner_t&, reminder r) -> task<> {
+      got.push_back(r.text);
+      co_return;
+    });
+    j.on<boom>([](job_owner_t&, boom) -> task<> {
+      throw std::runtime_error("job broke");
+      co_return;
+    });
+    expect_throws<cbot::error>([&] { (void)j.after(1s, reminder{1, "x"}); }, "after() before start");
+    expect_throws<std::logic_error>([&] { j.on<reminder>([](job_owner_t&, reminder) -> task<> { co_return; }); },
+                                    "one handler per type");
+    loop.run(kv.set("job:old", R"({"type":"reminder","payload":{"chat":1,"text":"overdue"},"run_at":1})"));
+    loop.run(kv.set("job:alien", R"({"type":"nobody::knows","payload":{},"run_at":1})"));
+    loop.run(j.start(owner, b.db()));
+    loop.run(net::sleep(30ms));
+    expect(got == std::vector<std::string>{"overdue"}, "a job overdue while stopped runs at start");
+    expect(!loop.run(kv.get("job:old")), "done job removed");
+    expect(loop.run(kv.get("job:alien")).has_value(), "job of an unknown type is kept");
+
+    auto id = loop.run(j.after(1s, reminder{1, "tea"}));
+    expect(id.size() == 16 && loop.run(kv.get("job:" + id)).has_value(), "after() stores job:<16 hex>");
+    auto never = loop.run(j.after(1s, reminder{1, "never"}));
+    expect(loop.run(j.cancel(never)), "cancel -> true");
+    expect(!loop.run(j.cancel(never)), "second cancel -> false");
+    loop.run(net::sleep(1300ms));
+    expect(got.size() == 2 && got[1] == "tea" && !loop.run(kv.get("job:" + id)), "after(1s) runs once, then removed");
+
+    auto bad = loop.run(j.after(0s, boom{1}));
+    loop.run(net::sleep(30ms));
+    expect(!loop.run(kv.get("job:" + bad)), "a throwing job is logged and removed");
+
+    // a restart: another jobs_t over the same storage picks up what is pending
+    loop.run(kv.set("job:pending", R"({"type":"reminder","payload":{"chat":1,"text":"restart"},"run_at":1})"));
+    cbot::jobs_t again;
+    again.on<reminder>([&](job_owner_t&, reminder r) -> task<> {
+      got.push_back("again:" + r.text);
+      co_return;
+    });
+    loop.run(again.start(owner, b.db()));
+    loop.run(net::sleep(30ms));
+    expect(got.back() == "again:restart", "pending job survives a restart");
   }
   return finish();
 }

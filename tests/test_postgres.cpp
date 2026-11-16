@@ -4,6 +4,7 @@ import std;
 import cbot.error;
 import cbot.net;
 import cbot.storage;
+import cbot.storage.database;
 import cbot.storage.postgres;
 import cbot.testing;
 import cbot.testing.kv;
@@ -27,8 +28,9 @@ net::task<void> kv_suite(storage::kv_store& kv) {
   co_await kv.set("u_x", "{}");  // LIKE wildcards in keys must not match the prefix "u:"
   auto u = co_await kv.scan("u:");
   expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", "kv scan prefix, sorted");
-  co_await storage::set(kv, "c", counter{3});
-  expect((co_await storage::get<counter>(kv, "c"))->n == 3, "kv typed");
+  storage::database typed(std::shared_ptr<storage::kv_store>(std::shared_ptr<void>(), &kv));
+  co_await typed.set("c", counter{3});
+  expect((co_await typed.get<counter>("c"))->n == 3, "kv typed");
 }
 
 net::task<void> sql_suite(storage::sql_database& db) {

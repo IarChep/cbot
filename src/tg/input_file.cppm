@@ -23,9 +23,9 @@ struct input_file {
   };
   std::variant<std::monostate, std::string, std::filesystem::path, bytes_t> src;
 
-  static input_file id(std::string file_id) { return {std::move(file_id)}; }
+  static input_file from_id(std::string file_id) { return {std::move(file_id)}; }
   static input_file from_url(std::string url) { return {std::move(url)}; }
-  static input_file path(std::filesystem::path p) { return {std::move(p)}; }
+  static input_file from_path(std::filesystem::path p) { return {std::move(p)}; }
   static input_file from_bytes(std::string data, std::string filename) {
     return {bytes_t{std::move(data), std::move(filename)}};
   }

@@ -93,6 +93,9 @@ int main() {
     expect(run([&] { bot.text("/ban", 42, 42); }) == "ban", "filtered command matches");
     bot.text("/go");
     expect(run([&] { bot.text("hello"); }) == "state a", "state rule registered after on_text wins");
+    r.command("cancel", [&](context&) { log.push_back("cancel"); });
+    expect(run([&] { bot.text("/cancel"); }) == "cancel", "the cancel command wins over state rules");
+    expect(run([&] { bot.text("/ping"); }) == "state a", "other commands do not (state rules first)");
     expect(run([&] { bot.text("x", 2, 2); }) == "text:x", "other chat: no state");
 
     auto edited = R"({"update_id":90,"edited_message":{"message_id":1,"date":0,"edit_date":1,

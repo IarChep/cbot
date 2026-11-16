@@ -22,7 +22,12 @@ std::optional<net::clock::time_point> api::reserve(std::string_view method, cons
   bool sends = method.starts_with("send") || method.starts_with("copy") || method.starts_with("forward") ||
                method.starts_with("edit");
   if (!sends) return std::nullopt;
-  auto slot = std::max(net::clock::now(), global_next_);
+  auto now = net::clock::now();
+  if (now - last_sweep_ > std::max(limits.chat_interval, limits.group_interval)) {
+    std::erase_if(chat_next_, [&](const auto& kv) { return kv.second <= now; });  // their next slot is free anyway
+    last_sweep_ = now;
+  }
+  auto slot = std::max(now, global_next_);
   if (chat) {
     bool group = std::holds_alternative<std::string>(*chat) || std::get<std::int64_t>(*chat) < 0;
     auto key = std::visit([](const auto& v) { return std::format("{}", v); }, *chat);

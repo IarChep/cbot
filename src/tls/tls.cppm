@@ -29,15 +29,16 @@ using default_engine = wolfssl_engine;
 #endif
 
 // TLS client stream over an async TCP socket; the engine is chosen at build time.
-template <tls_engine E>
-class basic_tls_stream {
- public:
-  basic_tls_stream() = default;
+static_assert(tls_engine<default_engine>, "the TLS backend must implement tls_engine");
 
-  static net::task<basic_tls_stream> connect(net::tcp_socket sock, std::string host, const tls_config& cfg) {
-    basic_tls_stream t;
+class tls_stream {
+ public:
+  tls_stream() = default;
+
+  static net::task<tls_stream> connect(net::tcp_socket sock, std::string host, const tls_config& cfg) {
+    tls_stream t;
     t.sock_ = std::move(sock);
-    t.eng_ = std::make_unique<E>(host, cfg);
+    t.eng_ = std::make_unique<default_engine>(host, cfg);
     for (;;) {
       bool done = t.eng_->handshake(t.in_, t.out_);
       co_await t.flush();
@@ -80,11 +81,10 @@ class basic_tls_stream {
   }
 
   net::tcp_socket sock_;
-  std::unique_ptr<E> eng_;  // heap: engines may hold self-pointers (I/O callbacks)
+  std::unique_ptr<default_engine> eng_;  // heap: engines may hold self-pointers (I/O callbacks)
   std::string in_;          // ciphertext received, not yet consumed
   std::string out_;         // ciphertext waiting to be sent
 };
 
-using tls_stream = basic_tls_stream<default_engine>;
 
 }  // namespace cbot::tls

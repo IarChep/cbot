@@ -12,17 +12,6 @@ namespace cbot::tg {
 
 namespace {
 
-struct get_updates_params {
-  std::optional<std::int64_t> offset;
-  int timeout = 30;
-};
-struct delete_webhook_params {
-  bool drop_pending_updates = false;
-};
-struct set_webhook_params {
-  std::string url;
-  std::string secret_token;
-};
 struct update_id_only {
   std::int64_t update_id = 0;
 };
@@ -57,24 +46,17 @@ http::response status(int code, std::string_view reason) { return {code, std::st
 }  // namespace
 
 net::task<void> run_polling(api& bot, update_sink sink, polling_options opts) {
-  co_await bot.call<bool>("deleteWebhook", delete_webhook_params{});
-  std::optional<std::int64_t> offset;
+  co_await bot.delete_webhook();
+  get_updates params;
+  params.timeout = opts.timeout_s;
   while (!opts.stop.stop_requested()) {
     std::vector<json::raw_json> batch;
     bool failed = false;
     try {
-      batch = co_await bot.call<std::vector<json::raw_json>>("getUpdates", get_updates_params{offset, opts.timeout_s});
-    } catch (const api_error& e) {
-      if (e.code == 401 || e.code == 404) throw;  // bad token: retrying cannot help
-      log::warn("getUpdates failed: {}", e.what());
-      failed = true;
-    } catch (const net_error& e) {
-      log::warn("getUpdates failed: {}", e.what());
-      failed = true;
-    } catch (const tls_error& e) {
-      log::warn("getUpdates failed: {}", e.what());
-      failed = true;
-    } catch (const http_error& e) {
+      batch = co_await bot.call<std::vector<json::raw_json>>("getUpdates", params);  // raw: kept for c.raw()
+    } catch (const cbot::error& e) {
+      auto* ae = dynamic_cast<const api_error*>(&e);
+      if (ae && (ae->code == 401 || ae->code == 404)) throw;  // bad token: retrying cannot help
       log::warn("getUpdates failed: {}", e.what());
       failed = true;
     }
@@ -83,17 +65,14 @@ net::task<void> run_polling(api& bot, update_sink sink, polling_options opts) {
       continue;
     }
     for (auto& raw : batch) {
-      auto id = json::parse<update_id_only>(raw.text);
-      if (!id) {
-        log::warn("update without update_id skipped: {}", id.error());
-        continue;
-      }
-      offset = id->update_id + 1;  // advance even if handling fails, or one bad update loops forever
       auto u = json::parse<update>(raw.text);
-      if (!u) {
-        log::warn("update {} not understood: {}", id->update_id, u.error());
+      if (!u) {  // skip it, but still move past it, or one bad update loops forever
+        auto id = json::parse<update_id_only>(raw.text);
+        log::warn("update not understood: {}", u.error());
+        if (id) params.offset = id->update_id + 1;
         continue;
       }
+      params.offset = u->update_id + 1;
       deliver(sink, std::move(*u), std::move(raw.text));
       if (opts.stop.stop_requested()) co_return;
     }
@@ -110,7 +89,10 @@ webhook_receiver::webhook_receiver(api& bot, webhook_config cfg, update_sink sin
 }
 
 net::task<void> webhook_receiver::run() {
-  co_await api_.call<bool>("setWebhook", set_webhook_params{cfg_.url, cfg_.secret});
+  set_webhook p;
+  p.url = cfg_.url;
+  p.secret_token = cfg_.secret;
+  co_await api_.set_webhook(std::move(p));
   log::info("webhook registered: {} -> {}:{}", cfg_.url, cfg_.listen_host, port());
   co_await server_.serve(listener_);
 }

@@ -49,7 +49,7 @@ int main() {
     ft.replies.emplace_back(ok_msg);
     tg::api api("T", ft.make());
     tg::sent_message sm(api, msg_5_7());
-    loop.run(sm.edit_media(tg::input_media_photo{.media = tg::input_file::path(tmp)}));
+    loop.run(sm.edit_media(tg::input_media_photo{.media = tg::input_file::from_path(tmp)}));
     auto& r = ft.requests.at(0);
     bool attach = false;
     if (r.multipart)

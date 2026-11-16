@@ -17,7 +17,7 @@ struct router::scope {
 };
 
 struct router::rule {
-  predicate when;
+  predicate match;
   handler h;
   std::shared_ptr<scope> owner;
   std::string state;  // state rules only
@@ -126,7 +126,7 @@ net::task<void> next::run(chain& ch, std::size_t i) {
 bool router::matches(const rule& r, const context& c) const {
   for (auto* s = r.owner.get(); s; s = s->parent.get())
     if (!s->filter(c)) return false;
-  return r.when(c);
+  return r.match(c);
 }
 
 net::task<void> router::dispatch(context& ctx) {
@@ -157,7 +157,9 @@ net::task<void> router::dispatch(context& ctx, std::move_only_function<net::task
 net::task<void> router::route(context& ctx) {
   detail::context_access::parse_command(ctx, username_);
   rule* hit = nullptr;
-  if (!state_rules_.empty() && ctx.has_chat() && ctx.has_user() && ctx.env().db) {
+  // the cancel command wins over state rules: it must be able to leave any state
+  bool cancel = !ctx.command().empty() && ctx.command() == ctx.env().cancel_command;
+  if (!cancel && !state_rules_.empty() && ctx.has_chat() && ctx.has_user() && ctx.env().db) {
     auto state = co_await ctx.state().current();
     if (!state.empty()) {
       auto it = std::ranges::find_if(state_rules_, [&](auto& r) { return r->state == state && matches(*r, ctx); });

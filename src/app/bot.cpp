@@ -92,6 +92,7 @@ net::task<void> bot::serve(impl& p) {
   auto db = co_await storage::open_storage(cfg.storage);
   db_ = &db;
   if (!p.migrations.empty()) co_await db.migrate(p.migrations);
+  co_await jobs.start(*this, db);  // persistent jobs: overdue ones run now
   me_ = std::make_shared<const tg::user>(co_await api.get_me());
   set_bot_username(me_->username.value_or(""));
   if (!cancel_command.empty() && !has_command(cancel_command))

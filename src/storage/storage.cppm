@@ -1,7 +1,6 @@
 export module cbot.storage;
 import std;
 import cbot.error;
-import cbot.json;
 import cbot.net;
 
 // Database-agnostic interfaces. An adapter implements one or both; which adapter is used is a
@@ -22,21 +21,6 @@ class kv_store {
   // an integer throws storage_error.
   virtual net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) = 0;
 };
-
-// Typed access through cbot.json: any reflectable struct can be stored.
-template <class T>
-net::task<std::optional<T>> get(kv_store& kv, std::string key) {
-  auto raw = co_await kv.get(key);
-  if (!raw) co_return std::nullopt;
-  auto v = json::parse<T>(*raw);
-  if (!v) throw storage_error(std::format("kv '{}': {}", key, v.error()));
-  co_return std::move(*v);
-}
-
-template <class T>
-net::task<void> set(kv_store& kv, std::string key, const T& value) {
-  return kv.set(std::move(key), json::serialize(value));  // serialized now: `value` may be a temporary
-}
 
 using sql_value = std::variant<std::monostate, std::int64_t, double, std::string>;  // NULL / int / real / text
 

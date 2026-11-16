@@ -53,5 +53,23 @@ int main() {
     co_await a.get_me();
   }(api));
   expect(clk::now() - t0 < 100ms, "non-sending methods are not limited");
+  // the limiter forgets chats whose slot has passed
+  {
+    cbot::testing::fake_transport ft2;
+    for (int i = 0; i < 1001; ++i) ft2.replies.emplace_back(ok_msg);
+    tg::api api2("T", ft2.make());
+    api2.limits = {.enabled = true, .global_interval = 0ms, .chat_interval = 1ms, .group_interval = 5ms};
+    loop.run([&]() -> task<> {
+      for (std::int64_t chat = 1; chat <= 1000; ++chat) {
+        tg::send_message m;
+        m.chat_id = chat;
+        m.text = "x";
+        co_await api2.send_message(std::move(m));
+      }
+    }());
+    loop.run(cbot::net::sleep(20ms));
+    loop.run(api2.send_message({.chat_id = 5000, .text = "x"}));
+    expect(api2.tracked_chats() <= 1, std::format("limiter table shrinks ({} chats)", api2.tracked_chats()));
+  }
   return finish();
 }

@@ -186,7 +186,6 @@ struct run_state {
   bool done = false;
 };
 
-template <class T>
 struct run_driver {
   struct promise_type {
     run_driver get_return_object() noexcept { return {}; }
@@ -199,7 +198,7 @@ struct run_driver {
 
 // Shared state: if run() returns early (stop), a task finishing later still writes valid memory.
 template <class T>
-run_driver<T> drive(task<T> t, std::shared_ptr<run_state<T>> st) {
+run_driver drive(task<T> t, std::shared_ptr<run_state<T>> st) {
   try {
     if constexpr (std::is_void_v<T>) {
       co_await std::move(t);

@@ -3,10 +3,31 @@ import std;
 import cbot.json;
 import cbot.log;
 import cbot.net;
+import cbot.error;
+import cbot.storage.database;
 
 namespace cbot {
 
 namespace {
+
+// What a persistent job looks like in KV.
+struct job_record {
+  std::string type;          // qualified name of the payload struct
+  json::raw_json payload;
+  std::int64_t run_at = 0;   // unix seconds
+};
+
+std::string random_id() {
+  static constexpr std::string_view hex = "0123456789abcdef";
+  thread_local std::mt19937_64 rng{std::random_device{}()};
+  std::string id(16, '0');
+  for (auto& ch : id) ch = hex[rng() % 16];
+  return id;
+}
+
+std::int64_t unix_now() {
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 using job_state = std::shared_ptr<jobs_t::state>;
 
@@ -81,6 +102,54 @@ bool jobs_t::cancel(id job_id) {
   it->second->cancelled = true;
   jobs_.erase(it);
   return true;
+}
+
+// ---- persistent jobs ----
+
+net::task<std::string> jobs_t::schedule(std::string type, std::string payload, std::int64_t run_at) {
+  auto id = random_id();
+  job_record r{std::move(type), json::raw_json{std::move(payload)}, run_at};
+  co_await db_->set("job:" + id, r);
+  arm(id, run_at);
+  co_return id;
+}
+
+net::task<bool> jobs_t::cancel(std::string job_id) {
+  if (!db_) co_return false;
+  co_return co_await db_->remove("job:" + job_id);  // fire() finds no record and does nothing
+}
+
+net::task<void> jobs_t::load(storage::database& db) {
+  db_ = &db;
+  auto all = co_await db.scan<job_record>("job:");
+  for (auto& [key, r] : all) {
+    if (!typed_.contains(r.type)) log::warn("job {}: no handler for {} (jobs.on<T>), kept for later", key, r.type);
+    arm(key.substr(4), r.run_at);
+  }
+}
+
+void jobs_t::arm(std::string id, std::int64_t run_at) {
+  net::spawn(fire(std::move(id), run_at));
+}
+
+net::task<void> jobs_t::fire(std::string id, std::int64_t run_at) {
+  auto wait = std::chrono::seconds(run_at - unix_now());
+  if (wait.count() > 0) co_await net::sleep(wait);
+  auto key = "job:" + id;
+  try {
+    auto r = co_await db_->get<job_record>(key);
+    if (!r) co_return;  // cancelled
+    auto h = typed_.find(r->type);
+    if (h == typed_.end()) co_return;  // no handler: stays stored (warned at start)
+    try {
+      co_await h->second(owner_, std::move(r->payload.text));
+    } catch (...) {
+      log::exception(std::current_exception());  // no retries: the record goes
+    }
+    co_await db_->remove(key);
+  } catch (...) {
+    log::exception(std::current_exception());
+  }
 }
 
 }  // namespace cbot

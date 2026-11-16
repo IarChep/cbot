@@ -79,6 +79,8 @@ class api : public api_methods {
   const std::string& token() const noexcept { return token_; }
 
   rate_limits limits;
+  // Chats the limiter currently remembers (for tests: it forgets the ones whose slot has passed).
+  std::size_t tracked_chats() const noexcept { return chat_next_.size(); }
   // Filled into every method that has an unset `parse_mode` ("HTML", "MarkdownV2"; "" = none).
   std::string default_parse_mode;
   // Direct access to the transport (file downloads).
@@ -105,6 +107,7 @@ class api : public api_methods {
   transport transport_;
   net::clock::time_point global_next_{};
   std::unordered_map<std::string, net::clock::time_point> chat_next_;
+  net::clock::time_point last_sweep_{};
 };
 
 }  // namespace cbot::tg
