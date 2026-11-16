@@ -86,6 +86,10 @@ std::string context::fsm_key() const {
 
 // ---- fsm ----
 
+std::int64_t fsm::unix_now() {
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 net::task<fsm::record> fsm::load() {
   auto raw = co_await c_->kv().get(c_->fsm_key());
   record r;
@@ -93,6 +97,10 @@ net::task<fsm::record> fsm::load() {
     auto v = json::parse<record>(*raw);
     if (!v) throw storage_error(std::format("fsm record: {}", v.error()));
     r = std::move(*v);
+    if (r.expires != 0 && unix_now() >= r.expires) {  // abandoned conversation: forget it
+      r = record{};
+      co_await c_->kv().remove(c_->fsm_key());
+    }
   }
   c_->state_cache = r.state;
   co_return r;

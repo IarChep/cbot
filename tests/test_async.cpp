@@ -108,5 +108,26 @@ int main() {
     expect(clock::now() - t0 < 5s, "interrupt_from_thread");
   }
 
+  // on_interrupt: the first interrupt runs the handler on the loop thread, the second stops
+  {
+    int calls = 0;
+    auto loop_id = std::this_thread::get_id();
+    bool on_loop_thread = false;
+    loop.on_interrupt([&] {
+      ++calls;
+      on_loop_thread = std::this_thread::get_id() == loop_id;
+    });
+    auto t0 = clock::now();
+    std::jthread t([&] {
+      std::this_thread::sleep_for(20ms);
+      loop.interrupt();
+      std::this_thread::sleep_for(50ms);
+      loop.interrupt();
+    });
+    loop.run(sleep(10s));
+    expect(calls == 1 && on_loop_thread, "on_interrupt: handler once, on the loop thread");
+    expect(clock::now() - t0 >= 60ms && clock::now() - t0 < 5s, "on_interrupt: second interrupt stops");
+  }
+
   return finish();
 }

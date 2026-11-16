@@ -18,6 +18,15 @@ transport make_transport(http::client& client, std::string base_url = "https://a
 
 struct no_params {};
 
+// Outgoing limits (Telegram: ~30 messages/s overall, ~1/s per chat, ~20/min per group). Applied to
+// send*/copy*/forward*/edit* calls: each reserves the next free slot in arrival order and waits for it.
+struct rate_limits {
+  bool enabled = true;
+  std::chrono::milliseconds global_interval{34};
+  std::chrono::milliseconds chat_interval{1000};
+  std::chrono::milliseconds group_interval{3000};  // chats with negative ids and @channels
+};
+
 class api {
  public:
   api(std::string token, transport t) : token_(std::move(token)), transport_(std::move(t)) {}
@@ -60,12 +69,16 @@ class api {
   net::task<void> download(std::string file_id, std::filesystem::path to);
 
   const std::string& token() const noexcept { return token_; }
+
+  rate_limits limits;
   // Direct access to the transport (file downloads).
   net::task<http::response> send(http::request r) { return transport_(std::move(r)); }
 
  private:
   template <class R>
-  net::task<R> perform(std::string method, http::request req);
+  net::task<R> perform(std::string method, http::request req, std::optional<net::clock::time_point> not_before = {});
+  // Reserves a send slot for `method` (to `chat`, if known); nullopt = not rate limited.
+  std::optional<net::clock::time_point> reserve(std::string_view method, const chat_id_t* chat);
   template <class P>
   http::request build_request(std::string_view method, const P& params);
   template <class P>
@@ -77,6 +90,8 @@ class api {
 
   std::string token_;
   transport transport_;
+  net::clock::time_point global_next_{};
+  std::unordered_map<std::string, net::clock::time_point> chat_next_;
 };
 
 }  // namespace cbot::tg
@@ -91,7 +106,11 @@ constexpr int max_retries = 3;
 }
 
 template <class R>
-net::task<R> api::perform(std::string method, http::request req) {
+net::task<R> api::perform(std::string method, http::request req, std::optional<net::clock::time_point> not_before) {
+  if (not_before) {
+    auto wait = std::chrono::ceil<std::chrono::milliseconds>(*not_before - net::clock::now());
+    if (wait.count() > 0) co_await net::sleep(wait);
+  }
   for (int attempt = 0;; ++attempt) {
     auto resp = co_await transport_(req);
     auto env = json::parse<api_response<R>>(resp.body);
@@ -130,7 +149,16 @@ http::request api::build_request(std::string_view method, const P& params) {
 
 template <class R, class P>
 net::task<R> api::call(std::string_view method, const P& params) {
-  return perform<R>(std::string(method), build_request(method, params));
+  const chat_id_t* chat = nullptr;
+  if constexpr (requires { params.chat_id; }) {
+    using C = std::remove_cvref_t<decltype(params.chat_id)>;
+    if constexpr (std::same_as<C, chat_id_t>)
+      chat = &params.chat_id;
+    else if constexpr (std::same_as<C, std::optional<chat_id_t>>)
+      chat = params.chat_id ? &*params.chat_id : nullptr;
+  }
+  auto slot = reserve(method, chat);
+  return perform<R>(std::string(method), build_request(method, params), slot);
 }
 
 }  // namespace cbot::tg

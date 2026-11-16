@@ -18,6 +18,23 @@ transport make_transport(http::client& client, std::string base_url) {
   };
 }
 
+std::optional<net::clock::time_point> api::reserve(std::string_view method, const chat_id_t* chat) {
+  if (!limits.enabled) return std::nullopt;
+  bool sends = method.starts_with("send") || method.starts_with("copy") || method.starts_with("forward") ||
+               method.starts_with("edit");
+  if (!sends) return std::nullopt;
+  auto slot = std::max(net::clock::now(), global_next_);
+  if (chat) {
+    bool group = std::holds_alternative<std::string>(*chat) || std::get<std::int64_t>(*chat) < 0;
+    auto key = std::visit([](const auto& v) { return std::format("{}", v); }, *chat);
+    auto& next = chat_next_[key];
+    slot = std::max(slot, next);
+    next = slot + (group ? limits.group_interval : limits.chat_interval);
+  }
+  global_next_ = slot + limits.global_interval;
+  return slot;
+}
+
 void begin_upload(upload_collector& c) { t_upload = &c; }
 void end_upload() { t_upload = nullptr; }
 

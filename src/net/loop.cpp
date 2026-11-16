@@ -92,8 +92,13 @@ void event_loop::fire_timers() {
 void event_loop::run_once() {
   wait_platform(next_timeout());
   if (interrupted_.exchange(false)) {
-    stopped_ = true;
-    return;
+    if (interrupt_handler_) {
+      auto handler = std::exchange(interrupt_handler_, nullptr);  // one-shot: the next interrupt stops
+      handler();
+    } else {
+      stopped_ = true;
+      return;
+    }
   }
   drain_posted();
   fire_timers();

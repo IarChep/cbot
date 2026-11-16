@@ -15,9 +15,13 @@ class context;
 // SQLite. State key format: "<enum>.<value>", e.g. "signup.age".
 class fsm {
  public:
+  // Conversations left unfinished expire after this long (0 = never); per-call override in set().
+  static inline std::chrono::seconds default_ttl{0};
+
+  // Sets the state; it (and the data) expire `ttl` after this call (default: default_ttl).
   template <class E>
     requires std::is_enum_v<E>
-  net::task<void> set(E state);
+  net::task<void> set(E state, std::optional<std::chrono::seconds> ttl = std::nullopt);
   net::task<void> clear();                  // state and data
   net::task<std::string> current();         // "" = no state
   template <class E>
@@ -37,7 +41,9 @@ class fsm {
   struct record {
     std::string state;
     json::raw_json data;
+    std::int64_t expires = 0;  // unix seconds; 0 = never
   };
+  static std::int64_t unix_now();
   explicit fsm(context& c) : c_(&c) {}
   net::task<record> load();
   net::task<void> save(record r);
@@ -117,9 +123,11 @@ class context {
 
 template <class E>
   requires std::is_enum_v<E>
-net::task<void> fsm::set(E state) {
+net::task<void> fsm::set(E state, std::optional<std::chrono::seconds> ttl) {
   auto r = co_await load();
   r.state = json::enum_key(state);
+  auto t = ttl.value_or(default_ttl);
+  r.expires = t.count() > 0 ? unix_now() + t.count() : 0;
   co_await save(std::move(r));
 }
 

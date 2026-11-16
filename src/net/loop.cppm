@@ -28,6 +28,9 @@ class event_loop {
   }
   // Ctrl+C / SIGINT / SIGTERM call interrupt() on this loop.
   void stop_on_interrupt();
+  // Graceful mode: the first interrupt runs `fn` on the loop thread instead of stopping;
+  // the next one stops at once.
+  void on_interrupt(std::move_only_function<void()> fn) { interrupt_handler_ = std::move(fn); }
   // Thread-safe: queue `fn` to run on the loop thread.
   void post(std::move_only_function<void()> fn);
   // Loop thread only: resume `h` on the next iteration.
@@ -66,6 +69,7 @@ class event_loop {
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
   bool stopped_ = false;
   std::atomic<bool> interrupted_{false};
+  std::move_only_function<void()> interrupt_handler_;
   std::deque<std::coroutine_handle<>> ready_;
   std::priority_queue<timer, std::vector<timer>, std::greater<>> timers_;
   std::unordered_set<timer_id> cancelled_;

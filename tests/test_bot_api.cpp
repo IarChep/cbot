@@ -195,6 +195,11 @@ int main() {
     loop.run(ctx.state().set(signup::age));
     expect(loop.run(ctx.state().current()) == "signup.age", "state key is <enum>.<value>");
     expect(loop.run(ctx.state().is(signup::age)), "fsm is()");
+
+    loop.run(ctx.state().set(signup::name, std::chrono::seconds(1)));
+    loop.run(sleep(std::chrono::milliseconds(1100)));
+    context later(api, text_from(1, "x"), "{}", kv.get());
+    expect(loop.run(later.state().current()).empty(), "fsm state expires after its ttl");
   }
   return finish();
 }
