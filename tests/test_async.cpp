@@ -1,5 +1,6 @@
 import std;
 import cbot.error;
+import cbot.log;
 import cbot.net;
 import cbot.testing;
 
@@ -127,6 +128,114 @@ int main() {
     loop.run(sleep(10s));
     expect(calls == 1 && on_loop_thread, "on_interrupt: handler once, on the loop thread");
     expect(clock::now() - t0 >= 60ms && clock::now() - t0 < 5s, "on_interrupt: second interrupt stops");
+  }
+
+  // event: set wakes every waiter; stays set until reset
+  {
+    event ev;
+    int woken = 0;
+    auto waiter = [&]() -> task<void> {
+      co_await ev.wait();
+      ++woken;
+    };
+    spawn(waiter);
+    spawn(waiter);
+    auto body = [&]() -> task<void> {
+      co_await sleep(5ms);
+      expect(woken == 0, "event: waiters block before set");
+      expect(!co_await ev.wait(10ms), "event: wait(timeout) without set -> false");
+      ev.set();
+      co_await sleep(5ms);
+      expect(woken == 2, "event: set wakes both waiters");
+      expect(ev.is_set(), "event: stays set");
+      expect(co_await ev.wait(1ms), "event: wait after set returns at once");
+      ev.reset();
+      expect(!co_await ev.wait(10ms), "event: reset -> waits again");
+    };
+    loop.run(body());
+  }
+
+  // spawn(callable): captures live until the coroutine finishes
+  {
+    std::string out;
+    {
+      std::string captured(100, 'x');
+      spawn([captured, &out]() -> task<void> {
+        co_await sleep(5ms);
+        out = captured;
+      });
+    }
+    loop.run(sleep(20ms));
+    expect(out == std::string(100, 'x'), "spawn(callable) keeps captures alive");
+  }
+
+  // all: runs concurrently, returns a tuple, rethrows after every task finished
+  {
+    auto slow = [](int v) -> task<int> {
+      co_await sleep(30ms);
+      co_return v;
+    };
+    auto quiet = []() -> task<void> { co_await sleep(30ms); };
+    auto t0 = clock::now();
+    auto [a, b, c] = loop.run(all(slow(1), slow(2), quiet()));
+    expect(clock::now() - t0 < 55ms, "all: concurrent");
+    expect(a == 1 && b == 2 && std::is_same_v<decltype(c), std::monostate>, "all: tuple result");
+
+    bool second_done = false;
+    auto boom = []() -> task<int> {
+      co_await sleep(1ms);
+      throw std::runtime_error("boom");
+    };
+    auto late = [&]() -> task<void> {
+      co_await sleep(20ms);
+      second_done = true;
+    };
+    expect_throws<std::runtime_error>([&] { loop.run(all(boom(), late())); }, "all: rethrows");
+    expect(second_done, "all: waits for every task before rethrowing");
+
+    std::vector<task<int>> v;
+    for (int i = 0; i < 3; ++i) v.push_back(slow(i));
+    expect(loop.run(all(std::move(v))) == std::vector<int>{0, 1, 2}, "all(vector<task<T>>)");
+    std::vector<task<void>> vv;
+    vv.push_back(quiet());
+    vv.push_back(quiet());
+    loop.run(all(std::move(vv)));
+  }
+
+  // async_mutex::scoped: second coroutine enters only after the first guard is destroyed
+  {
+    async_mutex m;
+    std::vector<std::string> log;
+    auto worker = [&](bool fail) -> task<void> {
+      try {
+        auto guard = co_await m.scoped();
+        log.push_back("in");
+        co_await sleep(10ms);
+        log.push_back("out");
+        if (fail) throw std::runtime_error("x");
+      } catch (const std::runtime_error&) {
+      }
+    };
+    spawn([&]() -> task<void> { co_await worker(true); });
+    spawn([&]() -> task<void> { co_await worker(false); });
+    loop.run(sleep(60ms));
+    expect(log == std::vector<std::string>{"in", "out", "in", "out"}, "scoped lock serializes, also on throw");
+    expect(!m.locked(), "scoped lock released");
+  }
+
+  // log::exception(exception_ptr) never throws
+  {
+    auto logs = [](auto thrower) {
+      try {
+        thrower();
+      } catch (...) {
+        cbot::log::exception(std::current_exception());
+      }
+      return true;
+    };
+    expect(logs([] { throw std::runtime_error("rt"); }), "log::exception runtime_error");
+    expect(logs([] { throw cbot::error("ce"); }), "log::exception cbot::error");
+    expect(logs([] { throw 42; }), "log::exception int");
   }
 
   return finish();

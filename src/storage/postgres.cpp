@@ -91,11 +91,6 @@ sql_result exec(PGconn* c, const std::string& sql, const std::vector<sql_value>&
   return out;
 }
 
-struct unlock_on_exit {
-  net::async_mutex& m;
-  ~unlock_on_exit() { m.unlock(); }
-};
-
 }  // namespace
 
 std::string to_dollar_params(std::string_view sql) {
@@ -151,8 +146,7 @@ net::task<sql_result> postgres::run(std::string sql, std::vector<sql_value> para
 }
 
 net::task<sql_result> postgres::locked(std::string sql, std::vector<sql_value> params) {
-  co_await mtx_.lock();
-  unlock_on_exit guard{mtx_};
+  auto guard = co_await mtx_.scoped();
   co_return co_await run(std::move(sql), std::move(params));
 }
 
@@ -161,8 +155,7 @@ net::task<sql_result> postgres::query(std::string sql, std::vector<sql_value> pa
 }
 
 net::task<void> postgres::transaction(std::move_only_function<net::task<void>(sql_database&)> body) {
-  co_await mtx_.lock();
-  unlock_on_exit guard{mtx_};
+  auto guard = co_await mtx_.scoped();
   co_await run("BEGIN", {});
   tx_view tx(*this);
   std::exception_ptr failure;

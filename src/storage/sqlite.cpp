@@ -14,11 +14,6 @@ struct stmt_free {
   void operator()(sqlite3_stmt* s) const noexcept { sqlite3_finalize(s); }
 };
 
-struct unlock_on_exit {
-  net::async_mutex& m;
-  ~unlock_on_exit() { m.unlock(); }
-};
-
 sqlite_db::sqlite_db(const std::filesystem::path& path) {
   auto file = path.string();
   int rc = sqlite3_open_v2(file.c_str(), std::out_ptr(db_),
@@ -74,8 +69,7 @@ net::task<sql_result> sqlite_db::run(std::string sql, std::vector<sql_value> par
 }
 
 net::task<sql_result> sqlite_db::locked(std::string sql, std::vector<sql_value> params) {
-  co_await mtx_.lock();
-  unlock_on_exit guard{mtx_};
+  auto guard = co_await mtx_.scoped();
   co_return co_await run(std::move(sql), std::move(params));
 }
 
@@ -84,8 +78,7 @@ net::task<sql_result> sqlite_db::query(std::string sql, std::vector<sql_value> p
 }
 
 net::task<void> sqlite_db::transaction(std::move_only_function<net::task<void>(sql_database&)> body) {
-  co_await mtx_.lock();
-  unlock_on_exit guard{mtx_};
+  auto guard = co_await mtx_.scoped();
   co_await run("BEGIN", {});
   tx_view tx(*this);
   std::exception_ptr failure;

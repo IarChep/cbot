@@ -65,4 +65,16 @@ void exception(const std::exception& e,
     write(level::error, loc, e.what());
 }
 
+// For catch (...): logs whatever was thrown, never throws itself.
+void exception(std::exception_ptr e, std::source_location loc = std::source_location::current()) {
+  if (!e) return;
+  try {
+    std::rethrow_exception(e);
+  } catch (const std::exception& x) {
+    exception(x, loc);
+  } catch (...) {
+    write(level::error, loc, "non-standard exception");
+  }
+}
+
 }  // namespace cbot::log

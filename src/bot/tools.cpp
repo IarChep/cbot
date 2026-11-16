@@ -17,8 +17,8 @@ using job_state = std::shared_ptr<jobs::state>;
 net::task<void> run_safely(jobs::state& s) {
   try {
     co_await s.fn();
-  } catch (const std::exception& e) {
-    log::exception(e);
+  } catch (...) {
+    log::exception(std::current_exception());
   }
 }
 

@@ -8,6 +8,7 @@ namespace cbot::bot {
 
 void update_queue::push(std::optional<std::int64_t> key, job j) {
   ++in_flight_;
+  idle_.reset();
   if (!key) {
     net::spawn(run(std::move(j)));
     return;
@@ -23,10 +24,10 @@ void update_queue::push(std::optional<std::int64_t> key, job j) {
 net::task<void> update_queue::run(job j) {
   try {
     co_await j();
-  } catch (const std::exception& e) {
-    log::exception(e);
+  } catch (...) {
+    log::exception(std::current_exception());
   }
-  --in_flight_;
+  if (--in_flight_ == 0) idle_.set();
 }
 
 net::task<void> update_queue::drain(std::int64_t key, job first) {
@@ -46,8 +47,8 @@ net::task<void> update_queue::drain(std::int64_t key, job first) {
 net::task<bool> update_queue::idle(std::chrono::milliseconds timeout) {
   auto deadline = net::clock::now() + timeout;
   while (in_flight_ > 0) {
-    if (net::clock::now() >= deadline) co_return false;
-    co_await net::sleep(std::chrono::milliseconds(5));
+    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - net::clock::now());
+    if (left.count() <= 0 || !co_await idle_.wait(left)) co_return false;
   }
   co_return true;
 }

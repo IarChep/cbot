@@ -15,16 +15,6 @@ bool iequals(std::string_view a, std::string_view b) {
   return std::ranges::equal(a, b, [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); });
 }
 
-void log_failure(std::exception_ptr e) {
-  try {
-    std::rethrow_exception(e);
-  } catch (const std::exception& x) {
-    log::exception(x);
-  } catch (...) {
-    log::error("non-standard exception");
-  }
-}
-
 }  // namespace
 
 std::string describe(std::exception_ptr e) {
@@ -55,7 +45,7 @@ net::task<void> router::publish_commands(tg::api& api) {
 
 net::task<void> router::report(context& ctx, std::exception_ptr e) {
   if (!on_error_) {
-    log_failure(e);
+    log::exception(e);
     co_return;
   }
   std::exception_ptr secondary;
@@ -64,7 +54,7 @@ net::task<void> router::report(context& ctx, std::exception_ptr e) {
   } catch (...) {
     secondary = std::current_exception();  // the error handler itself failed
   }
-  if (secondary) log_failure(secondary);
+  if (secondary) log::exception(secondary);
 }
 
 std::optional<media_kind> kind_of(const tg::message& m) {
@@ -147,8 +137,8 @@ net::task<void> router::dispatch(context& ctx) {
   if (ctx.callback() && !ctx.answered()) {
     try {
       co_await ctx.answer();  // no handler answered: stop the button's spinner anyway
-    } catch (const std::exception& e) {
-      log::exception(e);
+    } catch (...) {
+      log::exception(std::current_exception());
     }
   }
 }

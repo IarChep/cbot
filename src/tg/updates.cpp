@@ -30,8 +30,8 @@ struct update_id_only {
 void deliver(update_sink& sink, update u, std::string raw) {
   try {
     sink(std::move(u), std::move(raw));
-  } catch (const std::exception& e) {
-    log::exception(e);
+  } catch (...) {
+    log::exception(std::current_exception());
   }
 }
 

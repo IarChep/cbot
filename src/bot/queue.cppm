@@ -27,6 +27,7 @@ class update_queue {
 
   std::unordered_map<std::int64_t, std::deque<job>> pending_;  // present = chat busy
   std::size_t in_flight_ = 0;
+  net::event idle_;
 };
 
 }  // namespace cbot::bot
