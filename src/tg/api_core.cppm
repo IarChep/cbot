@@ -37,11 +37,38 @@ concept api_params = requires {
 
 // Outgoing limits (Telegram: ~30 messages/s overall, ~1/s per chat, ~20/min per group). Applied to
 // send*/copy*/forward*/edit* calls: each reserves the next free slot in arrival order and waits for it.
+// The bot's overall send limit (~30 messages/s), shared by every shard's api: one atomic "next
+// free slot", taken with a CAS loop (a token bucket with a burst of one).
+class global_rate {
+ public:
+  // The slot for one send at or after `now`; the next one is `interval` later.
+  clock::time_point reserve(clock::time_point now, clock::duration interval) noexcept {
+    auto want = now.time_since_epoch().count();
+    auto next = next_.load(std::memory_order_relaxed);
+    for (;;) {
+      auto slot = std::max(want, next);
+      if (next_.compare_exchange_weak(next, slot + interval.count(), std::memory_order_relaxed))
+        return clock::time_point(clock::duration(slot));
+    }
+  }
+  // The process-wide instance every api uses by default.
+  static global_rate& process() noexcept {
+    static global_rate r;
+    return r;
+  }
+
+ private:
+  std::atomic<clock::rep> next_{std::numeric_limits<clock::rep>::min()};
+};
+
+// Per-chat limits (~1/s per chat, ~20/min per group) are kept by each shard's api (a chat is
+// pinned to one shard); the global one goes through `global`.
 struct rate_limits {
   bool enabled = true;
   std::chrono::milliseconds global_interval{34};
   std::chrono::milliseconds chat_interval{1000};
   std::chrono::milliseconds group_interval{3000};  // chats with negative ids and @channels
+  global_rate* global = &global_rate::process();
 };
 
 // Every Bot API method:
@@ -105,7 +132,6 @@ class api : public api_methods {
 
   std::string token_;
   transport transport_;
-  clock::time_point global_next_{};
   std::unordered_map<std::string, clock::time_point> chat_next_;
   clock::time_point last_sweep_{};
 };

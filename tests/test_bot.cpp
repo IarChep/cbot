@@ -79,6 +79,16 @@ int main() {
   expect(ordered, std::format("{} shard(s): every chat in order on one thread ({} updates)", bot.threads(), all.size()));
   expect(threads.size() == bot.threads(), std::format("{} thread(s) used of {}", threads.size(), bot.threads()));
   }
+  {  // Telegram repeats an update (webhook retry): it is handled once
+    testing::fake_bot bot;
+    std::atomic<int> handled{0};
+    bot.routes().on_text([&](context&) { ++handled; });
+    std::string u = R"({"update_id":777,"message":{"message_id":1,"date":0,"chat":{"id":5,"type":"private"},)"
+                    R"("from":{"id":5,"is_bot":false,"first_name":"U"},"text":"hi"}})";
+    bot.feed_json(u);
+    bot.feed_json(u);
+    expect(handled == 1, std::format("a repeated update_id is handled once ({} times)", handled.load()));
+  }
   {  // antiflood: one bucket per user for the whole bot, whichever shard the chat is on
     testing::fake_bot bot;
     std::atomic<int> handled{0};

@@ -58,6 +58,7 @@ cbot_add(cbot_lib
           src/bot/dispatcher.cppm
           src/testing/fake_bot.cppm
           src/bot/queue.cppm
+          src/bot/dedup.cppm
           src/bot/filters.cppm
           src/bot/jobs.cppm
           src/bot/antiflood.cppm

@@ -1,6 +1,7 @@
 import std;
 import cbot;
 import cbot.bot.queue;
+import cbot.bot.dedup;
 import cbot.testing;
 
 using namespace cbot;
@@ -60,5 +61,12 @@ int main() {
   cb.callback_query->from.id = 77;
   expect(update_queue::key_of(cb) == 77, "key_of inline callback falls back to user");
   expect(!update_queue::key_of(tg::update{}), "key_of empty update");
+
+  // update_dedup: a repeated update_id is dropped while it is within the window
+  update_dedup d;
+  expect(d.first_time(5) && !d.first_time(5) && d.dropped() == 1, "dedup: a repeat is dropped");
+  for (std::int64_t id = 100; id < 100 + 4096; ++id) d.first_time(id);
+  expect(d.first_time(5), "dedup: forgotten after 4096 other ids");
+  expect(d.first_time(0) && d.first_time(0), "dedup: id 0 (unset) is never dropped");
   return finish();
 }

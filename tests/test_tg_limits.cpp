@@ -16,6 +16,25 @@ task<> three(tg::api& api, std::int64_t a, std::int64_t b, std::int64_t c) {
 }
 
 int main() {
+  {  // global_rate: one limit for the whole process, from any number of threads
+    tg::global_rate rate;
+    auto t0 = clk::now();
+    std::array<std::vector<clk::time_point>, 4> slots;
+    {
+      std::vector<std::jthread> senders;
+      for (auto& s : slots)
+        senders.emplace_back([&rate, &s, t0] {
+          for (int k = 0; k < 100; ++k) s.push_back(rate.reserve(t0, 34ms));
+        });
+    }
+    std::vector<clk::time_point> all;
+    for (auto& s : slots) all.insert(all.end(), s.begin(), s.end());
+    std::ranges::sort(all);
+    bool spaced = std::ranges::adjacent_find(all, [](auto a, auto b) { return b - a < 34ms; }) == all.end();
+    auto first_second = std::ranges::count_if(all, [&](auto t) { return t < t0 + 1s; });
+    expect(all.size() == 400 && spaced, "global_rate: 400 sends from 4 threads, each 34 ms apart");
+    expect(first_second <= 30, std::format("global_rate: {} in the first second (<= 30)", first_second));
+  }
   cbot::event_loop loop;
   cbot::testing::fake_transport ft;
   for (int i = 0; i < 30; ++i) ft.replies.emplace_back(ok_msg);

@@ -12,6 +12,7 @@ import cbot.storage.open;
 import cbot.config;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
+import cbot.bot.dedup;
 import cbot.storage;
 import cbot.storage.memory;
 
@@ -22,6 +23,7 @@ struct bot::impl {
   std::vector<std::string> migrations;
   std::vector<std::move_only_function<task<void>(bot&)>> startup, shutdown;
   event stop;  // shard 0: the first Ctrl+C
+  update_dedup dedup;  // shard 0: update ids already taken (webhook retries, polling restarts)
 
   // While running. A per-shard slot is touched only by its own shard's thread.
   std::size_t n = 1;
@@ -201,21 +203,26 @@ task<void> bot::serve(impl& p, std::size_t i) {
     for (auto& f : p.startup) co_await f(*this);
 
     std::stop_source stop_polling;
-    auto sink = [](tg::update u, std::string raw) { route_update(std::move(u), std::move(raw)); };
+    auto sink = [&p](tg::update u, std::string raw) {
+      if (p.dedup.first_time(u.update_id)) route_update(std::move(u), std::move(raw));
+    };
+    cbot::scope intake(cbot::scope::errors::log);  // polling / webhook: joined before the dispatchers close
     log::info("running as @{} ({}, storage {}, {} shard(s))", me_->username.value_or("?"),
               cfg.mode == run_mode::polling ? "polling" : "webhook", cfg.storage.substr(0, cfg.storage.find(':')), p.n);
     std::shared_ptr<tg::webhook_receiver> receiver;
     if (cfg.mode == run_mode::polling) {
       tg::polling_options opts;  // named: GCC 16 ICEs on braced temporaries in looping coroutines
       opts.stop = stop_polling.get_token();
-      spawn(tg::run_polling(api, sink, std::move(opts)));
+      intake.spawn(tg::run_polling(api, sink, std::move(opts)));
     } else {
       receiver = std::make_shared<tg::webhook_receiver>(api, cfg.webhook, sink);
-      spawn([receiver]() -> task<void> { co_await receiver->run(); });
+      intake.spawn(receiver->run());
     }
 
     co_await p.stop.wait();
     stop_polling.request_stop();
+    intake.request_stop();
+    co_await intake.join();  // no update arrives after this
     log::info("stopping: finishing update(s) in progress (Ctrl+C again to force)");
     p.acks = 0;
     p.all_acked.reset();

@@ -11,6 +11,7 @@ import cbot.storage.open;
 import cbot.bot.context;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
+import cbot.bot.dedup;
 
 namespace cbot::testing {
 
@@ -72,6 +73,7 @@ struct fake_bot::impl {
   std::string lang = "en";
   std::atomic<std::int64_t> next_id{1};
   i18n texts;
+  update_dedup dedup;  // as cbot::bot: a repeated update_id is dropped before routing
   router routes;  // the user's; threads > 1: copied to every shard when it has changed
   std::uint64_t routes_sent = ~0ull;  // generation() of the copies the shards have
 
@@ -206,6 +208,7 @@ struct fake_bot::impl {
   }
 
   void push(tg::update u, std::string raw) {
+    if (!dedup.first_time(u.update_id)) return;
     if (n == 1) {
       single->disp.push(std::move(u), std::move(raw));
       return;

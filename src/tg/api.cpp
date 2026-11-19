@@ -27,15 +27,18 @@ std::optional<clock::time_point> api::reserve(std::string_view method, const cha
     std::erase_if(chat_next_, [&](const auto& kv) { return kv.second <= now; });  // their next slot is free anyway
     last_sweep_ = now;
   }
-  auto slot = std::max(now, global_next_);
+  auto slot = now;
+  std::unordered_map<std::string, clock::time_point>::iterator chat_slot;
+  bool group = false;
   if (chat) {
-    bool group = std::holds_alternative<std::string>(*chat) || std::get<std::int64_t>(*chat) < 0;
+    group = std::holds_alternative<std::string>(*chat) || std::get<std::int64_t>(*chat) < 0;
     auto key = std::visit([](const auto& v) { return std::format("{}", v); }, *chat);
-    auto& next = chat_next_[key];
-    slot = std::max(slot, next);
-    next = slot + (group ? limits.group_interval : limits.chat_interval);
+    chat_slot = chat_next_.try_emplace(std::move(key), clock::time_point{}).first;
+    slot = std::max(slot, chat_slot->second);
   }
-  global_next_ = slot + limits.global_interval;
+  // the chat's own slot first, then the bot-wide one at or after it
+  if (limits.global && limits.global_interval.count() > 0) slot = limits.global->reserve(slot, limits.global_interval);
+  if (chat) chat_slot->second = slot + (group ? limits.group_interval : limits.chat_interval);
   return slot;
 }
 
