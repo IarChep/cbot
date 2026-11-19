@@ -157,7 +157,8 @@ task<void> bot::serve(impl& p, std::size_t i) {
     jobs_t* shard_jobs = &jobs;
     if (i == 0) {
       if (!p.migrations.empty()) co_await db->migrate(p.migrations);
-      co_await jobs.start(*this, *db);  // persistent jobs: overdue ones run now
+      jobs.set_owner(*this);
+      jobs.attach(*db);  // stored jobs are resumed once every shard has its scheduler
       me_ = std::make_shared<const tg::user>(co_await api.get_me());
       set_bot_username(me_->username.value_or(""));
       if (!cancel_command.empty() && !has_command(cancel_command))
@@ -169,7 +170,7 @@ task<void> bot::serve(impl& p, std::size_t i) {
       }
       for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: others clone it
     } else {
-      own_jobs.emplace(jobs.fork());
+      own_jobs.emplace(jobs, jobs_t::fork_of);
       own_jobs->attach(*db);
       shard_jobs = &*own_jobs;
     }
@@ -188,15 +189,15 @@ task<void> bot::serve(impl& p, std::size_t i) {
 
     if (i != 0) {
       p.ack();                       // ready for updates
-      co_await p.wait_signal(i, 2);  // stop
-      disp.shutdown();
-      if (!co_await disp.idle(std::chrono::seconds(10)))
-        log::warn("shard {}: gave up waiting for {} update(s)", i, disp.in_flight());
+      co_await p.wait_signal(i, 2);  // stop: finish handlers (up to 10 s), cancel the rest, then jobs
+      co_await disp.close(std::chrono::seconds(10));
+      co_await shard_jobs->close();
       p.ack();
-      co_return;
+      co_return;  // storage closes here, after everything that used it has ended
     }
 
-    if (p.n > 1) co_await p.all_acked.wait();  // every shard has its dispatcher
+    if (p.n > 1) co_await p.all_acked.wait();  // every shard has its dispatcher and scheduler
+    co_await jobs.resume_stored();             // persistent jobs: overdue ones run now, each on its shard
     for (auto& f : p.startup) co_await f(*this);
 
     std::stop_source stop_polling;
@@ -219,10 +220,10 @@ task<void> bot::serve(impl& p, std::size_t i) {
     p.acks = 0;
     p.all_acked.reset();
     for (std::size_t j = 1; j < p.n; ++j) p.notify(j);
-    disp.shutdown();
-    if (!co_await disp.idle(std::chrono::seconds(10))) log::warn("gave up waiting for {} update(s)", disp.in_flight());
-    if (p.n > 1) co_await p.all_acked.wait();  // every shard has finished its handlers
+    co_await disp.close(std::chrono::seconds(10));
+    if (p.n > 1) co_await p.all_acked.wait();  // every shard has closed its dispatcher and jobs
     for (auto& f : p.shutdown) co_await f(*this);
+    co_await jobs.close();  // shutdown hooks may still schedule; storage closes after this
   } catch (const cancelled&) {
     throw;
   } catch (...) {

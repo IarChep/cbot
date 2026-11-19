@@ -1,6 +1,7 @@
 module cbot.bot.dispatcher;
 import std;
 import cbot.core;
+import cbot.log;
 import cbot.tg.api;
 import cbot.bot.context;
 import cbot.bot.router;
@@ -92,6 +93,22 @@ void dispatcher::push(tg::update u, std::string raw) {
   });
 }
 
+task<void> dispatcher::run_session(std::shared_ptr<session> s) {
+  try {
+    co_await root_->dispatch(s->ctx);
+  } catch (const cancelled&) {  // closing: the handler was cancelled
+  }
+  s->done = true;
+  s->changed.set();
+}
+
+task<void> dispatcher::close(std::chrono::milliseconds grace) {
+  shutdown();
+  if (grace.count() > 0 && !co_await idle(grace)) log::warn("gave up waiting for {} update(s)", in_flight());
+  queue_.tasks().request_stop();
+  co_await queue_.tasks().join();
+}
+
 void dispatcher::shutdown() {
   stopped_ = true;
   for (auto& [k, s] : std::exchange(waiters_, {})) {
@@ -116,11 +133,7 @@ task<void> dispatcher::start(tg::update u, std::string raw) {
   auto s = std::make_shared<session>(*this, *s_, std::move(u), std::move(raw));
   s->self = s;
   detail::context_access::set_dialog(s->ctx, s.get());
-  spawn([this, s]() -> task<void> {
-    co_await root_->dispatch(s->ctx);
-    s->done = true;
-    s->changed.set();
-  });
+  queue_.tasks().spawn(run_session(s));
   co_await s->changed.wait();  // finished or parked in ask()
 }
 

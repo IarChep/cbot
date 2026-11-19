@@ -47,6 +47,12 @@ struct shard_state {
 
 thread_local shard_state* t_state = nullptr;  // the calling shard's (threads > 1)
 
+// Before a shard's state goes: cancel its handlers and jobs and wait until they have ended.
+task<void> close_state(shard_state& st) {
+  co_await st.disp.close(std::chrono::milliseconds(0));
+  co_await st.jobs.close();
+}
+
 task<void> fulfil(task<void> t, std::promise<void>& done) {
   try {
     co_await std::move(t);
@@ -104,6 +110,7 @@ struct fake_bot::impl {
 
   ~impl() {
     if (n == 1) {
+      loop->run(close_state(*single));
       single.reset();
       return;
     }
@@ -119,8 +126,7 @@ struct fake_bot::impl {
     loops[i] = &event_loop::current();
     started.count_down();
     co_await st.stop.wait();
-    st.disp.shutdown();
-    co_await st.disp.idle(std::chrono::seconds(10));
+    co_await close_state(st);
     t_state = nullptr;
   }
 

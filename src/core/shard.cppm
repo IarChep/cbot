@@ -24,6 +24,10 @@ std::size_t shard_count() noexcept;
 // Annotation for types whose values must stay on their shard: [[=cbot::shard_local{}]].
 struct shard_local {};
 
+// Annotation for the field that picks a value's shard (a persistent job's chat, ...):
+//   struct reminder { [[=cbot::shard_key{}]] std::int64_t chat; std::string text; };
+struct shard_key {};
+
 struct shard_options {
   std::size_t threads = 0;  // 0: std::thread::hardware_concurrency()
   bool pin = false;         // pin shard i to CPU i

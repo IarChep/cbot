@@ -21,10 +21,25 @@ std::chrono::sys_seconds next_daily(std::chrono::sys_seconds now, std::chrono::s
 //   auto id = co_await c.bot().jobs.after(10s, reminder{c.chat_id(), "tea"});
 // At least once: the record is removed after the handler ran (a crash in between repeats it); a
 // handler that throws is logged and its record removed (no retries).
+//
+// Under shards every shard has its own scheduler (a fork of the bot's): closures run on the shard
+// that creates them, and a persistent job runs on shard_of(its [[=cbot::shard_key]] field), else on
+// the shard that schedules it (shard 0 for jobs loaded at start). Calling a scheduler of another
+// shard of the same runtime (c.bot().jobs from any handler) uses the calling shard's.
 class jobs_t {
  public:
   using job = std::move_only_function<task<void>()>;
   using id = std::uint64_t;
+
+  jobs_t() = default;
+  // Another shard's scheduler: the persistent-job handlers and the owner, no jobs:
+  //   jobs_t mine(bot.jobs, jobs_t::fork_of);
+  static constexpr struct fork_t {
+  } fork_of{};
+  jobs_t(const jobs_t& proto, fork_t) : typed_(proto.typed_), keys_(proto.keys_), owner_(proto.owner_) {}
+  jobs_t(const jobs_t&) = delete;
+  jobs_t& operator=(const jobs_t&) = delete;
+  ~jobs_t();
 
   id run_once(std::chrono::milliseconds delay, job j);
   id run_repeating(std::chrono::milliseconds interval, job j, std::optional<std::chrono::milliseconds> first = {});
@@ -58,31 +73,42 @@ class jobs_t {
   // Loads stored jobs and schedules them (overdue ones run now); bot::run calls it.
   template <class Owner>
   task<void> start(Owner& owner, storage::database& db) {
+    set_owner(owner);
+    attach(db);
+    return resume_stored();
+  }
+  // start() in steps, for shards: owner and storage first, stored jobs once every shard is up.
+  template <class Owner>
+  void set_owner(Owner& owner) {
     owner_ = &owner;
-    return load(db);
   }
-  // Another shard's scheduler (spec B.8): the persistent-job handlers and the owner, no jobs.
-  // Its closures run on the shard that creates them; attach() it to that shard's storage.
-  jobs_t fork() const {
-    jobs_t j;
-    j.typed_ = typed_;
-    j.owner_ = owner_;
-    return j;
-  }
-  // Binds storage without loading stored jobs (they are loaded once, by start() on shard 0).
-  void attach(storage::database& db) { db_ = &db; }
+  void attach(storage::database& db);  // this shard's storage; this becomes the shard's scheduler
+  task<void> resume_stored();          // loads stored jobs and arms them (overdue ones run now)
+  // Cancels every running and pending job of this scheduler and waits until they have ended.
+  task<void> close();
+  // The calling shard's scheduler (the last one attached on this thread), or nullptr.
+  static jobs_t* current() noexcept;
 
  private:
   // copyable: every shard gets a copy (fork)
   using typed_handler = std::copyable_function<task<void>(std::any& owner, std::string payload)>;
   task<std::string> schedule(std::string type, std::string payload, std::int64_t run_at);
-  task<void> load(storage::database& db);
   void arm(std::string job_id, std::int64_t run_at);
+  // arm() on the shard of the payload's shard_key (else on `fallback`)
+  void arm_for(const std::string& type, const std::string& payload, std::string job_id, std::int64_t run_at,
+               std::size_t fallback);
+  // The calling shard's scheduler when this one belongs to another shard of the same runtime.
+  jobs_t* elsewhere() const noexcept;
   task<void> fire(std::string job_id, std::int64_t run_at);
 
+  using key_fn = std::optional<std::int64_t> (*)(const std::string& payload);
   std::unordered_map<std::string, typed_handler> typed_;  // qualified type name -> handler
+  std::unordered_map<std::string, key_fn> keys_;          // qualified type name -> its shard key
   std::any owner_;
   storage::database* db_ = nullptr;
+  shards* runtime_ = nullptr;  // set by attach() under shards
+  std::size_t home_ = 0;       // the shard attach() ran on
+  scope tasks_{scope::errors::log};
 
   id add(std::shared_ptr<state> s);
   std::unordered_map<id, std::shared_ptr<state>> jobs_;
@@ -90,6 +116,14 @@ class jobs_t {
 };
 
 // The first parameter of a handler lambda: the owner type.
+// The member of T annotated [[=cbot::shard_key]], or a null reflection.
+template <class T>
+consteval std::meta::info shard_key_of() {
+  for (auto m : std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))
+    if (!std::meta::annotations_of_with_type(m, ^^cbot::shard_key).empty()) return m;
+  return std::meta::info{};
+}
+
 template <class M> struct job_owner;
 template <class C, class R, class O, class... A> struct job_owner<R (C::*)(O, A...)> { using type = O; };
 template <class C, class R, class O, class... A> struct job_owner<R (C::*)(O, A...) const> { using type = O; };
@@ -106,6 +140,16 @@ jobs_t& jobs_t::on(Fn handler) {
     auto* o = std::any_cast<O*>(&owner);
     if (!o) throw std::logic_error("jobs.on<T>: the handler's first parameter must be the type given to start()");
     co_await f(**o, std::move(*v));
+  });
+  keys_.emplace(key, [](const std::string& payload) -> std::optional<std::int64_t> {
+    constexpr auto m = shard_key_of<T>();
+    if constexpr (m == std::meta::info{}) {
+      return std::nullopt;
+    } else {
+      auto v = json::parse<T>(payload);
+      if (!v) return std::nullopt;
+      return std::int64_t((*v).[:m:]);
+    }
   });
   return *this;
 }

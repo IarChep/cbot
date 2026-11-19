@@ -28,12 +28,16 @@ class dispatcher {
   task<bool> idle(std::chrono::milliseconds timeout) { return queue_.idle(timeout); }
   // Stops taking updates and cancels parked dialogs (dialog_cancelled{shutdown}).
   void shutdown();
+  // shutdown(), then waits up to `grace` for running handlers, then cancels the rest (their waits
+  // throw cancelled) and waits until every handler task has ended. Call before the services go.
+  task<void> close(std::chrono::milliseconds grace);
 
  private:
   struct session;
   using key = std::pair<std::int64_t, std::int64_t>;  // (chat, user)
   task<void> handle(tg::update u, std::string raw);
   task<void> start(tg::update u, std::string raw);
+  task<void> run_session(std::shared_ptr<session> s);
   task<void> answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw);
   task<void> cancel(std::shared_ptr<session> s, dialog_cancelled::why why);
 

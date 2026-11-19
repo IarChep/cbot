@@ -3,12 +3,32 @@ import cbot.core;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
 import cbot.bot.antiflood;
+import cbot.net.socket;
 import cbot.testing.bot;
 import cbot.testing;
 
 using namespace cbot;
 using namespace std::chrono_literals;
 using cbot::task;
+
+struct remind {
+  [[=cbot::shard_key{}]] std::int64_t chat = 0;
+};
+struct job_owner_t {};
+
+task<void> wait_read(std::atomic<bool>& cancelled_seen, std::atomic<bool>& reading) {
+  auto listener = net::tcp_listener::bind("127.0.0.1", 0);
+  auto client = co_await net::tcp_socket::connect("127.0.0.1", listener.port());
+  auto server = co_await listener.accept();
+  std::array<char, 8> buf{};
+  try {
+    reading = true;
+    co_await server.read(buf);  // nothing is ever written
+  } catch (const cancelled&) {
+    cancelled_seen = true;
+    throw;
+  }
+}
 
 int main() {
   {
@@ -67,6 +87,56 @@ int main() {
     for (std::int64_t chat = -1; chat >= -8; --chat) bot.push_text("spam", chat, 7);  // groups: chat != user
     bot.settle();
     expect(handled == 2, std::format("antiflood: one user in 8 chats gets one burst ({} handled)", handled.load()));
+  }
+  {  // shutdown: handlers waiting in ask(), sleep and a socket read are all cancelled, no frame left
+    long before = live_frames();
+    std::atomic<bool> dialog_seen{false}, sleep_seen{false}, read_seen{false}, reading{false};
+    {
+      testing::fake_bot bot;
+      bot.routes().command("ask", [&](context& c) -> task<> {
+        try {
+          co_await c.ask("?");
+        } catch (const dialog_cancelled&) {
+          dialog_seen = true;
+          throw;
+        }
+      });
+      bot.routes().command("nap", [&](context&) -> task<> {
+        try {
+          co_await cbot::sleep(1h);
+        } catch (const cancelled&) {
+          sleep_seen = true;
+          throw;
+        }
+      });
+      bot.routes().command("read", [&](context&) { return wait_read(read_seen, reading); });
+      bot.text("/ask", 1, 1);  // parks
+      bot.push_text("/nap", 2, 2);
+      bot.push_text("/read", 3, 3);
+      for (int i = 0; i < 200 && !reading; ++i) bot.run(cbot::sleep(5ms));
+    }
+    expect(dialog_seen && sleep_seen && read_seen,
+           std::format("shutdown cancels ask ({}), sleep ({}) and socket read ({})", dialog_seen.load(), sleep_seen.load(),
+                       read_seen.load()));
+    if (before >= 0) expect(live_frames() == before, std::format("shutdown leaves no frame ({})", live_frames() - before));
+  }
+  {  // a persistent job runs on the shard of its [[=cbot::shard_key]]
+    testing::fake_bot bot;
+    job_owner_t owner;
+    std::atomic<long> ran_on{-1};
+    bot.configure([&](services& s) {
+      s.jobs->set_owner(owner);
+      s.jobs->on<remind>([&ran_on](job_owner_t&, remind) -> task<> {
+        ran_on = long(shard_id());
+        co_return;
+      });
+    });
+    std::int64_t chat = 1;
+    while (bot.threads() > 1 && shard_of(chat, bot.threads()) == 0) ++chat;  // a chat away from shard 0
+    bot.run(bot.env().jobs->after(std::chrono::seconds(0), remind{chat}));  // scheduled on shard 0
+    for (int i = 0; i < 200 && ran_on < 0; ++i) bot.run(cbot::sleep(5ms));
+    expect(ran_on == long(shard_of(chat, bot.threads())),
+           std::format("persistent job for chat {} ran on shard {} (want {})", chat, ran_on.load(), shard_of(chat, bot.threads())));
   }
   return finish();
 }

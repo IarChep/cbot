@@ -71,6 +71,33 @@ std::chrono::sys_seconds next_daily(std::chrono::sys_seconds now, std::chrono::s
   return at > now ? at : at + std::chrono::days(1);
 }
 
+namespace {
+thread_local jobs_t* t_jobs = nullptr;
+}  // namespace
+
+jobs_t::~jobs_t() {
+  if (t_jobs == this) t_jobs = nullptr;
+}
+
+jobs_t* jobs_t::current() noexcept { return t_jobs; }
+
+void jobs_t::attach(storage::database& db) {
+  db_ = &db;
+  runtime_ = shards::current();
+  home_ = shard_id();
+  t_jobs = this;
+}
+
+jobs_t* jobs_t::elsewhere() const noexcept {
+  if (!runtime_ || shards::current() != runtime_ || shard_id() == home_) return nullptr;
+  return t_jobs != this ? t_jobs : nullptr;
+}
+
+task<void> jobs_t::close() {
+  tasks_.request_stop();
+  co_await tasks_.join();
+}
+
 jobs_t::id jobs_t::add(std::shared_ptr<state> s) {
   std::erase_if(jobs_, [](const auto& kv) { return kv.second->done; });
   auto i = next_id_++;
@@ -79,24 +106,28 @@ jobs_t::id jobs_t::add(std::shared_ptr<state> s) {
 }
 
 jobs_t::id jobs_t::run_once(std::chrono::milliseconds delay, job j) {
+  if (auto* here = elsewhere()) return here->run_once(delay, std::move(j));
   auto s = std::make_shared<state>(std::move(j));
-  spawn(once_runner(s, delay));
+  tasks_.spawn(once_runner(s, delay));
   return add(std::move(s));
 }
 
 jobs_t::id jobs_t::run_repeating(std::chrono::milliseconds interval, job j, std::optional<std::chrono::milliseconds> first) {
+  if (auto* here = elsewhere()) return here->run_repeating(interval, std::move(j), first);
   auto s = std::make_shared<state>(std::move(j));
-  spawn(repeating_runner(s, interval, first.value_or(interval)));
+  tasks_.spawn(repeating_runner(s, interval, first.value_or(interval)));
   return add(std::move(s));
 }
 
 jobs_t::id jobs_t::run_daily(std::chrono::seconds utc_time_of_day, job j) {
+  if (auto* here = elsewhere()) return here->run_daily(utc_time_of_day, std::move(j));
   auto s = std::make_shared<state>(std::move(j));
-  spawn(daily_runner(s, utc_time_of_day));
+  tasks_.spawn(daily_runner(s, utc_time_of_day));
   return add(std::move(s));
 }
 
 bool jobs_t::cancel(id job_id) {
+  if (auto* here = elsewhere()) return here->cancel(job_id);
   auto it = jobs_.find(job_id);
   if (it == jobs_.end() || it->second->done) return false;
   it->second->cancelled = true;
@@ -107,29 +138,47 @@ bool jobs_t::cancel(id job_id) {
 // ---- persistent jobs ----
 
 task<std::string> jobs_t::schedule(std::string type, std::string payload, std::int64_t run_at) {
+  if (auto* here = elsewhere()) co_return co_await here->schedule(std::move(type), std::move(payload), run_at);
   auto job_id = random_id();
-  job_record r{std::move(type), json::raw_json{std::move(payload)}, run_at};
+  job_record r{type, json::raw_json{payload}, run_at};
   co_await db_->set("job:" + job_id, r);
-  arm(job_id, run_at);
+  arm_for(type, payload, job_id, run_at, shard_id());
   co_return job_id;
 }
 
+void jobs_t::arm_for(const std::string& type, const std::string& payload, std::string job_id, std::int64_t run_at,
+                     std::size_t fallback) {
+  auto* s = shards::current();
+  std::size_t target = fallback;
+  if (s && s->size() > 1)
+    if (auto k = keys_.find(type); k != keys_.end())
+      if (auto key = k->second(payload)) target = shard_of(*key, s->size());
+  if (!s || target == shard_id()) {
+    arm(std::move(job_id), run_at);
+    return;
+  }
+  s->send(target, [job_id = std::move(job_id), run_at]() mutable {
+    if (auto* j = jobs_t::current()) j->arm(std::move(job_id), run_at);
+  });
+}
+
 task<bool> jobs_t::cancel(std::string job_id) {
+  if (auto* here = elsewhere()) co_return co_await here->cancel(std::move(job_id));
   if (!db_) co_return false;
   co_return co_await db_->remove("job:" + job_id);  // fire() finds no record and does nothing
 }
 
-task<void> jobs_t::load(storage::database& db) {
-  db_ = &db;
-  auto all = co_await db.scan<job_record>("job:");
+task<void> jobs_t::resume_stored() {
+  if (!db_) throw cbot::error("jobs: attach() storage before resume_stored()");
+  auto all = co_await db_->scan<job_record>("job:");
   for (auto& [key, r] : all) {
     if (!typed_.contains(r.type)) log::warn("job {}: no handler for {} (jobs.on<T>), kept for later", key, r.type);
-    arm(key.substr(4), r.run_at);
+    arm_for(r.type, r.payload.text, key.substr(4), r.run_at, shard_id());
   }
 }
 
 void jobs_t::arm(std::string job_id, std::int64_t run_at) {
-  spawn(fire(std::move(job_id), run_at));
+  tasks_.spawn(fire(std::move(job_id), run_at));
 }
 
 task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {

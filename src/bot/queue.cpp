@@ -11,7 +11,7 @@ void update_queue::push(std::optional<std::int64_t> key, job j) {
   ++in_flight_;
   idle_.reset();
   if (!key) {
-    spawn(run(std::move(j)));
+    tasks_.spawn(run(std::move(j)));
     return;
   }
   if (auto it = pending_.find(*key); it != pending_.end()) {
@@ -19,12 +19,13 @@ void update_queue::push(std::optional<std::int64_t> key, job j) {
     return;
   }
   pending_.emplace(*key, std::deque<job>{});
-  spawn(drain(*key, std::move(j)));
+  tasks_.spawn(drain(*key, std::move(j)));
 }
 
 task<void> update_queue::run(job j) {
   try {
     co_await j();
+  } catch (const cancelled&) {  // shutting down
   } catch (...) {
     log::exception(std::current_exception());
   }
