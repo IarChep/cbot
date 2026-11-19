@@ -134,13 +134,13 @@ task<resp_value> redis::command(std::vector<std::string> args) {
   co_return reply;
 }
 
-task<std::optional<std::string>> redis::get(std::string key) {
+task<std::optional<std::string>> redis::get(std::string key, kv_opts) {
   auto r = co_await command({"GET", cfg_.prefix + key});
   if (r.type == kind::null) co_return std::nullopt;
   co_return std::move(r.str);
 }
 
-task<void> redis::set(std::string key, std::string json, std::chrono::seconds ttl) {
+task<void> redis::set(std::string key, std::string json, std::chrono::seconds ttl, kv_opts) {
   std::vector<std::string> args{"SET", cfg_.prefix + key, std::move(json)};
   if (ttl.count() > 0) {
     args.emplace_back("EX");
@@ -149,17 +149,17 @@ task<void> redis::set(std::string key, std::string json, std::chrono::seconds tt
   co_await command(std::move(args));
 }
 
-task<std::int64_t> redis::incr(std::string key, std::int64_t by) {
+task<std::int64_t> redis::incr(std::string key, std::int64_t by, kv_opts) {
   auto r = co_await command({"INCRBY", cfg_.prefix + key, std::to_string(by)});
   co_return r.num;
 }
 
-task<bool> redis::remove(std::string key) {
+task<bool> redis::remove(std::string key, kv_opts) {
   auto r = co_await command({"DEL", cfg_.prefix + key});
   co_return r.num > 0;
 }
 
-task<std::vector<std::pair<std::string, std::string>>> redis::scan(std::string prefix) {
+task<std::vector<std::pair<std::string, std::string>>> redis::scan(std::string prefix, kv_opts) {
   auto pattern = glob_escape(cfg_.prefix + prefix) + "*";
   std::vector<std::string> keys;
   std::string cursor = "0";

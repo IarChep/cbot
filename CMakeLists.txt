@@ -81,6 +81,7 @@ cbot_add(cbot_lib
           src/tg/updates.cpp
           src/storage/redis.cpp
           src/storage/sql_store.cpp
+          src/storage/memory.cpp
           src/storage/open.cpp
           src/storage/database.cpp
           src/bot/context.cpp

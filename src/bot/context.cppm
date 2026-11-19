@@ -205,19 +205,19 @@ class context {
   // Per-user / per-chat data: KV "user:<id>:<qualified T>" / "chat:<id>:<qualified T>".
   template <json::serializable T>
   task<T> user_data() {
-    co_return (co_await db().get<T>(data_key<T>("user", user().id))).value_or(T{});
+    co_return (co_await db().get<T>(data_key<T>("user", user().id), {.shard_hint = user().id})).value_or(T{});
   }
   template <json::serializable T>
   task<void> set_user_data(const T& v) {
-    return db().set(data_key<T>("user", user().id), v);
+    return db().set(data_key<T>("user", user().id), v, {}, {.shard_hint = user().id});
   }
   template <json::serializable T>
   task<T> chat_data() {
-    co_return (co_await db().get<T>(data_key<T>("chat", chat_id()))).value_or(T{});
+    co_return (co_await db().get<T>(data_key<T>("chat", chat_id()), {.shard_hint = chat_id()})).value_or(T{});
   }
   template <json::serializable T>
   task<void> set_chat_data(const T& v) {
-    return db().set(data_key<T>("chat", chat_id()), v);
+    return db().set(data_key<T>("chat", chat_id()), v, {}, {.shard_hint = chat_id()});
   }
 
   // Values passed from middleware to handlers, one per type.

@@ -40,17 +40,21 @@ struct counting_kv final : storage::kv_store {
   storage::kv_store& inner;
   int gets = 0, sets = 0;
   explicit counting_kv(storage::kv_store& k) : inner(k) {}
-  task<std::optional<std::string>> get(std::string k) override {
+  task<std::optional<std::string>> get(std::string k, storage::kv_opts o = {}) override {
     ++gets;
-    return inner.get(std::move(k));
+    return inner.get(std::move(k), o);
   }
-  task<void> set(std::string k, std::string v, std::chrono::seconds ttl = {}) override {
+  task<void> set(std::string k, std::string v, std::chrono::seconds ttl = {}, storage::kv_opts o = {}) override {
     ++sets;
-    return inner.set(std::move(k), std::move(v), ttl);
+    return inner.set(std::move(k), std::move(v), ttl, o);
   }
-  task<bool> remove(std::string k) override { return inner.remove(std::move(k)); }
-  task<std::vector<std::pair<std::string, std::string>>> scan(std::string p) override { return inner.scan(std::move(p)); }
-  task<std::int64_t> incr(std::string k, std::int64_t by = 1) override { return inner.incr(std::move(k), by); }
+  task<bool> remove(std::string k, storage::kv_opts o = {}) override { return inner.remove(std::move(k), o); }
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string p, storage::kv_opts o = {}) override {
+    return inner.scan(std::move(p), o);
+  }
+  task<std::int64_t> incr(std::string k, std::int64_t by = 1, storage::kv_opts o = {}) override {
+    return inner.incr(std::move(k), by, o);
+  }
 };
 
 bool sent_text(const std::vector<testing::sent>& out, std::string_view text) {

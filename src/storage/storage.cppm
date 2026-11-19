@@ -7,19 +7,26 @@ import cbot.core;
 // runtime choice (config), hence virtual interfaces. Blocking drivers must run on run_blocking.
 export namespace cbot::storage {
 
+// Per-call options of kv_store.
+struct kv_opts {
+  // Shard whose partition owns the key (the chat id for chat and FSM data, the user id for user
+  // data). Only the sharded memory store uses it; use the same hint for every access to a key.
+  std::optional<std::int64_t> shard_hint;
+};
+
 // Key -> JSON value store (fits Redis, SQL tables, files, ...).
 class kv_store {
  public:
   virtual ~kv_store() = default;
-  virtual task<std::optional<std::string>> get(std::string key) = 0;  // expired = absent
+  virtual task<std::optional<std::string>> get(std::string key, kv_opts o = {}) = 0;  // expired = absent
   // ttl 0 = forever
-  virtual task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) = 0;
-  virtual task<bool> remove(std::string key) = 0;  // false if it did not exist
+  virtual task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}, kv_opts o = {}) = 0;
+  virtual task<bool> remove(std::string key, kv_opts o = {}) = 0;  // false if it did not exist
   // sorted by key, expired keys skipped
-  virtual task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) = 0;
+  virtual task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts o = {}) = 0;
   // Atomic add; an absent key counts as 0; the value is stored as decimal text. A value that is not
   // an integer throws storage_error.
-  virtual task<std::int64_t> incr(std::string key, std::int64_t by = 1) = 0;
+  virtual task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) = 0;
 };
 
 using sql_value = std::variant<std::monostate, std::int64_t, double, std::string>;  // NULL / int / real / text

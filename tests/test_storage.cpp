@@ -83,7 +83,45 @@ cbot::task<void> sql_suite(storage::sql_database& db) {
 }
 #endif
 
+// ---- sharded memory (4 shards): one store, a partition per shard ----
+
+storage::kv_store* g_kv = nullptr;  // created on shard 0, used by every shard
+
+cbot::task<int> sharded_memory_suite(std::size_t i) {
+  if (i != 0) co_return 0;
+  co_await on_shard(1, []() -> cbot::task<void> { co_await g_kv->set("k", "from 1"); });
+  auto seen = co_await on_shard(3, []() -> cbot::task<std::optional<std::string>> { return g_kv->get("k"); });
+  expect(seen == "from 1", "sharded memory: set on shard 1, get on shard 3");
+
+  auto before = storage::memory_partition_ops(*g_kv);
+  co_await g_kv->set("hinted", "1", {}, {.shard_hint = 7});
+  expect(co_await g_kv->get("hinted", {.shard_hint = 7}) == "1", "sharded memory: hinted key reads back");
+  auto after = storage::memory_partition_ops(*g_kv);
+  auto owner = shard_of(7, 4);
+  bool only_owner = true;
+  for (std::size_t s = 0; s < 4; ++s) only_owner = only_owner && after[s] - before[s] == (s == owner ? 2u : 0u);
+  expect(only_owner, std::format("sharded memory: hint 7 runs on shard {}", owner));
+
+  co_await kv_suite(*g_kv, "sharded memory");
+  co_await check_kv(*g_kv, "sharded memory");
+  co_return 0;
+}
+
+void sharded_memory_tests() {
+  shards s({.threads = 4});
+  std::unique_ptr<storage::kv_store> kv;
+  s.run<int>([&](std::size_t i) {
+    if (i == 0) {
+      kv = storage::make_memory_kv();  // on a shard: one partition per shard
+      g_kv = kv.get();
+    }
+    return sharded_memory_suite(i);
+  });
+  g_kv = nullptr;
+}
+
 int main() {
+  sharded_memory_tests();  // before this thread gets its own loop
   cbot::event_loop loop;
   auto mem = storage::make_memory_kv();
   loop.run(kv_suite(*mem, "memory"));

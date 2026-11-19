@@ -144,22 +144,24 @@ class database {
 
   // --- KV: values are JSON (cbot.json) ---
   template <json::serializable T>
-  task<std::optional<T>> get(std::string key) {
-    auto raw = co_await kv().get(key);
+  task<std::optional<T>> get(std::string key, kv_opts o = {}) {
+    auto raw = co_await kv().get(key, o);
     if (!raw) co_return std::nullopt;
     auto v = json::parse<T>(*raw);
     if (!v) throw storage_error(std::format("kv '{}': {}", key, v.error()));
     co_return std::move(*v);
   }
   template <json::serializable T>
-  task<void> set(std::string key, const T& value, std::chrono::seconds ttl = {}) {
-    return kv().set(std::move(key), json::serialize(value), ttl);
+  task<void> set(std::string key, const T& value, std::chrono::seconds ttl = {}, kv_opts o = {}) {
+    return kv().set(std::move(key), json::serialize(value), ttl, o);
   }
-  task<bool> remove(std::string key) { return kv().remove(std::move(key)); }
-  task<std::int64_t> incr(std::string key, std::int64_t by = 1) { return kv().incr(std::move(key), by); }
+  task<bool> remove(std::string key, kv_opts o = {}) { return kv().remove(std::move(key), o); }
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) {
+    return kv().incr(std::move(key), by, o);
+  }
   template <json::serializable T>
-  task<std::vector<std::pair<std::string, T>>> scan(std::string prefix) {
-    auto raw = co_await kv().scan(std::move(prefix));
+  task<std::vector<std::pair<std::string, T>>> scan(std::string prefix, kv_opts o = {}) {
+    auto raw = co_await kv().scan(std::move(prefix), o);
     std::vector<std::pair<std::string, T>> out;
     out.reserve(raw.size());
     for (auto& [k, text] : raw) {

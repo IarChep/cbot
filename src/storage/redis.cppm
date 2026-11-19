@@ -38,11 +38,11 @@ class redis final : public kv_store {
   // Raw command, e.g. command({"INCR", "counter"}). An error reply throws storage_error.
   task<resp_value> command(std::vector<std::string> args);
 
-  task<std::optional<std::string>> get(std::string key) override;
-  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
-  task<bool> remove(std::string key) override;
-  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
-  task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
+  task<std::optional<std::string>> get(std::string key, kv_opts o = {}) override;
+  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}, kv_opts o = {}) override;
+  task<bool> remove(std::string key, kv_opts o = {}) override;
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts o = {}) override;
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) override;
 
  private:
   task<void> connect();

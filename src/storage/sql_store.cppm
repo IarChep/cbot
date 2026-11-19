@@ -29,11 +29,11 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
   task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) override;
 
-  task<std::optional<std::string>> get(std::string key) override;
-  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
-  task<bool> remove(std::string key) override;
-  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
-  task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
+  task<std::optional<std::string>> get(std::string key, kv_opts o = {}) override;
+  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}, kv_opts o = {}) override;
+  task<bool> remove(std::string key, kv_opts o = {}) override;
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts o = {}) override;
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) override;
 
  private:
   // shortcut: a pool of one connection; a real pool (postgres ?pool=N) replaces acquire() only.

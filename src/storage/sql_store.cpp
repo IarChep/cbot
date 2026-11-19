@@ -30,15 +30,17 @@ struct sql_store::tx_view final : sql_database, kv_store {
   task<void> transaction(std::move_only_function<task<void>(sql_database&)>) override {
     throw storage_error("nested transactions are not supported");
   }
-  task<std::optional<std::string>> get(std::string key) override { return s.kv_get(std::move(key)); }
-  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override {
+  task<std::optional<std::string>> get(std::string key, kv_opts = {}) override { return s.kv_get(std::move(key)); }
+  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}, kv_opts = {}) override {
     return s.kv_set(std::move(key), std::move(json), ttl);
   }
-  task<bool> remove(std::string key) override { return s.kv_remove(std::move(key)); }
-  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override {
+  task<bool> remove(std::string key, kv_opts = {}) override { return s.kv_remove(std::move(key)); }
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts = {}) override {
     return s.kv_scan(std::move(prefix));
   }
-  task<std::int64_t> incr(std::string key, std::int64_t by = 1) override { return s.kv_incr(std::move(key), by); }
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts = {}) override {
+    return s.kv_incr(std::move(key), by);
+  }
 };
 
 sql_store::sql_store(std::unique_ptr<sql_backend> b) : backend_(std::move(b)) {}
@@ -121,23 +123,23 @@ task<void> sql_store::transaction(std::move_only_function<task<void>(sql_databas
   if (failure) std::rethrow_exception(failure);
 }
 
-task<std::optional<std::string>> sql_store::get(std::string key) {
+task<std::optional<std::string>> sql_store::get(std::string key, kv_opts) {
   auto l = co_await acquire();
   co_return co_await kv_get(std::move(key));
 }
-task<void> sql_store::set(std::string key, std::string json, std::chrono::seconds ttl) {
+task<void> sql_store::set(std::string key, std::string json, std::chrono::seconds ttl, kv_opts) {
   auto l = co_await acquire();
   co_await kv_set(std::move(key), std::move(json), ttl);
 }
-task<bool> sql_store::remove(std::string key) {
+task<bool> sql_store::remove(std::string key, kv_opts) {
   auto l = co_await acquire();
   co_return co_await kv_remove(std::move(key));
 }
-task<std::vector<std::pair<std::string, std::string>>> sql_store::scan(std::string prefix) {
+task<std::vector<std::pair<std::string, std::string>>> sql_store::scan(std::string prefix, kv_opts) {
   auto l = co_await acquire();
   co_return co_await kv_scan(std::move(prefix));
 }
-task<std::int64_t> sql_store::incr(std::string key, std::int64_t by) {
+task<std::int64_t> sql_store::incr(std::string key, std::int64_t by, kv_opts) {
   auto l = co_await acquire();
   co_return co_await kv_incr(std::move(key), by);
 }

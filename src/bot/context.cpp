@@ -215,7 +215,7 @@ std::string context::fsm_key() const { return std::format("fsm:{}:{}", chat_id()
 task<void> fsm::load() {
   if (c_->fsm_) co_return;
   auto key = c_->fsm_key();
-  auto raw = co_await c_->db().kv().get(key);
+  auto raw = co_await c_->db().kv().get(key, {.shard_hint = c_->chat_id()});
   context::fsm_record r;
   if (raw) {
     auto v = json::parse<context::fsm_record>(*raw);
@@ -228,15 +228,15 @@ task<void> fsm::load() {
 task<void> fsm::save() {
   auto& r = *c_->fsm_;
   if (r.state.empty() && r.data.text.empty()) {
-    co_await c_->db().kv().remove(c_->fsm_key());
+    co_await c_->db().kv().remove(c_->fsm_key(), {.shard_hint = c_->chat_id()});
     co_return;
   }
-  co_await c_->db().kv().set(c_->fsm_key(), json::serialize(r), c_->s_->dialog_timeout);
+  co_await c_->db().kv().set(c_->fsm_key(), json::serialize(r), c_->s_->dialog_timeout, {.shard_hint = c_->chat_id()});
 }
 
 task<void> fsm::clear() {
   c_->fsm_ = context::fsm_record{};
-  co_await c_->db().kv().remove(c_->fsm_key());
+  co_await c_->db().kv().remove(c_->fsm_key(), {.shard_hint = c_->chat_id()});
 }
 
 task<std::string> fsm::current() {
