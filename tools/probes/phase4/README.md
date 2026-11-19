@@ -18,3 +18,16 @@ Telegram callback_data acceptance (sends messages! needs bot/config.json with a 
 
     python3 -I cbtest.py <chat_id>      # what sendMessage accepts / echoes; log of the 2026-11-19 run: cbtest-2026-11-19.log
     python3 -I presstest.py <chat_id>   # press each of 6 buttons; prints whether the bytes came back exactly
+
+Module discovery by namespace scan (spec C.8) and contracts on functions exported from a C++ module (spec I.7):
+
+    cmake -S nsprobe -B /tmp/nsprobe -G Ninja -DCMAKE_CXX_COMPILER=g++ && cmake --build /tmp/nsprobe && /tmp/nsprobe/nsp
+    cmake -S ctrmod  -B /tmp/ctrmod  -G Ninja -DCMAKE_CXX_COMPILER=g++ && cmake --build /tmp/ctrmod  && /tmp/ctrmod/cm
+
+`copyable.cpp` — std::copyable_function (spec C.6). `ctor.cpp` also shows that reflection does NOT see lambda captures.
+
+Sanitizer baseline of the phase-3 code (spec H.1): `sanitizer-baseline-2026-11-19/` (ctest logs of ASan+UBSan and TSan).
+Rebuild them with the `openssl-asan` / `openssl-tsan` presets after plan 4a task 1; they need ~3.5 GB each,
+so build under `CBOT_BUILD_ROOT=/mnt/pmb/cbot-build`, not on `/`.
+
+Offline config check without touching Telegram: `unshare -rn bot/build/openssl/cbot <config with token "0:fake">`.
