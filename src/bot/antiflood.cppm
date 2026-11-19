@@ -8,8 +8,9 @@ export namespace cbot {
 
 // Per-user token bucket: `burst` updates at once, refilled at `per_second`. Excess updates are
 // dropped (after `on_drop`, if given). Updates without a user pass through. Use as middleware:
-// b.use(antiflood(3.0, 5)); copies share their state. Under shards each shard keeps its own
-// buckets (a user writing in chats of several shards gets a burst on each).
+// b.use(antiflood(3.0, 5)); copies share their state. Under shards a user's bucket lives on
+// shard_of(user id): one bucket per user for the whole bot, whichever chat (shard) they write in;
+// a check from another shard is one on_shard round trip (private chats: chat = user, no hop).
 class antiflood {
  public:
   antiflood(double per_second, int burst, std::copyable_function<task<void>(context&)> on_drop = {});

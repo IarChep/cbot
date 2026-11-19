@@ -11,6 +11,7 @@ using namespace std::chrono_literals;
 using cbot::task;
 
 int main() {
+  {
   testing::fake_bot bot;
   bot.routes().command("ping", [](context&) { return "pong"; });
   auto out = bot.text("/ping");
@@ -57,5 +58,15 @@ int main() {
     }
   expect(ordered, std::format("{} shard(s): every chat in order on one thread ({} updates)", bot.threads(), all.size()));
   expect(threads.size() == bot.threads(), std::format("{} thread(s) used of {}", threads.size(), bot.threads()));
+  }
+  {  // antiflood: one bucket per user for the whole bot, whichever shard the chat is on
+    testing::fake_bot bot;
+    std::atomic<int> handled{0};
+    bot.routes().use(cbot::antiflood(0.001, 2));  // 2 at once, then nothing for a long while
+    bot.routes().on_text([&](context&) { ++handled; });
+    for (std::int64_t chat = -1; chat >= -8; --chat) bot.push_text("spam", chat, 7);  // groups: chat != user
+    bot.settle();
+    expect(handled == 2, std::format("antiflood: one user in 8 chats gets one burst ({} handled)", handled.load()));
+  }
   return finish();
 }

@@ -10,7 +10,7 @@ struct antiflood::state {
     double tokens;
     clock::time_point last;
   };
-  // One shard's buckets: touched only by that shard's thread.
+  // The buckets of the users that live on one shard: touched only by that shard's thread.
   struct alignas(64) part {
     std::unordered_map<std::int64_t, bucket> users;
     clock::time_point last_sweep{};
@@ -30,6 +30,20 @@ struct antiflood::state {
     std::erase_if(p.users, [&](const auto& kv) { return now - kv.second.last >= refill; });
     p.last_sweep = now;
   }
+
+  // On the user's shard: takes a token if there is one.
+  bool take(std::int64_t user) {
+    auto& p = parts.at(shard_id());
+    auto now = cbot::now();
+    sweep(p, now);
+    auto [it, fresh] = p.users.try_emplace(user, bucket{burst, now});
+    auto& b = it->second;
+    b.tokens = std::min(burst, b.tokens + std::chrono::duration<double>(now - b.last).count() * rate);
+    b.last = now;
+    if (b.tokens < 1.0) return false;
+    b.tokens -= 1.0;
+    return true;
+  }
 };
 
 antiflood::antiflood(double per_second, int burst, std::copyable_function<task<void>(context&)> on_drop)
@@ -46,17 +60,22 @@ task<void> antiflood::operator()(context& c, next n) {
     co_await n();
     co_return;
   }
-  auto& part = st_->parts.at(shard_id());
-  auto now = cbot::now();
-  st_->sweep(part, now);
-  auto [it, fresh] = part.users.try_emplace(c.user().id, state::bucket{st_->burst, now});
-  auto& b = it->second;
-  b.tokens = std::min(st_->burst, b.tokens + std::chrono::duration<double>(now - b.last).count() * st_->rate);
-  b.last = now;
-  if (b.tokens >= 1.0) {
-    b.tokens -= 1.0;
+  auto user = c.user().id;
+  auto home = shard_of(user, shard_count());
+  bool allowed;
+  if (home == shard_id()) {
+    allowed = st_->take(user);
+  } else {
+    // the state outlives every shard's router copy, so its address may cross (on_shard rejects
+    // pointers); the remote side touches only its own part
+    allowed = co_await on_shard(
+        home, [](std::uintptr_t st, std::int64_t u) { return reinterpret_cast<state*>(st)->take(u); },
+        reinterpret_cast<std::uintptr_t>(st_.get()), user);
+  }
+  if (allowed) {
     co_await n();
   } else if (st_->on_drop) {
+    auto& part = st_->parts.at(shard_id());
     if (!part.on_drop) part.on_drop = st_->on_drop;
     co_await (*part.on_drop)(c);
   }
