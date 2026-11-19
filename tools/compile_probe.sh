@@ -4,12 +4,12 @@
 #   lib/tools/compile_probe.sh reply            # one probe
 #   lib/tools/compile_probe.sh                  # all probes
 #   lib/tools/compile_probe.sh type:tg::chat    # ad-hoc: cost of moving one type (for bisecting slow types)
-# Needs bot/build/<preset> built first (default preset: schannel; override with PRESET=...).
+# Needs bot/build/<preset> built first (default preset: openssl; override with PRESET=...).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-build="$here/../../bot/build/${PRESET:-schannel}"
+build="$here/../../bot/build/${PRESET:-openssl}"
 out=$(mktemp -d)
-cd "$build" || { echo "build the bot first: (cd bot && cmake --preset ${PRESET:-schannel} && cmake --build --preset ${PRESET:-schannel})"; exit 2; }
+cd "$build" || { echo "build the bot first: (cd bot && cmake --preset ${PRESET:-openssl} && cmake --build --preset ${PRESET:-openssl})"; exit 2; }
 # same flags as the bot's handler modules, minus dependency/output options
 flags=$(ninja -t commands cbot_app | grep -m1 -- '-fmodule-mapper=' | sed 's/^[^ ]* //; s/ -MD.*//')
 umbrella=$(find . -name 'cbot.gcm' | head -1)
