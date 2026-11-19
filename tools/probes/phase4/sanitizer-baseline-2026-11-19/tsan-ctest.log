@@ -1,0 +1,79 @@
+Test project /mnt/pmb/cbot-build/tsan
+      Start  1: test_core
+      Start  2: test_async
+      Start  3: test_socket
+      Start  4: test_http_message
+ 1/30 Test  #4: test_http_message ................   Passed    0.02 sec
+      Start  5: test_multipart
+ 2/30 Test  #5: test_multipart ...................   Passed    0.02 sec
+      Start  6: test_http_client
+ 3/30 Test  #1: test_core ........................   Passed    0.04 sec
+      Start  7: test_http_server
+ 4/30 Test  #7: test_http_server .................   Passed    0.07 sec
+      Start  8: test_json
+ 5/30 Test  #3: test_socket ......................   Passed    0.12 sec
+      Start  9: test_tg_api
+ 6/30 Test  #8: test_json ........................   Passed    0.01 sec
+      Start 10: test_tg_media
+ 7/30 Test #10: test_tg_media ....................   Passed    0.02 sec
+      Start 11: test_tg_edit
+ 8/30 Test #11: test_tg_edit .....................   Passed    0.02 sec
+      Start 12: test_tg_updates
+ 9/30 Test #12: test_tg_updates ..................   Passed    0.09 sec
+      Start 13: test_tg_limits
+10/30 Test  #6: test_http_client .................   Passed    0.34 sec
+      Start 14: test_storage
+11/30 Test #13: test_tg_limits ...................   Passed    0.64 sec
+      Start 15: test_database
+12/30 Test #15: test_database ....................   Passed    0.09 sec
+      Start 16: test_redis
+13/30 Test  #9: test_tg_api ......................   Passed    1.02 sec
+      Start 17: test_postgres
+14/30 Test #16: test_redis .......................   Passed    1.16 sec
+      Start 18: test_router
+15/30 Test  #2: test_async .......................***Failed    2.41 sec
+ThreadSanitizer:DEADLYSIGNAL
+==52740==ERROR: ThreadSanitizer: SEGV on unknown address 0x7f374db31000 (pc 0x7f374eeba969 bp 0x7ffcc3bce9a0 sp 0x7ffcc3bce990 T52740)
+==52740==The signal is caused by a WRITE memory access.
+ThreadSanitizer:DEADLYSIGNAL
+ThreadSanitizer: nested bug in the same thread, aborting.
+
+      Start 19: test_handler
+16/30 Test #19: test_handler .....................   Passed    0.06 sec
+      Start 20: test_bot
+17/30 Test #20: test_bot .........................   Passed    0.06 sec
+      Start 21: test_dialog
+18/30 Test #17: test_postgres ....................   Passed    1.98 sec
+      Start 22: test_config
+19/30 Test #22: test_config ......................   Passed    0.02 sec
+      Start 23: test_example
+20/30 Test #23: test_example .....................   Passed    0.04 sec
+      Start 24: test_bot_api
+21/30 Test #24: test_bot_api .....................   Passed    0.07 sec
+      Start 25: test_queue
+22/30 Test #18: test_router ......................   Passed    1.24 sec
+      Start 26: test_tools
+23/30 Test #25: test_queue .......................   Passed    0.38 sec
+      Start 27: test_update_info
+24/30 Test #27: test_update_info .................   Passed    0.02 sec
+      Start 28: test_tls
+25/30 Test #21: test_dialog ......................   Passed    1.25 sec
+      Start 29: test_http_client_net
+26/30 Test #14: test_storage .....................   Passed    3.43 sec
+      Start 30: cmake_cbot_has
+27/30 Test #30: cmake_cbot_has ...................   Passed    0.02 sec
+28/30 Test #29: test_http_client_net .............   Passed    0.53 sec
+29/30 Test #26: test_tools .......................   Passed    2.43 sec
+30/30 Test #28: test_tls .........................   Passed    8.49 sec
+
+97% tests passed, 1 tests failed out of 30
+
+Label Time Summary:
+network     =   9.03 sec*proc (2 tests)
+postgres    =   1.98 sec*proc (1 test)
+
+Total Test time (real) =  12.20 sec
+
+The following tests FAILED:
+	  2 - test_async (Failed)
+Errors while running CTest
