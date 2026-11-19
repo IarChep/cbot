@@ -53,4 +53,12 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
   }
 }
 
+namespace detail {
+
+void pin_current_thread(std::size_t cpu) noexcept {
+  SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(1) << (cpu % (8 * sizeof(DWORD_PTR))));
+}
+
+}  // namespace detail
+
 }  // namespace cbot

@@ -37,6 +37,30 @@ class task_set {
   std::unordered_set<void*> live_;  // frame addresses of the children
 };
 
+// Unbounded single-producer single-consumer job queue between two shard threads. Blocks of 256
+// slots: a push allocates once per block, never blocks and never reorders.
+class spsc_queue {
+ public:
+  using job = std::move_only_function<void()>;
+  spsc_queue();
+  ~spsc_queue();
+  spsc_queue(const spsc_queue&) = delete;
+  spsc_queue& operator=(const spsc_queue&) = delete;
+
+  void push(job j);            // producer thread only
+  bool has_jobs() const noexcept;  // consumer thread only (seq_cst: the sleep check in turn())
+  std::size_t drain();         // consumer thread only: runs every job published so far
+
+ private:
+  struct block;
+  alignas(64) std::unique_ptr<block> head_;  // consumer side; owns the chain
+  alignas(64) block* tail_;                  // producer side; borrowed from the chain
+  std::size_t tail_pos_ = 0;
+};
+
+// Pins the calling thread to one CPU (sched_setaffinity / SetThreadAffinityMask). Best effort.
+void pin_current_thread(std::size_t cpu) noexcept;
+
 }  // namespace detail
 
 // Single-threaded event loop: IOCP on Windows (win/loop_iocp.cpp), epoll on Linux (linux/loop_epoll.cpp).
@@ -81,10 +105,24 @@ class event_loop {
   // The loop's own task set: cbot::spawn() puts tasks here; the destructor cancels and drains it.
   detail::task_set& root() noexcept { return root_; }
 
+  // One iteration that waits at most `max_wait` for I/O or timers.
+  void poll(std::chrono::milliseconds max_wait);
+
+  // Shards: queues of jobs from the other shards, drained every iteration. Loop thread, before use.
+  void set_inbox(std::vector<detail::spsc_queue*> in) { inbox_ = std::move(in); }
+  // Any thread, after pushing to one of this loop's inbox queues: wakes the loop only if it is
+  // blocked waiting (no system call while it is busy).
+  // Dekker with turn(): push (seq_cst store) then load the flag here; turn() stores the flag, then
+  // loads the queues. All four are seq_cst, so at least one side sees the other.
+  void wake_if_sleeping() noexcept {
+    if (sleeping_.load(std::memory_order_seq_cst)) wake_platform();
+  }
+
   // Platform handle (IOCP HANDLE / epoll fd) for the socket layer.
   void* native_handle() const noexcept { return native_; }
 
   static event_loop& current();
+  static event_loop* try_current() noexcept;  // nullptr if this thread has no loop
 
   // Time for timers: steady_clock, or the manual clock after use_manual_time().
   clock::time_point now() const noexcept { return manual_ ? *manual_ : clock::now(); }
@@ -114,6 +152,8 @@ class event_loop {
   void open_platform();                                   // platform specific
   void close_platform();                                  // platform specific
   void drain_posted();
+  bool inbox_pending() const noexcept;
+  void drain_inbox();
   std::chrono::milliseconds next_timeout() const;
   void fire_timers();
   void start_pool();
@@ -121,6 +161,8 @@ class event_loop {
   void* native_ = nullptr;
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
   bool stopped_ = false;
+  std::vector<detail::spsc_queue*> inbox_;  // owned by cbot::shards
+  std::atomic<bool> sleeping_{false};
   std::uint64_t resumed_ = 0;
   std::optional<clock::time_point> manual_;  // set by use_manual_time()
   std::atomic<bool> interrupted_{false};

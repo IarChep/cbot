@@ -1,5 +1,7 @@
 // shortcut: не собиралось и не тестировалось (нет Linux/WSL на машине разработки), проверить на Linux перед использованием
 module;
+#include <pthread.h>
+#include <sched.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <signal.h>
@@ -81,5 +83,16 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
     ready_.push_back(w->h);
   }
 }
+
+namespace detail {
+
+void pin_current_thread(std::size_t cpu) noexcept {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  CPU_SET(cpu % CPU_SETSIZE, &set);
+  pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+}
+
+}  // namespace detail
 
 }  // namespace cbot

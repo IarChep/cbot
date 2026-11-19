@@ -113,6 +113,61 @@ void task_set::destroy_all() noexcept {
   }
 }
 
+// ---- spsc_queue ------------------------------------------------------------------------------
+
+struct spsc_queue::block {
+  static constexpr std::size_t size = 256;
+  std::array<job, size> slots;
+  alignas(64) std::atomic<std::size_t> written{0};  // slots published to the consumer
+  std::atomic<block*> next{nullptr};                // published after next_owner is set
+  std::unique_ptr<block> next_owner;
+  alignas(64) std::size_t read = 0;                 // consumer only
+};
+
+spsc_queue::spsc_queue() : head_(std::make_unique<block>()), tail_(head_.get()) {}
+
+spsc_queue::~spsc_queue() {
+  while (head_) head_ = std::move(head_->next_owner);  // iterative: no recursion over a long chain
+}
+
+void spsc_queue::push(job j) {
+  if (tail_pos_ == block::size) {
+    tail_->next_owner = std::make_unique<block>();
+    auto* b = tail_->next_owner.get();
+    tail_->next.store(b, std::memory_order_seq_cst);
+    tail_ = b;
+    tail_pos_ = 0;
+  }
+  tail_->slots[tail_pos_++] = std::move(j);
+  tail_->written.store(tail_pos_, std::memory_order_seq_cst);  // seq_cst: see wake_if_sleeping()
+}
+
+bool spsc_queue::has_jobs() const noexcept {
+  auto* b = head_.get();
+  if (b->read < b->written.load(std::memory_order_seq_cst)) return true;
+  return b->read == block::size && b->next.load(std::memory_order_seq_cst);
+}
+
+std::size_t spsc_queue::drain() {
+  std::size_t n = 0;
+  for (;;) {
+    auto* b = head_.get();
+    auto w = b->written.load(std::memory_order_acquire);
+    while (b->read < w) {
+      auto j = std::move(b->slots[b->read]);
+      b->slots[b->read++] = nullptr;
+      ++n;
+      try {
+        j();
+      } catch (...) {
+        log::exception(std::current_exception());
+      }
+    }
+    if (b->read < block::size || !b->next.load(std::memory_order_acquire)) return n;
+    head_ = std::move(b->next_owner);  // the producer has moved on: free the spent block
+  }
+}
+
 }  // namespace detail
 
 event_loop::event_loop() {
@@ -144,6 +199,8 @@ event_loop::~event_loop() {
   close_platform();
   t_current = nullptr;
 }
+
+event_loop* event_loop::try_current() noexcept { return t_current; }
 
 event_loop& event_loop::current() {
   if (!t_current) throw std::logic_error("no event_loop on this thread");
@@ -207,8 +264,21 @@ clock::time_point now() noexcept { return t_current ? t_current->now() : clock::
 
 void event_loop::run_once() { turn(next_timeout()); }
 
+void event_loop::poll(std::chrono::milliseconds max_wait) {
+  auto w = next_timeout();
+  turn(w.count() < 0 ? max_wait : std::min(w, max_wait));
+}
+
+bool event_loop::inbox_pending() const noexcept {
+  return std::ranges::any_of(inbox_, [](auto* q) { return q->has_jobs(); });
+}
+
+void event_loop::drain_inbox() {
+  for (auto* q : inbox_) q->drain();
+}
+
 bool event_loop::busy() const {
-  if (!ready_.empty() || (!timers_.empty() && timers_.front().when <= now())) return true;
+  if (!ready_.empty() || (!timers_.empty() && timers_.front().when <= now()) || inbox_pending()) return true;
   std::lock_guard lock(const_cast<std::mutex&>(posted_mtx_));
   return !posted_.empty();
 }
@@ -226,7 +296,13 @@ void event_loop::advance(std::chrono::nanoseconds d) {
 }
 
 void event_loop::turn(std::chrono::milliseconds wait) {
+  if (!inbox_.empty() && wait.count() != 0) {
+    // announce the sleep, then look again: a producer either sees the flag or we see its job
+    sleeping_.store(true, std::memory_order_seq_cst);
+    if (inbox_pending()) wait = std::chrono::milliseconds(0);
+  }
   wait_platform(wait);
+  sleeping_.store(false, std::memory_order_relaxed);
   if (interrupted_.exchange(false)) {
     if (interrupt_handler_) {
       auto handler = std::exchange(interrupt_handler_, nullptr);  // one-shot: the next interrupt stops
@@ -237,6 +313,7 @@ void event_loop::turn(std::chrono::milliseconds wait) {
     }
   }
   drain_posted();
+  drain_inbox();
   fire_timers();
   // only what is ready now; anything scheduled while running waits for the next turn
   for (auto n = ready_.size(); n > 0 && !ready_.empty(); --n) {

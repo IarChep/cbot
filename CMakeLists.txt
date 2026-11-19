@@ -27,6 +27,7 @@ cbot_add(cbot_lib
           src/core/sync.cppm
           src/core/scope.cppm
           src/core/gen.cppm
+          src/core/shard.cppm
           src/core/core.cppm
           src/net/socket.cppm
           src/http/message.cppm
@@ -70,6 +71,7 @@ cbot_add(cbot_lib
           src/core/sync.cpp
           src/core/scope.cpp
           src/core/gen.cpp
+          src/core/shard.cpp
           src/http/message.cpp
           src/http/multipart.cpp
           src/http/client.cpp
@@ -160,6 +162,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_scope)
   cbot_test(test_sync)
   cbot_test(test_gen)
+  cbot_test(test_shard)
   cbot_test(test_socket)
   cbot_test(test_http_message)
   cbot_test(test_multipart)
