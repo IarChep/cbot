@@ -45,22 +45,14 @@ sql_store::sql_store(std::unique_ptr<sql_backend> b) : backend_(std::move(b)) {}
 sql_store::~sql_store() = default;
 
 sql_store::lease::~lease() {
-  if (!s_) return;
-  s_->busy_ = false;
-  s_->free_.set();
+  if (s_) s_->conn_.unlock();
 }
 
 task<sql_store::lease> sql_store::acquire() {
-  auto deadline = cbot::now() + busy_timeout;
-  while (busy_) {
-    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - cbot::now());
-    if (left.count() <= 0 || !co_await free_.wait(left))
-      throw storage_error(std::format(
-          "database busy for {}: a transaction is still open; inside db.tx use the `tx` argument, not c.db()",
-          busy_timeout));
-  }
-  busy_ = true;
-  free_.reset();
+  if (!co_await conn_.lock_for(busy_timeout))
+    throw storage_error(std::format(
+        "database busy for {}: a transaction is still open; inside db.tx use the `tx` argument, not c.db()",
+        busy_timeout));
   co_return lease(*this);
 }
 

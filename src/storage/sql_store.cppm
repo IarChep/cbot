@@ -61,8 +61,7 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   task<std::int64_t> kv_incr(std::string key, std::int64_t by);
 
   std::unique_ptr<sql_backend> backend_;
-  bool busy_ = false;
-  event free_;
+  async_mutex conn_;  // FIFO: a released lease goes to exactly one waiter
 };
 
 }  // namespace cbot::storage

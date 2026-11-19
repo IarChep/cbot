@@ -77,7 +77,9 @@ void async_mutex::unlock() {
   auto* w = waiters_.front();
   waiters_.pop_front();
   w->granted = true;
-  event_loop::current().schedule(w->h);
+  auto& loop = event_loop::current();
+  if (w->timer) loop.cancel_timer(w->timer);
+  loop.schedule(w->h);
 }
 
 }  // namespace cbot

@@ -242,6 +242,7 @@ void event_loop::turn(std::chrono::milliseconds wait) {
   for (auto n = ready_.size(); n > 0 && !ready_.empty(); --n) {
     auto h = ready_.front();
     ready_.pop_front();
+    ++resumed_;
     h.resume();
   }
 }

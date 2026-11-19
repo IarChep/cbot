@@ -17,6 +17,8 @@ struct counter {
   int n = 0;
 };
 
+cbot::task<void> get_one(storage::kv_store& kv) { co_await kv.get("k"); }
+
 cbot::task<void> kv_suite(storage::kv_store& kv, std::string name) {
   co_await kv.set("a", "1");
   expect(co_await kv.get("a") == "1", name + " kv_basic: get");
@@ -102,6 +104,16 @@ int main() {
   {
     auto mem_db = loop.run(storage::open_sqlite(":memory:"));
     loop.run(check_kv(*mem_db, "sqlite :memory:"));
+  }
+  {  // plan journal D1: releasing the connection lease wakes one waiter, not every waiter
+    auto db = loop.run(storage::open_sqlite(":memory:"));
+    auto before = loop.resumed();
+    loop.run(scope::run([&](scope& s) -> task<> {
+      for (int i = 0; i < 1000; ++i) s.spawn(get_one(*db));
+      co_return;
+    }));
+    auto n = loop.resumed() - before;
+    expect(n < 5000, std::format("D1: {} resumptions for 1000 concurrent kv.get", n));
   }
   // a phase-2 file keeps KV in table `kv` (no expires_at): renamed and upgraded on open
   remove_db();

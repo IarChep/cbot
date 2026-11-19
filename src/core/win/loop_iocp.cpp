@@ -44,7 +44,9 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
   }
   for (ULONG i = 0; i < n; ++i) {
     if (entries[i].lpCompletionKey == win::key_io && entries[i].lpOverlapped) {
+      if (win::abandoned_ops.erase(entries[i].lpOverlapped)) continue;  // its frame is gone
       auto* op = reinterpret_cast<win::io_op*>(entries[i].lpOverlapped);
+      op->dequeued = true;
       ready_.push_back(op->h);
     }
     // key_wake: nothing to do, drain_posted() runs right after

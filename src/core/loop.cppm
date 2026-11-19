@@ -75,6 +75,8 @@ class event_loop {
   void cancel_timer(timer_id id);
   // Timer entries held right now, cancelled ones not yet compacted included (tests).
   std::size_t pending_timers() const noexcept { return timers_.size(); }
+  // Coroutines resumed from the ready queue so far (tests: wake-up counts).
+  std::uint64_t resumed() const noexcept { return resumed_; }
 
   // The loop's own task set: cbot::spawn() puts tasks here; the destructor cancels and drains it.
   detail::task_set& root() noexcept { return root_; }
@@ -119,6 +121,7 @@ class event_loop {
   void* native_ = nullptr;
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
   bool stopped_ = false;
+  std::uint64_t resumed_ = 0;
   std::optional<clock::time_point> manual_;  // set by use_manual_time()
   std::atomic<bool> interrupted_{false};
   std::move_only_function<void()> interrupt_handler_;

@@ -67,14 +67,25 @@ struct overlapped_op {
   bool pending = false;
   bool timed_out = false;
   bool cancelled = false;
+  bool resumed = false;
   timer_id timer = 0;
   detail::stop_registration<overlapped_op> stop;
 
-  // shortcut: a frame destroyed while the operation is pending only cancels it; the completion that
-  // follows still names `op` in the dead frame. Fine at loop teardown (the port closes with the loop);
-  // a mid-life scope destruction on Windows would need the frame kept until the completion arrives.
+  // A frame destroyed while the operation is in flight: the kernel still writes op.ov and a
+  // completion packet still names it. Cancel, wait until the kernel lets go of op.ov, and have the
+  // loop drop the packet; a completion the loop already took only has its resume withdrawn.
   ~overlapped_op() {
-    if (pending && !cancelled && !timed_out) CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
+    if (!pending || resumed) return;
+    auto& loop = event_loop::current();
+    if (timer && !timed_out) loop.cancel_timer(timer);  // its callback names this awaiter
+    if (op.dequeued) {
+      loop.unschedule(op.h);
+      return;
+    }
+    CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
+    DWORD n = 0, flags = 0;
+    WSAGetOverlappedResult(s, &op.ov, &n, TRUE, &flags);  // returns once the operation is finished
+    win::abandoned_ops.insert(&op.ov);
   }
   bool await_ready() const noexcept { return false; }
   template <class P>
@@ -102,6 +113,7 @@ struct overlapped_op {
     CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
   }
   DWORD await_resume() {
+    resumed = true;
     stop.reset();
     if (pending) {
       if (timer && !timed_out) event_loop::current().cancel_timer(timer);
