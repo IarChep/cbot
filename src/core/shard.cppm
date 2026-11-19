@@ -360,3 +360,36 @@ void post_to_shard(std::size_t n, F, A... args) {
 }
 
 }  // namespace cbot
+
+export namespace cbot {
+
+// A value shared by every shard, behind a mutex (spec B.6). Access goes through a synchronous
+// function, so the lock is never held across a suspension:
+//   cbot::shared<stats> st;
+//   st.with([](stats& s) { ++s.messages; });
+template <class T>
+class shared {
+ public:
+  shared() = default;
+  explicit shared(T v) : v_(std::move(v)) {}
+  shared(const shared&) = delete;
+  shared& operator=(const shared&) = delete;
+
+  template <class F>
+  std::invoke_result_t<F, T&> with(F&& f) {
+    static_assert(!detail::unwrap_task<std::invoke_result_t<F, T&>>::is_task,
+                  "shared<T>::with: the function must be synchronous (no co_await while holding the lock)");
+    std::lock_guard lock(m_);
+    return std::invoke(std::forward<F>(f), v_);
+  }
+  T get() const {
+    std::lock_guard lock(m_);
+    return v_;
+  }
+
+ private:
+  mutable std::mutex m_;
+  T v_{};
+};
+
+}  // namespace cbot

@@ -102,6 +102,11 @@ task<long> on_shard_suite(std::size_t i, calls_result& out, std::array<long, 4>&
   co_return sums[i];
 }
 
+task<int> bump(shared<int>& counter, int times) {
+  for (int k = 0; k < times; ++k) counter.with([](int& v) { ++v; });
+  co_return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -135,6 +140,13 @@ int main() {
     expect(posted_ran == 1, "post_to_shard: ran");
     long want = long(calls) * (calls + 1) / 2;
     expect(std::ranges::all_of(sums, [&](long v) { return v == want; }), "on_shard: stress sums");
+  }
+  {  // shared<T>: one value, four shards
+    shards s({.threads = 4});
+    shared<int> counter;
+    s.run<int>([&](std::size_t) { return bump(counter, 100'000); });
+    expect(counter.get() == 400'000, std::format("shared: 4 x 100000 increments ({})", counter.get()));
+    expect(counter.with([](int& v) { return v * 2; }) == 800'000, "shared: with() returns f's result");
   }
   {  // on_shard outside shards / with one shard: direct call
     event_loop loop;
