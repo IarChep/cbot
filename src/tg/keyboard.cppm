@@ -37,9 +37,9 @@ class keyboard {
     rows_.emplace_back();
     return *this;
   }
-  keyboard& button(std::string text, std::string callback_data) {
-    if (callback_data.size() > 64)  // Bot API limit, in bytes
-      throw std::invalid_argument(std::format("callback_data is {} bytes, limit is 64", callback_data.size()));
+  // callback_data: 1..64 bytes (Bot API limit); a literal of the wrong size is a programming error
+  keyboard& button(std::string text, std::string callback_data)
+    pre(!callback_data.empty() && callback_data.size() <= 64) {
     current().push_back({.text = std::move(text), .callback_data = std::move(callback_data)});
     return *this;
   }
@@ -47,7 +47,10 @@ class keyboard {
   template <class T>
     requires(!std::convertible_to<const T&, std::string> && json::serializable<T>)
   keyboard& button(std::string text, const T& data) {
-    return button(std::move(text), encode_callback(data));
+    auto encoded = encode_callback(data);  // its size depends on run-time values: an exception, not a contract
+    if (encoded.size() > 64)
+      throw std::invalid_argument(std::format("callback_data is {} bytes, limit is 64", encoded.size()));
+    return button(std::move(text), std::move(encoded));
   }
   keyboard& url(std::string text, std::string url) {
     current().push_back({.text = std::move(text), .url = std::move(url)});

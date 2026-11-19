@@ -325,7 +325,7 @@ export namespace cbot {
 // Exceptions travel back. A cancelled caller resumes at once with cancelled; the remote call
 // still runs to its end and its reply is dropped. Same shard, or one shard: a direct call.
 template <class F, class... A>
-task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A... args) {
+task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A... args) pre(n < shard_count()) {
   using R = typename detail::shard_call<F, A...>::type;
   detail::require_no_captures<F>();
   (detail::require_argument<A>(), ...);
@@ -352,7 +352,7 @@ task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A.
 
 // Runs f(args...) on shard `n` without waiting; its failures are logged there.
 template <class F, class... A>
-void post_to_shard(std::size_t n, F, A... args) {
+void post_to_shard(std::size_t n, F, A... args) pre(n < shard_count()) {
   detail::require_no_captures<F>();
   (detail::require_argument<A>(), ...);
   auto* s = shards::current();

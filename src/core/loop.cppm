@@ -130,7 +130,7 @@ class event_loop {
   void use_manual_time() { manual_ = clock::now(); }
   // Tests: move manual time forward by `d`, stopping at each timer's due time in order, and run
   // due timers and ready coroutines until nothing is left to do (I/O is polled, never waited for).
-  void advance(std::chrono::nanoseconds d);
+  void advance(std::chrono::nanoseconds d) pre(manual_.has_value());
 
   // Thread pool for blocking work (DNS, DB drivers, file IO).
   void submit_blocking(std::move_only_function<void()> job);

@@ -95,8 +95,7 @@ int main() {
     tg::keyboard k;
     k.button("1", "one").row().button("2", "two");
     expect(k.build().inline_keyboard.size() == 2, "keyboard lvalue chaining");
-    expect_throws<std::invalid_argument>([] { tg::keyboard{}.button("x", std::string(65, 'a')); },
-                                         "callback_data_limit");
+    // callback_data over 64 bytes is a contract violation now: test_contracts
   }
   {
     testing::fake_transport ft;

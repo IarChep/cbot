@@ -155,7 +155,7 @@ class context {
   std::string_view args() const noexcept { return args_; }        // "a b"
 
   tg::api& api() noexcept { return s_->api; }
-  storage::database& db();     // throws cbot::error("no storage configured")
+  storage::database& db() pre(s_->db != nullptr);  // the bot (or fake_bot) has storage
   bot_base& bot();             // throws cbot::error outside a running bot
   fsm state() { return fsm(*this); }
   services& env() noexcept { return *s_; }

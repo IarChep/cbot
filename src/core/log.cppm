@@ -78,3 +78,12 @@ void exception(std::exception_ptr e, std::source_location loc = std::source_loca
 }
 
 }  // namespace cbot::log
+
+// The contract violation handler (C++26), replacing the default one in every program that links
+// cbot: the violation is logged; the evaluation semantic then decides (enforce: the program ends,
+// observe: it goes on). extern "C++" attaches it to the global module, where the runtime looks.
+extern "C++" void handle_contract_violation(const std::contracts::contract_violation& v) {
+  auto loc = v.location();
+  cbot::log::write(cbot::log::level::error, loc,
+                   std::format("contract violated: {} at {}:{}", v.comment(), loc.file_name(), loc.line()));
+}
