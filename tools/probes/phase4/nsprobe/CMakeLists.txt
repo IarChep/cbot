@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.0)
+project(nsp CXX)
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+add_compile_options(-freflection)
+add_executable(nsp main.cpp)
+target_sources(nsp PRIVATE FILE_SET CXX_MODULES FILES tags.cppm catalog.cppm admin.cppm)
