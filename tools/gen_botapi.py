@@ -241,22 +241,22 @@ class Gen:
         return 'sent_message' if result == 'tg::message' else result
 
     def api_methods_module(self):
-        out = [self.header(), 'export module cbot.tg.api:methods;', 'import std;', 'import cbot.net;',
+        out = [self.header(), 'export module cbot.tg.api:methods;', 'import std;', 'import cbot.core;',
                'import cbot.tg.methods;', 'import :sent_message;', '', 'export namespace cbot::tg {', '',
                '// Every Bot API method as api.<method>({...}); methods returning a Message return sent_message.',
                'class api_methods {', ' public:']
         for sname, result, has_fields, all_optional in self.shortcuts:
             args = f'tg::{sname} p{" = {}" if all_optional else ""}' if has_fields else ''
-            out.append(f'  net::task<{self.returns(result)}> {sname}({args});')
+            out.append(f'  task<{self.returns(result)}> {sname}({args});')
         out.append('\n  // Same as the short call, chosen by the params type (generic code: context::reply(P)).')
         for sname, result, has_fields, _ in self.shortcuts:
             if result == 'tg::message':
-                out.append(f'  net::task<sent_message> send(tg::{sname} p);')
+                out.append(f'  task<sent_message> send(tg::{sname} p);')
         out.append('\n protected:\n  api_methods() = default;\n};\n\n}  // namespace cbot::tg')
         return '\n'.join(out) + '\n'
 
     def methods_impl(self):
-        out = [self.header(), 'module cbot.tg.api;', 'import std;', 'import cbot.net;', '',
+        out = [self.header(), 'module cbot.tg.api;', 'import std;', 'import cbot.core;', '',
                'namespace cbot::tg {', '']
         for sname, result, has_fields, _ in self.shortcuts:
             args = f'tg::{sname} p' if has_fields else ''
@@ -268,9 +268,9 @@ class Gen:
                          'p.media.size()));\n')
             call = (f'static_cast<api&>(*this).send_impl({arg})' if result == 'tg::message'
                     else f'static_cast<api&>(*this)({arg})')
-            out.append(f'net::task<{self.returns(result)}> api_methods::{sname}({args}) {{\n{check}  return {call};\n}}')
+            out.append(f'task<{self.returns(result)}> api_methods::{sname}({args}) {{\n{check}  return {call};\n}}')
             if result == 'tg::message':
-                out.append(f'net::task<sent_message> api_methods::send(tg::{sname} p) {{ return {sname}(std::move(p)); }}')
+                out.append(f'task<sent_message> api_methods::send(tg::{sname} p) {{ return {sname}(std::move(p)); }}')
         out.append('\n}  // namespace cbot::tg')
         return '\n'.join(out) + '\n'
 
