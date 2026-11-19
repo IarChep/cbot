@@ -13,8 +13,13 @@ export namespace cbot {
 // pair's next update (after the root middleware) instead of the router.
 class dispatcher {
  public:
-  dispatcher(router& root, services& s) : root_(&root), s_(&s) {}
+  dispatcher(router& root, services& s);
   ~dispatcher();
+  dispatcher(const dispatcher&) = delete;
+  dispatcher& operator=(const dispatcher&) = delete;
+
+  // The calling thread's (shard's) dispatcher: the one constructed last on it, nullptr if none.
+  static dispatcher* current() noexcept;
 
   void push(tg::update u, std::string raw);
   // Updates queued or being handled; parked dialogs do not count.
@@ -38,5 +43,10 @@ class dispatcher {
   std::map<key, std::shared_ptr<session>> waiters_;
   bool stopped_ = false;
 };
+
+// Hands an update to the dispatcher of its shard: shard_of(chat, else user) under shards, round
+// robin without a key; the calling thread's dispatcher without shards. Updates of one chat keep
+// their order (one queue per shard pair).
+void route_update(tg::update u, std::string raw);
 
 }  // namespace cbot

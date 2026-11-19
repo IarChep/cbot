@@ -34,7 +34,7 @@ class bot : public router, public bot_base {
 
  private:
   struct impl;
-  task<void> serve(impl& p);
+  task<void> serve(impl& p, std::size_t shard);
   std::unique_ptr<impl> p_;
 };
 

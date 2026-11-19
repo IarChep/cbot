@@ -13,12 +13,14 @@ namespace cbot {
 // ---- bot_base ----
 
 tg::api& bot_base::api() {
-  if (!api_) throw cbot::error("the bot has not started yet");
-  return *api_;
+  auto i = shard_id();
+  if (i >= api_.size() || !api_[i]) throw cbot::error("the bot has not started yet");
+  return *api_[i];
 }
 storage::database& bot_base::db() {
-  if (!db_) throw cbot::error("storage is opened when the bot starts");
-  return *db_;
+  auto i = shard_id();
+  if (i >= db_.size() || !db_[i]) throw cbot::error("storage is opened when the bot starts");
+  return *db_[i];
 }
 const tg::user& bot_base::me() const {
   if (!me_) throw cbot::error("me() is known after the bot has started");

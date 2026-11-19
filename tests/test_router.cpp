@@ -252,7 +252,7 @@ int main() {
     testing::fake_bot bot;
     counting_kv kv(bot.db().kv());
     storage::database counted(std::shared_ptr<storage::kv_store>(std::shared_ptr<void>(), &kv));
-    bot.env().db = &counted;
+    bot.configure([&](services& s) { s.db = &counted; });
     auto& r = bot.routes();
     r.command("start", [](context& c) -> task<> { co_await c.state().set(s::a, form{"Ann"}); });
     r.on_state(s::a, [](context& c) -> task<> {
@@ -271,11 +271,11 @@ int main() {
     expect(kv.gets == 1 && kv.sets == 1, std::format("dialog step: 1 get + 1 set (got {} + {})", kv.gets, kv.sets));
     bot.text("again");
     expect(name == "Ann", "data kept across steps");
-    expect(!bot.loop().run(bot.db().kv().get("fsm:1:1")), "clear removes the key");
+    expect(!bot.run(bot.db().kv().get("fsm:1:1", {.shard_hint = 1})), "clear removes the key");
 
-    bot.env().dialog_timeout = 1s;
+    bot.configure([](services& s) { s.dialog_timeout = 1s; });
     bot.text("/start");
-    bot.loop().run(cbot::sleep(1100ms));
+    bot.run(cbot::sleep(1100ms));
     name.clear();
     bot.text("again");
     expect(name.empty(), "state expires after dialog_timeout");

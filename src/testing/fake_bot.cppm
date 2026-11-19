@@ -2,6 +2,8 @@
 //   testing::fake_bot b;
 //   b.routes().command("ping", [](context&) { return "pong"; });
 //   auto sent = b.text("/ping");   // sent[0].method == "sendMessage", sent[0].json contains "pong"
+// With threads > 1 (CBOT_TEST_THREADS=4 runs a test's *_n4 twin) updates go through real shards on
+// background threads; run(), configure(), in_flight() and shutdown() work for any thread count.
 export module cbot.testing.bot;
 import std;
 import cbot.core;
@@ -18,20 +20,39 @@ struct sent {
   std::string json;    // the request body
 };
 
-// Router + services over a fake Bot API transport and in-memory storage, with its own event loop
-// (so a test using it creates no other loop). Every call runs the loop until all handlers finished.
+// CBOT_TEST_THREADS, or 1.
+std::size_t test_threads();
+
+struct fake_bot_options {
+  std::size_t threads = test_threads();
+};
+
+// Router + services over a fake Bot API transport and in-memory storage. One thread: its own event
+// loop on the calling thread (a test using it creates no other loop). More: shards on background
+// threads, chats pinned by key as in cbot::bot. Every feeding call waits until all handlers finished.
 class fake_bot {
  public:
-  fake_bot();
+  explicit fake_bot(fake_bot_options o = {});
   ~fake_bot();
   fake_bot(const fake_bot&) = delete;
   fake_bot& operator=(const fake_bot&) = delete;
 
+  std::size_t threads() const noexcept;
+  // Every shard dispatches through a copy of this router, refreshed before the next update.
   cbot::router& routes();
+  // Shard 0's services and storage (the only ones with one thread); configure() changes all.
   cbot::services& env();
   storage::database& db();
+  void configure(std::function<void(cbot::services&)> f);
+  // One thread only.
   cbot::dispatcher& dispatch();
   event_loop& loop();
+
+  // Runs `t` on shard 0 and returns its result.
+  template <class T>
+  T run(task<T> t);
+  std::size_t in_flight();  // updates queued or being handled, all shards
+  void shutdown();          // every shard's dispatcher: no more updates, parked dialogs cancelled
 
   // The user's language_code in fed updates.
   void language(std::string code);
@@ -50,7 +71,24 @@ class fake_bot {
 
  private:
   struct impl;
+  void run_task(task<void> t);
   std::unique_ptr<impl> p_;
 };
+
+template <class T>
+task<void> store_into(task<T> t, std::optional<T>& out) {
+  out.emplace(co_await std::move(t));
+}
+
+template <class T>
+T fake_bot::run(task<T> t) {
+  if constexpr (std::is_void_v<T>) {
+    run_task(std::move(t));
+  } else {
+    std::optional<T> out;
+    run_task(store_into(std::move(t), out));
+    return std::move(*out);
+  }
+}
 
 }  // namespace cbot::testing

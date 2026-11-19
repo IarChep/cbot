@@ -16,7 +16,7 @@ struct press {
   int n = 0;
 };
 
-int alive = 0;
+std::atomic<int> alive{0};  // handlers of different chats may run on different shards
 struct guard {
   guard() { ++alive; }
   ~guard() { --alive; }
@@ -50,7 +50,7 @@ int main() {
     bot.routes().on_text([&](context& c) { texts.push_back(std::string(c.text())); });
 
     expect(last_text(bot.text("/signup")) == "\"Name?\"", "ask sends the question");
-    expect(bot.dispatch().in_flight() == 0, "parked dialog is not in flight");
+    expect(bot.in_flight() == 0, "parked dialog is not in flight");
     expect(last_text(bot.text("Ann")) == "\"Age?\"", "string answer");
     expect(last_text(bot.text("abc")) == "\"That doesn't look right, please try again.\"", "not a number -> retry");
     expect(last_text(bot.text("200")) == "\"That doesn't look right, please try again.\"", "check fails -> retry");
@@ -87,9 +87,9 @@ int main() {
     std::vector<std::string> texts;
     signup(bot.routes(), first_ok);
     bot.routes().on_text([&](context& c) { texts.push_back(std::string(c.text())); });
-    bot.env().dialog_timeout = 1s;
+    bot.configure([](services& s) { s.dialog_timeout = 1s; });
     bot.text("/signup");
-    bot.loop().run(cbot::sleep(1100ms));
+    bot.run(cbot::sleep(1100ms));
     bot.text("late");
     expect(texts == std::vector<std::string>{"late"} && alive == 0, "dialog_timeout ends the dialog");
   }
@@ -144,7 +144,7 @@ int main() {
     testing::fake_bot bot;
     bool first_ok = false;
     signup(bot.routes(), first_ok);
-    int errors = 0;
+    std::atomic<int> errors{0};
     bot.routes().on_error([&](context&, std::exception_ptr) -> task<> {
       ++errors;
       co_return;
@@ -153,8 +153,9 @@ int main() {
     bot.text("/signup", 1, 1);
     bot.text("/signup", 2, 2);
     expect(alive == 2, "two parked dialogs");
-    bot.dispatch().shutdown();
-    bot.loop().run(cbot::sleep(10ms));  // the cancelled handlers unwind on the next loop turns
+    bot.shutdown();
+    // the cancelled handlers unwind on their shards' next loop turns
+    for (int i = 0; i < 100 && alive != 0; ++i) bot.run(cbot::sleep(10ms));
     expect(alive == 0 && errors == 0, "shutdown ends parked dialogs quietly");
   }
   {

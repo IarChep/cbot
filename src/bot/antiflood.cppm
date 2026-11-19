@@ -8,12 +8,13 @@ export namespace cbot {
 
 // Per-user token bucket: `burst` updates at once, refilled at `per_second`. Excess updates are
 // dropped (after `on_drop`, if given). Updates without a user pass through. Use as middleware:
-// b.use(antiflood(3.0, 5)); copies share their state.
+// b.use(antiflood(3.0, 5)); copies share their state. Under shards each shard keeps its own
+// buckets (a user writing in chats of several shards gets a burst on each).
 class antiflood {
  public:
-  antiflood(double per_second, int burst, std::move_only_function<task<void>(context&)> on_drop = {});
+  antiflood(double per_second, int burst, std::copyable_function<task<void>(context&)> on_drop = {});
   task<void> operator()(context& c, next n);
-  // Users with a bucket that is not full (the others are forgotten).
+  // Users with a bucket that is not full (the others are forgotten); all shards, for tests.
   std::size_t tracked_users() const noexcept;
 
  private:

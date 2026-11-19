@@ -12,6 +12,8 @@ import cbot.storage.open;
 import cbot.config;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
+import cbot.storage;
+import cbot.storage.memory;
 
 namespace cbot {
 
@@ -19,7 +21,35 @@ struct bot::impl {
   config cfg;
   std::vector<std::string> migrations;
   std::vector<std::move_only_function<task<void>(bot&)>> startup, shutdown;
-  event stop;
+  event stop;  // shard 0: the first Ctrl+C
+
+  // While running. A per-shard slot is touched only by its own shard's thread.
+  std::size_t n = 1;
+  std::shared_ptr<storage::kv_store> memory;  // storage "memory" with threads > 1: one store for all
+  std::vector<event*> signal;                 // shard j: shard 0 says "go", later "stop"
+  std::vector<int> signalled;                 // shard j: signals sent before its event existed
+  std::size_t acks = 0;                       // shard 0: shards that reported
+  event all_acked;                            // shard 0
+
+  // shard 0 -> shard j: set j's event (or remember it until j waits)
+  void notify(std::size_t j) {
+    shards::current()->send(j, [this, j] {
+      ++signalled[j];
+      if (signal[j]) signal[j]->set();
+    });
+  }
+  // shard j -> shard 0
+  void ack() {
+    shards::current()->send(0, [this] {
+      if (++acks == n - 1) all_acked.set();
+    });
+  }
+  task<void> wait_signal(std::size_t j, int count) {
+    while (signalled[j] < count) {
+      signal[j]->reset();
+      co_await signal[j]->wait();
+    }
+  }
 };
 
 bot::bot(config cfg) : p_(std::make_unique<impl>()) { p_->cfg = std::move(cfg); }
@@ -63,17 +93,18 @@ int bot::run() {
     auto& cfg = p_->cfg;
     validate(cfg);
     log::set_level(level_of(cfg.log_level));
-    event_loop loop;
-    loop.stop_on_interrupt();
-    // first Ctrl+C: stop taking updates and let running handlers finish; the second stops at once
-    loop.on_interrupt([this] { p_->stop.set(); });
-    http::client client(tls::tls_config{cfg.ca_file});
-    tg::api api(cfg.token, tg::make_transport(client));
-    api.default_parse_mode = cfg.parse_mode;
-    api_ = &api;
-    loop.run(serve(*p_));
-    api_ = nullptr;
-    db_ = nullptr;
+    auto& p = *p_;
+    p.n = thread_count(cfg);
+    p.signal.assign(p.n, nullptr);
+    p.signalled.assign(p.n, 0);
+    p.acks = 0;
+    api_.assign(p.n, nullptr);
+    db_.assign(p.n, nullptr);
+    shards rt({.threads = p.n, .pin = cfg.pin_threads});
+    rt.run<void>([this](std::size_t i) { return serve(*p_, i); });
+    p.memory.reset();
+    api_.clear();
+    db_.clear();
     log::info("stopped");
     return 0;
   } catch (const config_error& e) {
@@ -81,58 +112,123 @@ int bot::run() {
   } catch (...) {
     log::exception(std::current_exception());
   }
-  api_ = nullptr;
-  db_ = nullptr;
+  p_->memory.reset();
+  api_.clear();
+  db_.clear();
   return 1;
 }
 
-task<void> bot::serve(impl& p) {
+// One shard. Shard 0 opens storage first (migrations, persistent jobs, getMe, the command menu),
+// then lets the others start, waits until each has its dispatcher, and only then takes updates
+// (polling or webhook) and routes each to the shard of its chat. Ctrl+C on shard 0 stops every
+// shard: stop taking updates, finish running handlers (up to 10 s), shutdown hooks.
+task<void> bot::serve(impl& p, std::size_t i) {
   auto& cfg = p.cfg;
-  auto& api = *api_;
-  auto db = co_await storage::open_storage(cfg.storage);
-  db_ = &db;
-  if (!p.migrations.empty()) co_await db.migrate(p.migrations);
-  co_await jobs.start(*this, db);  // persistent jobs: overdue ones run now
-  me_ = std::make_shared<const tg::user>(co_await api.get_me());
-  set_bot_username(me_->username.value_or(""));
-  if (!cancel_command.empty() && !has_command(cancel_command))
-    add_command(cancel_command, {}, [](context& c) { return cancel_state(c); }, {});
+  event signal;
+  p.signal[i] = &signal;
   try {
-    co_await publish_commands(api);  // the "/" menu in Telegram clients
-  } catch (const std::exception& e) {
-    log::warn("setMyCommands failed: {}", e.what());
+    if (i == 0) {
+      auto& loop = event_loop::current();
+      loop.stop_on_interrupt();
+      // first Ctrl+C: stop taking updates and let running handlers finish; the second cancels all
+      loop.on_interrupt([&p, &loop] {
+        p.stop.set();
+        loop.on_interrupt([] { shards::current()->stop(); });
+      });
+    } else {
+      co_await p.wait_signal(i, 1);  // shard 0 has set things up
+    }
+
+    http::client client(tls::tls_config{cfg.ca_file});
+    tg::api api(cfg.token, tg::make_transport(client));
+    api.default_parse_mode = cfg.parse_mode;
+    api_[i] = &api;
+
+    std::optional<storage::database> db;
+    if (cfg.storage == "memory" && p.n > 1) {
+      if (i == 0) p.memory = storage::make_memory_kv();  // a partition per shard
+      db.emplace(p.memory);                               // KV only: SQL needs sqlite:<file>
+    } else {
+      db.emplace(co_await storage::open_storage(cfg.storage));
+    }
+    db_[i] = &*db;
+
+    std::optional<jobs_t> own_jobs;
+    jobs_t* shard_jobs = &jobs;
+    if (i == 0) {
+      if (!p.migrations.empty()) co_await db->migrate(p.migrations);
+      co_await jobs.start(*this, *db);  // persistent jobs: overdue ones run now
+      me_ = std::make_shared<const tg::user>(co_await api.get_me());
+      set_bot_username(me_->username.value_or(""));
+      if (!cancel_command.empty() && !has_command(cancel_command))
+        add_command(cancel_command, {}, [](context& c) { return cancel_state(c); }, {});
+      try {
+        co_await publish_commands(api);  // the "/" menu in Telegram clients
+      } catch (const std::exception& e) {
+        log::warn("setMyCommands failed: {}", e.what());
+      }
+      for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: others clone it
+    } else {
+      own_jobs.emplace(jobs.fork());
+      own_jobs->attach(*db);
+      shard_jobs = &*own_jobs;
+    }
+
+    std::optional<router> copy;  // shard 0 dispatches through the bot itself
+    if (i != 0) copy.emplace(static_cast<const router&>(*this).clone());
+    router& routes = copy ? *copy : *this;
+    services env{.api = api,
+                 .db = &*db,
+                 .texts = &texts,
+                 .jobs = shard_jobs,
+                 .owner = this,
+                 .dialog_timeout = std::chrono::seconds(cfg.dialog_timeout_s),
+                 .cancel_command = cancel_command};
+    dispatcher disp(routes, env);
+
+    if (i != 0) {
+      p.ack();                       // ready for updates
+      co_await p.wait_signal(i, 2);  // stop
+      disp.shutdown();
+      if (!co_await disp.idle(std::chrono::seconds(10)))
+        log::warn("shard {}: gave up waiting for {} update(s)", i, disp.in_flight());
+      p.ack();
+      co_return;
+    }
+
+    if (p.n > 1) co_await p.all_acked.wait();  // every shard has its dispatcher
+    for (auto& f : p.startup) co_await f(*this);
+
+    std::stop_source stop_polling;
+    auto sink = [](tg::update u, std::string raw) { route_update(std::move(u), std::move(raw)); };
+    log::info("running as @{} ({}, storage {}, {} shard(s))", me_->username.value_or("?"),
+              cfg.mode == run_mode::polling ? "polling" : "webhook", cfg.storage.substr(0, cfg.storage.find(':')), p.n);
+    std::shared_ptr<tg::webhook_receiver> receiver;
+    if (cfg.mode == run_mode::polling) {
+      tg::polling_options opts;  // named: GCC 16 ICEs on braced temporaries in looping coroutines
+      opts.stop = stop_polling.get_token();
+      spawn(tg::run_polling(api, sink, std::move(opts)));
+    } else {
+      receiver = std::make_shared<tg::webhook_receiver>(api, cfg.webhook, sink);
+      spawn([receiver]() -> task<void> { co_await receiver->run(); });
+    }
+
+    co_await p.stop.wait();
+    stop_polling.request_stop();
+    log::info("stopping: finishing update(s) in progress (Ctrl+C again to force)");
+    p.acks = 0;
+    p.all_acked.reset();
+    for (std::size_t j = 1; j < p.n; ++j) p.notify(j);
+    disp.shutdown();
+    if (!co_await disp.idle(std::chrono::seconds(10))) log::warn("gave up waiting for {} update(s)", disp.in_flight());
+    if (p.n > 1) co_await p.all_acked.wait();  // every shard has finished its handlers
+    for (auto& f : p.shutdown) co_await f(*this);
+  } catch (const cancelled&) {
+    throw;
+  } catch (...) {
+    shards::current()->stop();  // a shard that cannot start would leave the others waiting
+    throw;
   }
-
-  services env{.api = api,
-               .db = &db,
-               .texts = &texts,
-               .jobs = &jobs,
-               .owner = this,
-               .dialog_timeout = std::chrono::seconds(cfg.dialog_timeout_s),
-               .cancel_command = cancel_command};
-  dispatcher disp(*this, env);
-  for (auto& f : p.startup) co_await f(*this);
-
-  std::stop_source stop_polling;
-  auto sink = [&](tg::update u, std::string raw) { disp.push(std::move(u), std::move(raw)); };
-  log::info("running as @{} ({}, storage {})", me_->username.value_or("?"),
-            cfg.mode == run_mode::polling ? "polling" : "webhook", cfg.storage.substr(0, cfg.storage.find(':')));
-  std::shared_ptr<tg::webhook_receiver> receiver;
-  if (cfg.mode == run_mode::polling) {
-    tg::polling_options opts;  // named: GCC 16 ICEs on braced temporaries in looping coroutines
-    opts.stop = stop_polling.get_token();
-    spawn(tg::run_polling(api, sink, std::move(opts)));
-  } else {
-    receiver = std::make_shared<tg::webhook_receiver>(api, cfg.webhook, sink);
-    spawn([receiver]() -> task<void> { co_await receiver->run(); });
-  }
-
-  co_await p.stop.wait();
-  stop_polling.request_stop();
-  log::info("stopping: finishing {} update(s) in progress (Ctrl+C again to force)", disp.in_flight());
-  disp.shutdown();
-  if (!co_await disp.idle(std::chrono::seconds(10))) log::warn("gave up waiting for {} update(s)", disp.in_flight());
-  for (auto& f : p.shutdown) co_await f(*this);
 }
 
 }  // namespace cbot

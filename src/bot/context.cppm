@@ -63,15 +63,15 @@ class bot_base {
   i18n texts;
   std::string cancel_command = "cancel";  // ends a dialog (ask) and the FSM state; "" = none
 
-  tg::api& api();
-  storage::database& db();       // after start
+  tg::api& api();                // the calling shard's
+  storage::database& db();       // the calling shard's; after start
   const tg::user& me() const;    // after start
 
  protected:
   bot_base() = default;
   ~bot_base() = default;
-  tg::api* api_ = nullptr;
-  storage::database* db_ = nullptr;
+  std::vector<tg::api*> api_;           // per shard, set while the bot runs
+  std::vector<storage::database*> db_;  // per shard
   std::shared_ptr<const tg::user> me_;
 };
 

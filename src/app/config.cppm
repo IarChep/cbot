@@ -19,7 +19,13 @@ struct config {
   int dialog_timeout_s = 600;               // ask() and FSM states; 0 = never expire
   std::string log_level = "info";           // debug | info | warn | error
   std::string ca_file = {};                 // TLS roots; empty = the platform's
+  // Shards (threads with a chat pinned to each): "auto" = one per CPU, or a number 1..256.
+  std::variant<std::string, std::int64_t> threads = std::string("auto");
+  bool pin_threads = false;                 // pin shard i to CPU i
 };
+
+// config::threads as a number (validate() has checked it).
+std::size_t thread_count(const config& c);
 
 // Throws config_error with a readable message.
 void validate(const config& c);

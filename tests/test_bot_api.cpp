@@ -86,7 +86,7 @@ int main() {
   expect(out.size() == 1 && out[0].method == "sendPhoto" && out[0].json.contains(R"("chat_id":5)"), "reply(params)");
 
   // default parse mode
-  bot.env().api.default_parse_mode = "HTML";
+  bot.configure([](services& s) { s.api.default_parse_mode = "HTML"; });
   out = run([](context& c) -> task<> {
     co_await c.reply("a");
     co_await c.reply_photo(tg::input_file::from_id("AgAD"), "cap");
@@ -97,7 +97,7 @@ int main() {
          "default parse_mode filled in");
   expect(out.size() == 4 && out[2].json.contains(R"("parse_mode":"MarkdownV2")"), "explicit parse_mode kept");
   expect(out.size() == 4 && !out[3].json.contains("parse_mode"), "methods without parse_mode untouched");
-  bot.env().api.default_parse_mode.clear();
+  bot.configure([](services& s) { s.api.default_parse_mode.clear(); });
   expect(html("a<b & c>") == "a&lt;b &amp; c&gt;", "Review Focus 3: html()");
 
   // user data
@@ -110,7 +110,7 @@ int main() {
     co_await c.set_chat_data(profile{"room", 1});
     expect((co_await c.chat_data<profile>()).nick == "room", "chat_data roundtrip");
   });
-  expect(bot.loop().run(bot.db().get<profile>("user:3:profile")).has_value(), "user data key = user:<id>:<qualified T>");
+  expect(bot.run(bot.db().get<profile>("user:3:profile", {.shard_hint = 3})).has_value(), "user data key = user:<id>:<qualified T>");
 
   // texts
   bot.language("ru");
@@ -118,7 +118,7 @@ int main() {
     expect(c.tr("cbot.cancelled") == "Отменено.", "built-in text in the user's language");
     co_return;
   });
-  bot.env().texts = nullptr;
+  bot.configure([](services& s) { s.texts = nullptr; });
   run([](context& c) -> task<> {
     expect(c.tr("cbot.cancelled") == "Отменено.", "built-in texts without an i18n in services");
     expect(c.tr("no.such.key") == "no.such.key", "unknown key -> key");

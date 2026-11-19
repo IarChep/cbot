@@ -61,9 +61,20 @@ class jobs_t {
     owner_ = &owner;
     return load(db);
   }
+  // Another shard's scheduler (spec B.8): the persistent-job handlers and the owner, no jobs.
+  // Its closures run on the shard that creates them; attach() it to that shard's storage.
+  jobs_t fork() const {
+    jobs_t j;
+    j.typed_ = typed_;
+    j.owner_ = owner_;
+    return j;
+  }
+  // Binds storage without loading stored jobs (they are loaded once, by start() on shard 0).
+  void attach(storage::database& db) { db_ = &db; }
 
  private:
-  using typed_handler = std::move_only_function<task<void>(std::any& owner, std::string payload)>;
+  // copyable: every shard gets a copy (fork)
+  using typed_handler = std::copyable_function<task<void>(std::any& owner, std::string payload)>;
   task<std::string> schedule(std::string type, std::string payload, std::int64_t run_at);
   task<void> load(storage::database& db);
   void arm(std::string job_id, std::int64_t run_at);

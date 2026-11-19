@@ -53,7 +53,36 @@ struct dispatcher::session final : dialog_hooks {
   }
 };
 
-dispatcher::~dispatcher() { shutdown(); }
+namespace {
+thread_local dispatcher* t_dispatcher = nullptr;
+thread_local std::size_t t_round_robin = 0;
+}  // namespace
+
+dispatcher::dispatcher(router& root, services& s) : root_(&root), s_(&s) { t_dispatcher = this; }
+
+dispatcher::~dispatcher() {
+  shutdown();
+  if (t_dispatcher == this) t_dispatcher = nullptr;
+}
+
+dispatcher* dispatcher::current() noexcept { return t_dispatcher; }
+
+void route_update(tg::update u, std::string raw) {
+  auto* s = shards::current();
+  std::size_t to = 0;
+  if (s && s->size() > 1) {
+    auto key = update_queue::key_of(u);
+    to = key ? shard_of(*key, s->size()) : t_round_robin++ % s->size();
+  }
+  if (!s || to == shard_id()) {
+    if (!t_dispatcher) throw std::logic_error("route_update: no dispatcher on this shard");
+    t_dispatcher->push(std::move(u), std::move(raw));
+    return;
+  }
+  s->send(to, [u = std::move(u), raw = std::move(raw)]() mutable {
+    if (t_dispatcher) t_dispatcher->push(std::move(u), std::move(raw));
+  });
+}
 
 void dispatcher::push(tg::update u, std::string raw) {
   if (stopped_) return;

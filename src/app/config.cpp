@@ -15,6 +15,17 @@ void validate(const config& c) {
   if (!std::ranges::contains(modes, std::string_view(c.parse_mode)))
     throw config_error(std::format("config: parse_mode \"{}\" (expected HTML, Markdown, MarkdownV2 or empty)", c.parse_mode));
   if (c.dialog_timeout_s < 0) throw config_error("config: dialog_timeout_s must be >= 0");
+  if (auto* s = std::get_if<std::string>(&c.threads); s && *s != "auto")
+    throw config_error(std::format("config: threads \"{}\" (expected \"auto\" or a number 1..256)", *s));
+  if (auto* n = std::get_if<std::int64_t>(&c.threads); n && (*n < 1 || *n > 256))
+    throw config_error(std::format("config: threads {} (expected \"auto\" or a number 1..256)", *n));
+  if (thread_count(c) > 1 && (c.storage == "sqlite::memory:" || c.storage == "sqlite:"))
+    throw config_error("config: storage sqlite::memory: is one connection's database; use threads 1 or a file");
+}
+
+std::size_t thread_count(const config& c) {
+  if (auto* n = std::get_if<std::int64_t>(&c.threads)) return std::size_t(*n);
+  return std::max(1u, std::thread::hardware_concurrency());
 }
 
 std::optional<std::string> env_var(std::string_view name) {

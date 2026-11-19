@@ -76,17 +76,20 @@ predicate router::any_media() {
 }
 
 router& router::add(predicate when, handler h) {
+  ++generation_;
   others_.push_back(std::make_shared<rule>(std::move(when), std::move(h), scope_));
   return *this;
 }
 
 router& router::add_command(std::string name, std::string description, handler h, predicate p) {
+  ++generation_;
   if (!description.empty()) descriptions_.emplace_back(name, std::move(description));
   commands_[std::move(name)].push_back(std::make_shared<rule>(std::move(p), std::move(h), scope_));
   return *this;
 }
 
 router& router::add_state(std::string key, predicate when, handler h) {
+  ++generation_;
   state_rules_.push_back(std::make_shared<rule>(std::move(when), std::move(h), scope_, std::move(key)));
   return *this;
 }
@@ -106,16 +109,19 @@ void router::add_callback_prefix(std::string prefix, std::string type) {
 }
 
 router& router::add_middleware(middleware m) {
+  ++generation_;
   scope_->mw.push_back(std::move(m));
   return *this;
 }
 
 router& router::filter(predicate p) {
+  ++generation_;
   scope_->filter = std::move(scope_->filter) && std::move(p);
   return *this;
 }
 
 router& router::include(router sub) {
+  ++generation_;
   for (auto& [k, v] : sub.state_keys_) add_state_key(k, v);
   for (auto& [k, v] : sub.callback_prefixes_) add_callback_prefix(k, v);
   sub.scope_->parent = scope_;
@@ -127,11 +133,15 @@ router& router::include(router sub) {
 }
 
 router& router::set_error_handler(error_handler h) {
+  ++generation_;
   on_error_ = std::move(h);
   return *this;
 }
 
-void router::set_bot_username(std::string username) { username_ = std::move(username); }
+void router::set_bot_username(std::string username) {
+  ++generation_;
+  username_ = std::move(username);
+}
 
 bool router::has_command(std::string_view name) const { return commands_.contains(std::string(name)); }
 

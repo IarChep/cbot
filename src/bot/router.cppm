@@ -153,6 +153,8 @@ class router {
   // Rule selection and the rule's own middleware, without the root's middleware.
   task<void> route(context& ctx);
   const std::string& bot_username() const noexcept { return username_; }
+  // Changes with every registration (tests: copy the router to shards only when it changed).
+  std::uint64_t generation() const noexcept { return generation_; }
 
  protected:
   // A command whose name is only known at run time (cbot::bot's cancel command).
@@ -179,6 +181,7 @@ class router {
   std::unordered_map<std::string, std::string> state_keys_, callback_prefixes_;  // -> type, for clashes
   error_handler on_error_;
   std::string username_;
+  std::uint64_t generation_ = 0;
 };
 
 template <class T, class Fn>
