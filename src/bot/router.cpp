@@ -36,6 +36,39 @@ std::string describe(std::exception_ptr e) {
 router::router() : scope_(std::make_shared<scope>()) {}
 router::router(router&&) noexcept = default;
 router& router::operator=(router&&) noexcept = default;
+
+router::router(const router& o)
+    : descriptions_(o.descriptions_),
+      state_keys_(o.state_keys_),
+      callback_prefixes_(o.callback_prefixes_),
+      on_error_(o.on_error_),
+      username_(o.username_) {
+  // scopes form a tree (included routers point to their parent): copy each one once
+  std::unordered_map<const scope*, std::shared_ptr<scope>> copies;
+  auto copy_scope = [&](this auto& self, const std::shared_ptr<scope>& s) -> std::shared_ptr<scope> {
+    if (!s) return nullptr;
+    if (auto it = copies.find(s.get()); it != copies.end()) return it->second;
+    auto c = std::make_shared<scope>(s->mw, s->filter, nullptr);
+    copies.emplace(s.get(), c);
+    c->parent = self(s->parent);
+    return c;
+  };
+  auto copy_rules = [&](const std::vector<std::shared_ptr<rule>>& rules) {
+    std::vector<std::shared_ptr<rule>> out;
+    out.reserve(rules.size());
+    for (auto& r : rules) out.push_back(std::make_shared<rule>(r->match, r->h, copy_scope(r->owner), r->state));
+    return out;
+  };
+  scope_ = copy_scope(o.scope_);
+  state_rules_ = copy_rules(o.state_rules_);
+  others_ = copy_rules(o.others_);
+  for (auto& [name, rules] : o.commands_) commands_.emplace(name, copy_rules(rules));
+}
+
+router& router::operator=(const router& o) {
+  if (this != &o) *this = router(o);
+  return *this;
+}
 router::~router() = default;
 
 predicate router::any_media() {
@@ -72,7 +105,7 @@ void router::add_callback_prefix(std::string prefix, std::string type) {
         prefix));
 }
 
-router& router::use(middleware m) {
+router& router::add_middleware(middleware m) {
   scope_->mw.push_back(std::move(m));
   return *this;
 }
@@ -93,7 +126,7 @@ router& router::include(router sub) {
   return *this;
 }
 
-router& router::on_error(error_handler h) {
+router& router::set_error_handler(error_handler h) {
   on_error_ = std::move(h);
   return *this;
 }

@@ -32,7 +32,7 @@ class next {
  private:
   friend class router;
   struct chain {
-    std::vector<std::move_only_function<task<void>(context&, next)>*> mw;
+    std::vector<std::copyable_function<task<void>(context&, next)>*> mw;
     std::move_only_function<task<void>()> last;
     context* c;
   };
@@ -45,10 +45,11 @@ class next {
 
 // Runs around updates: code before `co_await n()` on the way in, after it on the way out (an
 // exception from the handler passes through); not calling n() stops the update.
-using middleware = std::move_only_function<task<void>(context&, next)>;
+// Copyable, like handlers (one copy per shard).
+using middleware = std::copyable_function<task<void>(context&, next)>;
 
 // Called once per update whose handler or middleware threw (instead of just logging it).
-using error_handler = std::move_only_function<task<void>(context&, std::exception_ptr)>;
+using error_handler = std::copyable_function<task<void>(context&, std::exception_ptr)>;
 
 // "what()" of an exception_ptr, for error handlers.
 std::string describe(std::exception_ptr e);
@@ -62,6 +63,11 @@ class router {
   router();
   router(router&&) noexcept;
   router& operator=(router&&) noexcept;
+  // Deep copy: rules, filters, middleware and handlers are copied, nothing is shared with `o`
+  // (each shard dispatches through its own copy).
+  router(const router& o);
+  router& operator=(const router& o);
+  router clone() const { return *this; }
   ~router();
 
   template <class Fn>
@@ -119,12 +125,20 @@ class router {
     return add(std::move(p), make_handler(std::move(f)));
   }
 
-  router& use(middleware m);
+  template <class M>
+  router& use(M m) {
+    static_assert(std::copy_constructible<M>, detail::not_copyable);
+    return add_middleware(middleware(std::move(m)));
+  }
   // Applies to every rule of this router (and of routers included into it).
   router& filter(predicate p);
   // `sub`'s rules join here, at this point of the order; its filter and middleware apply to them only.
   router& include(router sub);
-  router& on_error(error_handler h);
+  template <class H>
+  router& on_error(H h) {
+    static_assert(std::copy_constructible<H>, detail::not_copyable);
+    return set_error_handler(error_handler(std::move(h)));
+  }
 
   // Commands addressed to another bot ("/cmd@other_bot") are not matched.
   void set_bot_username(std::string username);
@@ -148,6 +162,8 @@ class router {
   struct scope;
   struct rule;
   static predicate any_media();
+  router& add_middleware(middleware m);
+  router& set_error_handler(error_handler h);
   router& add(predicate when, handler h);
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);

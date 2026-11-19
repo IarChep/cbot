@@ -6,11 +6,29 @@ import cbot.bot.context;
 
 export namespace cbot {
 
-using handler = std::move_only_function<task<void>(context&)>;
+// A rule's handler. Copyable: every shard runs its own copy of the router (spec C.6), so a
+// callable with move-only state is not a handler.
+class handler {
+ public:
+  handler() = default;
+  template <class F>
+    requires(!std::same_as<std::decay_t<F>, handler>) && std::copy_constructible<std::decay_t<F>> &&
+            std::is_invocable_r_v<task<void>, std::decay_t<F>&, context&>
+  handler(F&& f) : f_(std::forward<F>(f)) {}
+
+  task<void> operator()(context& c) { return f_(c); }
+  explicit operator bool() const noexcept { return bool(f_); }
+
+ private:
+  std::copyable_function<task<void>(context&)> f_;
+};
 
 }  // namespace cbot
 
 export namespace cbot::detail {
+
+inline constexpr std::string_view not_copyable =
+    "handlers must be copyable: every shard runs its own copy (capture shared state via cbot::shared<T>)";
 
 // Runs `call()` and sends a text result as c.reply(...).
 template <class Call>
@@ -157,6 +175,7 @@ export namespace cbot {
 // (context&) -> task<> | void | text | task<text>; a non-empty text is sent with c.reply.
 template <class Fn>
 handler make_handler(Fn f) {
+  static_assert(std::copy_constructible<Fn>, detail::not_copyable);
   if constexpr (std::invocable<Fn&, context&>) {
     using R = std::invoke_result_t<Fn&, context&>;
     static_assert(detail::handler_result<R>, detail::bad_signature);
@@ -182,6 +201,7 @@ std::string usage_of(std::string_view name) {
 // the end. When they do not parse, the handler is not called and the user gets c.tr("cbot.usage").
 template <class Fn>
 handler make_command_handler(std::string_view name, Fn f) {
+  static_assert(std::copy_constructible<Fn>, detail::not_copyable);
   if constexpr (std::invocable<Fn&, context&>) {
     return make_handler(std::move(f));
   } else {

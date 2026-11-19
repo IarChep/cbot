@@ -57,7 +57,26 @@ bool sent_text(const std::vector<testing::sent>& out, std::string_view text) {
   return std::ranges::any_of(out, [&](auto& s) { return s.json.contains(std::format(R"("text":"{}")", text)); });
 }
 
+// A handler with move-only state cannot become a cbot::handler: shards run copies of it.
+using move_only_lambda = decltype([p = std::unique_ptr<int>()](context&) -> task<> { co_return; });
+static_assert(!std::is_constructible_v<cbot::handler, move_only_lambda>);
+static_assert(std::is_copy_constructible_v<cbot::router>);
+
 int main() {
+  // ---- clone: every copy owns its own handler state (a shard each) ----
+  {
+    router r;
+    r.command("inc", [n = 0](context&) mutable { return std::to_string(++n); });
+    router r2 = r.clone();
+    {
+      testing::fake_bot b1;  // one loop per thread: the two bots take turns
+      b1.routes().include(std::move(r));
+      expect(sent_text(b1.text("/inc"), "1") && sent_text(b1.text("/inc"), "2"), "clone: original counts 1, 2");
+    }
+    testing::fake_bot b2;
+    b2.routes().include(std::move(r2));
+    expect(sent_text(b2.text("/inc"), "1"), "clone: the copy starts from its own state");
+  }
   // ---- kinds, priorities, commands ----
   {
     testing::fake_bot bot;
