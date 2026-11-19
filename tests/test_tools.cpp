@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.bot.router;
 import cbot.bot.antiflood;
@@ -9,7 +9,7 @@ import cbot.testing;
 
 using namespace cbot;
 using namespace std::chrono_literals;
-using net::task;
+using cbot::task;
 
 struct reminder {
   std::int64_t chat = 0;
@@ -40,13 +40,13 @@ int main() {
       throw std::runtime_error("job failed");
       co_return;
     });
-    loop.run(net::sleep(115ms));
+    loop.run(cbot::sleep(115ms));
     expect(once == 1, "run_once fires once");
     expect(rep >= 4, std::format("run_repeating fires repeatedly ({})", rep));
     expect(failing >= 4, "a throwing repeating job keeps running");
     expect(jq.cancel(id), "cancel known job");
     auto before = rep;
-    loop.run(net::sleep(60ms));
+    loop.run(cbot::sleep(60ms));
     expect(rep == before, "cancelled job stops");
     expect(!jq.cancel(9999), "cancel unknown job");
 
@@ -134,7 +134,7 @@ int main() {
     b.routes().on_text([](context&) {});
     for (int user = 1; user <= 300; ++user) b.push_text("x", user, user);
     b.settle();
-    b.loop().run(net::sleep(10ms));
+    b.loop().run(cbot::sleep(10ms));
     b.text("x", 999, 999);
     expect(flood.tracked_users() <= 1, std::format("antiflood forgets refilled buckets ({} users)", flood.tracked_users()));
   }
@@ -172,7 +172,7 @@ int main() {
     loop.run(kv.set("job:old", R"({"type":"reminder","payload":{"chat":1,"text":"overdue"},"run_at":1})"));
     loop.run(kv.set("job:alien", R"({"type":"nobody::knows","payload":{},"run_at":1})"));
     loop.run(j.start(owner, b.db()));
-    loop.run(net::sleep(30ms));
+    loop.run(cbot::sleep(30ms));
     expect(got == std::vector<std::string>{"overdue"}, "a job overdue while stopped runs at start");
     expect(!loop.run(kv.get("job:old")), "done job removed");
     expect(loop.run(kv.get("job:alien")).has_value(), "job of an unknown type is kept");
@@ -182,11 +182,11 @@ int main() {
     auto never = loop.run(j.after(1s, reminder{1, "never"}));
     expect(loop.run(j.cancel(never)), "cancel -> true");
     expect(!loop.run(j.cancel(never)), "second cancel -> false");
-    loop.run(net::sleep(1300ms));
+    loop.run(cbot::sleep(1300ms));
     expect(got.size() == 2 && got[1] == "tea" && !loop.run(kv.get("job:" + id)), "after(1s) runs once, then removed");
 
     auto bad = loop.run(j.after(0s, boom{1}));
-    loop.run(net::sleep(30ms));
+    loop.run(cbot::sleep(30ms));
     expect(!loop.run(kv.get("job:" + bad)), "a throwing job is logged and removed");
 
     // a restart: another jobs_t over the same storage picks up what is pending
@@ -197,7 +197,7 @@ int main() {
       co_return;
     });
     loop.run(again.start(owner, b.db()));
-    loop.run(net::sleep(30ms));
+    loop.run(cbot::sleep(30ms));
     expect(got.back() == "again:restart", "pending job survives a restart");
   }
   return finish();

@@ -2,7 +2,7 @@ module cbot.app;
 import std;
 import cbot.error;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.http.client;
 import cbot.tls.config;
 import cbot.tg.api;
@@ -18,19 +18,19 @@ namespace cbot {
 struct bot::impl {
   config cfg;
   std::vector<std::string> migrations;
-  std::vector<std::move_only_function<net::task<void>(bot&)>> startup, shutdown;
-  net::event stop;
+  std::vector<std::move_only_function<task<void>(bot&)>> startup, shutdown;
+  event stop;
 };
 
 bot::bot(config cfg) : p_(std::make_unique<impl>()) { p_->cfg = std::move(cfg); }
 bot::bot(std::string token) : bot(config{.token = std::move(token)}) {}
 bot::~bot() = default;
 
-bot& bot::on_startup(std::move_only_function<net::task<void>(bot&)> f) {
+bot& bot::on_startup(std::move_only_function<task<void>(bot&)> f) {
   p_->startup.push_back(std::move(f));
   return *this;
 }
-bot& bot::on_shutdown(std::move_only_function<net::task<void>(bot&)> f) {
+bot& bot::on_shutdown(std::move_only_function<task<void>(bot&)> f) {
   p_->shutdown.push_back(std::move(f));
   return *this;
 }
@@ -50,7 +50,7 @@ log::level level_of(std::string_view s) {
 }
 
 // /cancel outside a dialog: forget the FSM state (a running ask() is cancelled by the dispatcher).
-net::task<void> cancel_state(context& c) {
+task<void> cancel_state(context& c) {
   bool had = c.has_chat() && c.has_user() && c.env().db && !(co_await c.state().current()).empty();
   if (had) co_await c.state().clear();
   co_await c.reply(c.tr(had ? "cbot.cancelled" : "cbot.nothing_to_cancel"));
@@ -63,7 +63,7 @@ int bot::run() {
     auto& cfg = p_->cfg;
     validate(cfg);
     log::set_level(level_of(cfg.log_level));
-    net::event_loop loop;
+    event_loop loop;
     loop.stop_on_interrupt();
     // first Ctrl+C: stop taking updates and let running handlers finish; the second stops at once
     loop.on_interrupt([this] { p_->stop.set(); });
@@ -86,7 +86,7 @@ int bot::run() {
   return 1;
 }
 
-net::task<void> bot::serve(impl& p) {
+task<void> bot::serve(impl& p) {
   auto& cfg = p.cfg;
   auto& api = *api_;
   auto db = co_await storage::open_storage(cfg.storage);
@@ -121,10 +121,10 @@ net::task<void> bot::serve(impl& p) {
   if (cfg.mode == run_mode::polling) {
     tg::polling_options opts;  // named: GCC 16 ICEs on braced temporaries in looping coroutines
     opts.stop = stop_polling.get_token();
-    net::spawn(tg::run_polling(api, sink, std::move(opts)));
+    spawn(tg::run_polling(api, sink, std::move(opts)));
   } else {
     receiver = std::make_shared<tg::webhook_receiver>(api, cfg.webhook, sink);
-    net::spawn([receiver]() -> net::task<void> { co_await receiver->run(); });
+    spawn([receiver]() -> task<void> { co_await receiver->run(); });
   }
 
   co_await p.stop.wait();

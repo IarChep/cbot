@@ -1,7 +1,7 @@
 module cbot.testing.bot;
 import std;
 import cbot.json;
-import cbot.net;
+import cbot.core;
 import cbot.http.message;
 import cbot.tg.api;
 import cbot.storage.database;
@@ -13,7 +13,7 @@ import cbot.bot.dispatcher;
 namespace cbot::testing {
 
 struct fake_bot::impl {
-  net::event_loop loop;  // first: everything below may need event_loop::current()
+  event_loop loop;  // first: everything below may need event_loop::current()
   std::deque<std::string> replies;
   std::vector<sent> log;
   std::string lang = "en";
@@ -27,7 +27,7 @@ struct fake_bot::impl {
   dispatcher disp;
 
   impl()
-      : api("TEST", [this](http::request r) -> net::task<http::response> { co_return respond(std::move(r)); }),
+      : api("TEST", [this](http::request r) -> task<http::response> { co_return respond(std::move(r)); }),
         db(loop.run(storage::open_storage("memory"))),
         env{.api = api, .db = &*db, .texts = &texts, .jobs = &jobs},
         disp(routes, env) {
@@ -86,7 +86,7 @@ cbot::router& fake_bot::routes() { return p_->routes; }
 cbot::services& fake_bot::env() { return p_->env; }
 storage::database& fake_bot::db() { return *p_->db; }
 cbot::dispatcher& fake_bot::dispatch() { return p_->disp; }
-net::event_loop& fake_bot::loop() { return p_->loop; }
+event_loop& fake_bot::loop() { return p_->loop; }
 void fake_bot::language(std::string code) { p_->lang = std::move(code); }
 void fake_bot::reply_with(std::string result_json) { p_->replies.push_back(std::move(result_json)); }
 

@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.json;
 import cbot.tg.api;
 import cbot.bot.router;
@@ -10,7 +10,7 @@ import cbot.testing;
 
 using namespace cbot;
 using namespace std::chrono_literals;
-using net::task;
+using cbot::task;
 
 struct press {
   int n = 0;
@@ -89,7 +89,7 @@ int main() {
     bot.routes().on_text([&](context& c) { texts.push_back(std::string(c.text())); });
     bot.env().dialog_timeout = 1s;
     bot.text("/signup");
-    bot.loop().run(net::sleep(1100ms));
+    bot.loop().run(cbot::sleep(1100ms));
     bot.text("late");
     expect(texts == std::vector<std::string>{"late"} && alive == 0, "dialog_timeout ends the dialog");
   }
@@ -154,7 +154,7 @@ int main() {
     bot.text("/signup", 2, 2);
     expect(alive == 2, "two parked dialogs");
     bot.dispatch().shutdown();
-    bot.loop().run(net::sleep(10ms));  // the cancelled handlers unwind on the next loop turns
+    bot.loop().run(cbot::sleep(10ms));  // the cancelled handlers unwind on the next loop turns
     expect(alive == 0 && errors == 0, "shutdown ends parked dialogs quietly");
   }
   {

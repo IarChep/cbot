@@ -1,14 +1,14 @@
 module cbot.storage.database;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 
 // Out of the interface: GCC 16 cannot read back module interfaces that define non-inline coroutines.
 namespace cbot::storage {
 
-net::task<void> database::tx(std::move_only_function<net::task<void>(database&)> body) {
-  co_await sql().transaction([&](sql_database& t) -> net::task<void> {
+task<void> database::tx(std::move_only_function<task<void>(database&)> body) {
+  co_await sql().transaction([&](sql_database& t) -> task<void> {
     // the transaction's view is also a kv_store for cbot's SQL stores; non-owning pointers
     auto* tkv = dynamic_cast<kv_store*>(&t);
     database view(tkv ? std::shared_ptr<kv_store>(std::shared_ptr<kv_store>(), tkv) : kv_,
@@ -17,7 +17,7 @@ net::task<void> database::tx(std::move_only_function<net::task<void>(database&)>
   });
 }
 
-net::task<void> database::migrate(std::vector<std::string> steps) {
+task<void> database::migrate(std::vector<std::string> steps) {
   auto& s = sql();
   using none = std::vector<sql_value>;  // no braced lists here: GCC 16 ICEs on them in looping coroutines
   co_await s.query("CREATE TABLE IF NOT EXISTS cbot_schema(version INTEGER NOT NULL)", none());
@@ -29,7 +29,7 @@ net::task<void> database::migrate(std::vector<std::string> steps) {
                                     "(applied steps must never be removed)",
                                     version, steps.size()));
   for (auto i = version; i < std::int64_t(steps.size()); ++i) {
-    co_await s.transaction([step = steps[std::size_t(i)], next = i + 1](sql_database& t) -> net::task<void> {
+    co_await s.transaction([step = steps[std::size_t(i)], next = i + 1](sql_database& t) -> task<void> {
       co_await t.query(step, std::vector<sql_value>());
       std::vector<sql_value> v(1, sql_value(next));
       co_await t.query("UPDATE cbot_schema SET version = ?", std::move(v));

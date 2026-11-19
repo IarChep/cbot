@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
 import cbot.storage.memory;
@@ -17,7 +17,7 @@ struct counter {
   int n = 0;
 };
 
-net::task<void> kv_suite(storage::kv_store& kv, std::string name) {
+cbot::task<void> kv_suite(storage::kv_store& kv, std::string name) {
   co_await kv.set("a", "1");
   expect(co_await kv.get("a") == "1", name + " kv_basic: get");
   expect(co_await kv.remove("a"), name + " kv_basic: remove existing");
@@ -38,7 +38,7 @@ net::task<void> kv_suite(storage::kv_store& kv, std::string name) {
 }
 
 #ifdef CBOT_WITH_SQLITE
-net::task<void> sql_suite(storage::sql_database& db) {
+cbot::task<void> sql_suite(storage::sql_database& db) {
   co_await db.query("CREATE TABLE t(a INTEGER, b TEXT)");
   auto ins = co_await db.query("INSERT INTO t VALUES(?, ?)", {std::int64_t{1}, std::string("x")});
   expect(ins.affected == 1, "sql insert affected");
@@ -47,7 +47,7 @@ net::task<void> sql_suite(storage::sql_database& db) {
   expect(r.rows.size() == 1 && r.rows[0] == std::vector<sql_value>{std::int64_t{1}, std::string("x")}, "sql_query: row");
 
   try {
-    co_await db.transaction([](storage::sql_database& tx) -> net::task<void> {
+    co_await db.transaction([](storage::sql_database& tx) -> cbot::task<void> {
       co_await tx.query("INSERT INTO t VALUES(2, 'y')");
       throw std::runtime_error("abort");
     });
@@ -57,7 +57,7 @@ net::task<void> sql_suite(storage::sql_database& db) {
   auto cnt = co_await db.query("SELECT count(*) FROM t");
   expect(cnt.rows[0][0] == sql_value{std::int64_t{1}}, "sql_rollback: insert undone");
 
-  co_await db.transaction([](storage::sql_database& tx) -> net::task<void> {
+  co_await db.transaction([](storage::sql_database& tx) -> cbot::task<void> {
     co_await tx.query("INSERT INTO t VALUES(3, NULL)");
   });
   auto nul = co_await db.query("SELECT b FROM t WHERE a = 3");
@@ -82,7 +82,7 @@ net::task<void> sql_suite(storage::sql_database& db) {
 #endif
 
 int main() {
-  net::event_loop loop;
+  cbot::event_loop loop;
   auto mem = storage::make_memory_kv();
   loop.run(kv_suite(*mem, "memory"));
   loop.run(check_kv(*mem, "memory"));

@@ -1,10 +1,10 @@
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.http.message;
 import cbot.http.client;
 import cbot.testing;
 
-using namespace cbot::net;
+using namespace cbot;
 using namespace cbot::http;
 
 int main() {

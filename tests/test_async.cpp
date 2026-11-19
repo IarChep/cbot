@@ -1,10 +1,10 @@
 import std;
 import cbot.error;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.testing;
 
-using namespace cbot::net;
+using namespace cbot;
 using namespace std::chrono_literals;
 
 task<int> forty_two() { co_return 42; }

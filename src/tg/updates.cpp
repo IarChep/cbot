@@ -3,7 +3,7 @@ import std;
 import cbot.error;
 import cbot.log;
 import cbot.json;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.http.server;
 import cbot.tg.api;
@@ -45,7 +45,7 @@ http::response status(int code, std::string_view reason) { return {code, std::st
 
 }  // namespace
 
-net::task<void> run_polling(api& bot, update_sink sink, polling_options opts) {
+task<void> run_polling(api& bot, update_sink sink, polling_options opts) {
   co_await bot.delete_webhook();
   get_updates params;
   params.timeout = opts.timeout_s;
@@ -61,7 +61,7 @@ net::task<void> run_polling(api& bot, update_sink sink, polling_options opts) {
       failed = true;
     }
     if (failed) {
-      co_await net::sleep(opts.backoff);
+      co_await sleep(opts.backoff);
       continue;
     }
     for (auto& raw : batch) {
@@ -88,7 +88,7 @@ webhook_receiver::webhook_receiver(api& bot, webhook_config cfg, update_sink sin
   if (cfg_.secret.empty()) cfg_.secret = random_secret();
 }
 
-net::task<void> webhook_receiver::run() {
+task<void> webhook_receiver::run() {
   set_webhook p;
   p.url = cfg_.url;
   p.secret_token = cfg_.secret;
@@ -97,7 +97,7 @@ net::task<void> webhook_receiver::run() {
   co_await server_.serve(listener_);
 }
 
-net::task<http::response> webhook_receiver::handle(http::request req) {
+task<http::response> webhook_receiver::handle(http::request req) {
   if (req.method != "POST") co_return status(405, "Method Not Allowed");
   auto h = req.hdrs.find("x-telegram-bot-api-secret-token");
   if (h == req.hdrs.end() || !same_secret(h->second, cfg_.secret)) co_return status(401, "Unauthorized");

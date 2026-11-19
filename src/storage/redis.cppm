@@ -1,6 +1,6 @@
 export module cbot.storage.redis;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.storage;
 
@@ -36,22 +36,22 @@ class redis final : public kv_store {
   explicit redis(redis_config cfg) : cfg_(std::move(cfg)) {}
 
   // Raw command, e.g. command({"INCR", "counter"}). An error reply throws storage_error.
-  net::task<resp_value> command(std::vector<std::string> args);
+  task<resp_value> command(std::vector<std::string> args);
 
-  net::task<std::optional<std::string>> get(std::string key) override;
-  net::task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
-  net::task<bool> remove(std::string key) override;
-  net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
-  net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
+  task<std::optional<std::string>> get(std::string key) override;
+  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
+  task<bool> remove(std::string key) override;
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
 
  private:
-  net::task<void> connect();
-  net::task<resp_value> roundtrip(const std::string& wire);
+  task<void> connect();
+  task<resp_value> roundtrip(const std::string& wire);
 
   redis_config cfg_;
   std::optional<net::tcp_socket> sock_;
   std::string buf_;
-  net::async_mutex mtx_;
+  async_mutex mtx_;
 };
 
 std::shared_ptr<redis> open_redis(redis_config cfg);

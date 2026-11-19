@@ -2,7 +2,7 @@ module cbot.bot.router;
 import std;
 import cbot.error;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.tg.api;
 import cbot.bot.context;
@@ -102,19 +102,19 @@ void router::set_bot_username(std::string username) { username_ = std::move(user
 
 bool router::has_command(std::string_view name) const { return commands_.contains(std::string(name)); }
 
-net::task<void> router::publish_commands(tg::api& api) {
+task<void> router::publish_commands(tg::api& api) {
   tg::set_my_commands p;
   for (auto& [name, desc] : descriptions_) p.commands.push_back({.command = name, .description = desc});
   co_await api.set_my_commands(std::move(p));
 }
 
-net::task<void> next::operator()() const {
+task<void> next::operator()() const {
   if (*called_) throw std::logic_error("next() called twice");
   *called_ = true;
   co_await run(*ch_, i_);
 }
 
-net::task<void> next::run(chain& ch, std::size_t i) {
+task<void> next::run(chain& ch, std::size_t i) {
   if (i == ch.mw.size()) {
     co_await ch.last();
     co_return;
@@ -129,11 +129,11 @@ bool router::matches(const rule& r, const context& c) const {
   return r.match(c);
 }
 
-net::task<void> router::dispatch(context& ctx) {
+task<void> router::dispatch(context& ctx) {
   co_await dispatch(ctx, [this](context& c) { return route(c); });
 }
 
-net::task<void> router::dispatch(context& ctx, std::move_only_function<net::task<void>(context&)> last) {
+task<void> router::dispatch(context& ctx, std::move_only_function<task<void>(context&)> last) {
   std::exception_ptr failure;
   try {
     next::chain ch;
@@ -154,7 +154,7 @@ net::task<void> router::dispatch(context& ctx, std::move_only_function<net::task
   }
 }
 
-net::task<void> router::route(context& ctx) {
+task<void> router::route(context& ctx) {
   detail::context_access::parse_command(ctx, username_);
   rule* hit = nullptr;
   // the cancel command wins over state rules: it must be able to leave any state
@@ -179,7 +179,7 @@ net::task<void> router::route(context& ctx) {
   if (hit) co_await run_rule(*hit, ctx);
 }
 
-net::task<void> router::run_rule(rule& r, context& ctx) {
+task<void> router::run_rule(rule& r, context& ctx) {
   // middleware of the included routers between the root and the rule, outermost first
   std::vector<scope*> scopes;
   for (auto* s = r.owner.get(); s && s != scope_.get(); s = s->parent.get()) scopes.push_back(s);
@@ -191,7 +191,7 @@ net::task<void> router::run_rule(rule& r, context& ctx) {
   co_await next::run(ch, 0);
 }
 
-net::task<void> router::report(context& ctx, std::exception_ptr e) {
+task<void> router::report(context& ctx, std::exception_ptr e) {
   try {
     std::rethrow_exception(e);
   } catch (const dialog_cancelled&) {

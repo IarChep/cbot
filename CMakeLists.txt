@@ -16,14 +16,16 @@ add_library(cbot_lib STATIC)
 target_link_libraries(cbot_lib PUBLIC cbot_std cbot_tls_deps yyjson)
 cbot_warnings(cbot_lib)
 if(CBOT_COUNT_FRAMES)  # see CbotToolchain.cmake: only on the implementation unit that counts frames
-  set_source_files_properties(src/net/loop.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_COUNT_FRAMES)
+  set_source_files_properties(src/core/loop.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_COUNT_FRAMES)
 endif()
 
 cbot_add(cbot_lib
   MODULES src/core/error.cppm
           src/core/log.cppm
-          src/net/task.cppm
-          src/net/loop.cppm
+          src/core/task.cppm
+          src/core/loop.cppm
+          src/core/sync.cppm
+          src/core/core.cppm
           src/net/socket.cppm
           src/http/message.cppm
           src/http/multipart.cppm
@@ -61,7 +63,8 @@ cbot_add(cbot_lib
           src/app/config.cppm
           src/app/bot.cppm
           src/cbot.cppm
-  SOURCES src/net/loop.cpp
+  SOURCES src/core/loop.cpp
+          src/core/sync.cpp
           src/http/message.cpp
           src/http/multipart.cpp
           src/http/client.cpp
@@ -86,12 +89,12 @@ cbot_add(cbot_lib
           src/bot/i18n.cpp)
 
 cbot_add(cbot_lib WHEN windows
-  MODULES src/net/win/iocp.cppm
-  SOURCES src/net/win/loop_iocp.cpp src/net/win/socket_win.cpp
+  MODULES src/core/win/iocp.cppm
+  SOURCES src/core/win/loop_iocp.cpp src/net/win/socket_win.cpp
   LIBS    ws2_32 mswsock)
 cbot_add(cbot_lib WHEN linux
-  MODULES src/net/linux/epoll.cppm
-  SOURCES src/net/linux/loop_epoll.cpp src/net/linux/socket_posix.cpp)
+  MODULES src/core/linux/epoll.cppm
+  SOURCES src/core/linux/loop_epoll.cpp src/net/linux/socket_posix.cpp)
 
 cbot_find(SQLITE3_LIB WHEN sqlite NAMES libsqlite3.a sqlite3)
 cbot_add(cbot_lib WHEN sqlite

@@ -1,7 +1,7 @@
 // Per-user rate limiting middleware.
 export module cbot.bot.antiflood;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.bot.router;
 
 export namespace cbot {
@@ -11,8 +11,8 @@ export namespace cbot {
 // b.use(antiflood(3.0, 5)); copies share their state.
 class antiflood {
  public:
-  antiflood(double per_second, int burst, std::move_only_function<net::task<void>(context&)> on_drop = {});
-  net::task<void> operator()(context& c, next n);
+  antiflood(double per_second, int burst, std::move_only_function<task<void>(context&)> on_drop = {});
+  task<void> operator()(context& c, next n);
   // Users with a bucket that is not full (the others are forgotten).
   std::size_t tracked_users() const noexcept;
 

@@ -2,7 +2,7 @@ module cbot.http.server;
 import std;
 import cbot.error;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.http.message;
 
@@ -18,14 +18,14 @@ response plain(int status, std::string_view reason) {
 
 }  // namespace
 
-net::task<void> server::serve(net::tcp_listener& listener) {
+task<void> server::serve(net::tcp_listener& listener) {
   for (;;) {
     auto s = co_await listener.accept();
-    net::spawn(session(std::move(s)));
+    spawn(session(std::move(s)));
   }
 }
 
-net::task<void> server::session(net::tcp_socket s) {
+task<void> server::session(net::tcp_socket s) {
   s.set_timeout(idle_timeout);
   std::string buf;
   std::array<char, 16 * 1024> tmp;

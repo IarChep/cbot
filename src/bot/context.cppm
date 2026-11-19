@@ -2,7 +2,7 @@ export module cbot.bot.context;
 import std;
 import cbot.error;
 import cbot.json;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.storage;
 export import cbot.storage.database;
@@ -34,7 +34,7 @@ struct dialog_cancelled : error {
 // How ask() waits for the next update of its (chat, user); implemented by the dispatcher.
 class dialog_hooks {
  public:
-  virtual net::task<void> next_update() = 0;  // the context now shows it; throws dialog_cancelled
+  virtual task<void> next_update() = 0;  // the context now shows it; throws dialog_cancelled
 
  protected:
   ~dialog_hooks() = default;
@@ -99,27 +99,27 @@ std::string html(std::string_view text);
 class fsm {
  public:
   template <enumeration E>
-  net::task<void> set(E state);
+  task<void> set(E state);
   template <enumeration E, json::serializable T>
-  net::task<void> set(E state, const T& data);  // state and data in one write
+  task<void> set(E state, const T& data);  // state and data in one write
   template <enumeration E>
-  net::task<bool> is(E state);
-  net::task<std::string> current();  // "<qualified enum>.<value>", "" = none
+  task<bool> is(E state);
+  task<std::string> current();  // "<qualified enum>.<value>", "" = none
 
   template <json::serializable T>
-  net::task<T> data();  // T{} if nothing stored
+  task<T> data();  // T{} if nothing stored
   template <json::serializable T>
-  net::task<void> set_data(const T& value);
+  task<void> set_data(const T& value);
   // Read, change with f(T&), write; returns the new value.
   template <json::serializable T, std::invocable<T&> Fn>
-  net::task<T> update(Fn f);
-  net::task<void> clear();  // state and data
+  task<T> update(Fn f);
+  task<void> clear();  // state and data
 
  private:
   friend class context;
   explicit fsm(context& c) : c_(&c) {}
-  net::task<void> load();
-  net::task<void> save();
+  task<void> load();
+  task<void> save();
   template <json::serializable T>
   T parse_data();
 
@@ -161,28 +161,28 @@ class context {
   services& env() noexcept { return *s_; }
 
   // --- sending to this chat ---
-  net::task<tg::sent_message> reply(std::string text, markup m = {});
+  task<tg::sent_message> reply(std::string text, markup m = {});
   // Anything that returns a Message, chat_id filled in: reply(tg::send_dice{}).
   template <tg::api_params P>
     requires std::same_as<typename P::result_type, tg::message>
-  net::task<tg::sent_message> reply(P params) {
+  task<tg::sent_message> reply(P params) {
     params.chat_id = chat_id();
     return api().send(std::move(params));  // serialized before returning: nothing dangles
   }
-  net::task<tg::sent_message> quote(std::string text, markup m = {});  // a reply to this message
-  net::task<tg::sent_message> reply_photo(tg::input_file f, std::optional<std::string> caption = {});
-  net::task<tg::sent_message> reply_document(tg::input_file f, std::optional<std::string> caption = {});
-  net::task<tg::sent_message> reply_video(tg::input_file f, std::optional<std::string> caption = {});
-  net::task<tg::sent_message> reply_audio(tg::input_file f, std::optional<std::string> caption = {});
-  net::task<tg::sent_message> reply_voice(tg::input_file f, std::optional<std::string> caption = {});
-  net::task<tg::sent_message> reply_animation(tg::input_file f, std::optional<std::string> caption = {});
-  net::task<tg::sent_message> reply_sticker(tg::input_file f);
+  task<tg::sent_message> quote(std::string text, markup m = {});  // a reply to this message
+  task<tg::sent_message> reply_photo(tg::input_file f, std::optional<std::string> caption = {});
+  task<tg::sent_message> reply_document(tg::input_file f, std::optional<std::string> caption = {});
+  task<tg::sent_message> reply_video(tg::input_file f, std::optional<std::string> caption = {});
+  task<tg::sent_message> reply_audio(tg::input_file f, std::optional<std::string> caption = {});
+  task<tg::sent_message> reply_voice(tg::input_file f, std::optional<std::string> caption = {});
+  task<tg::sent_message> reply_animation(tg::input_file f, std::optional<std::string> caption = {});
+  task<tg::sent_message> reply_sticker(tg::input_file f);
   // copyMessage of this message to `chat` (an echo is c.copy_to(c.chat_id())).
-  net::task<tg::sent_message> copy_to(std::int64_t chat);
+  task<tg::sent_message> copy_to(std::int64_t chat);
   // Edits the message under the pressed button (or this update's message).
-  net::task<void> edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard = {});
+  task<void> edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard = {});
   // Stops a button's spinner (optionally with a toast / alert); done automatically if not called.
-  net::task<void> answer(std::string toast = {}, bool alert = false);
+  task<void> answer(std::string toast = {}, bool alert = false);
   bool answered() const noexcept { return answered_; }
 
   // --- dialogs: the handler waits for the user's next message (or button press) ---
@@ -192,9 +192,9 @@ class context {
   // taken earlier stay valid. /cancel (bot_base::cancel_command), another registered command or
   // services::dialog_timeout throw dialog_cancelled into the handler.
   template <class T = std::string>
-  net::task<T> ask(std::string question, ask_options<T> opts = {});
+  task<T> ask(std::string question, ask_options<T> opts = {});
   // Inline buttons, one per option; the index of the pressed one.
-  net::task<std::size_t> choose(std::string question, std::vector<std::string> options);
+  task<std::size_t> choose(std::string question, std::vector<std::string> options);
 
   // Text in the user's language: the bot's texts, then cbot's built-in ones.
   template <class... A>
@@ -204,19 +204,19 @@ class context {
 
   // Per-user / per-chat data: KV "user:<id>:<qualified T>" / "chat:<id>:<qualified T>".
   template <json::serializable T>
-  net::task<T> user_data() {
+  task<T> user_data() {
     co_return (co_await db().get<T>(data_key<T>("user", user().id))).value_or(T{});
   }
   template <json::serializable T>
-  net::task<void> set_user_data(const T& v) {
+  task<void> set_user_data(const T& v) {
     return db().set(data_key<T>("user", user().id), v);
   }
   template <json::serializable T>
-  net::task<T> chat_data() {
+  task<T> chat_data() {
     co_return (co_await db().get<T>(data_key<T>("chat", chat_id()))).value_or(T{});
   }
   template <json::serializable T>
-  net::task<void> set_chat_data(const T& v) {
+  task<void> set_chat_data(const T& v) {
     return db().set(data_key<T>("chat", chat_id()), v);
   }
 
@@ -236,7 +236,7 @@ class context {
     throw cbot::error(std::format("context has no {} (set it in a middleware with c.set(...))", typeid(T).name()));
   }
 
-  net::clock::time_point received = net::clock::now();
+  clock::time_point received = clock::now();
 
  private:
   friend class fsm;
@@ -315,7 +315,7 @@ std::optional<T> context::answer_of() {
 }
 
 template <class T>
-net::task<T> context::ask(std::string question, ask_options<T> opts) {
+task<T> context::ask(std::string question, ask_options<T> opts) {
   if (!has_chat() || !has_user()) throw cbot::error("ask needs a chat and a user");
   if (!dialog_) throw cbot::error("ask needs a running bot (or testing::fake_bot)");
   co_await reply(std::move(question), std::move(opts.keyboard));
@@ -340,7 +340,7 @@ T fsm::parse_data() {
 }
 
 template <enumeration E>
-net::task<void> fsm::set(E state) {
+task<void> fsm::set(E state) {
   auto key = json::enum_key(state);
   co_await load();
   c_->fsm_->state = std::move(key);
@@ -348,7 +348,7 @@ net::task<void> fsm::set(E state) {
 }
 
 template <enumeration E, json::serializable T>
-net::task<void> fsm::set(E state, const T& data) {
+task<void> fsm::set(E state, const T& data) {
   auto key = json::enum_key(state);
   auto text = json::serialize(data);  // before suspending: `data` may be a temporary
   co_await load();
@@ -358,18 +358,18 @@ net::task<void> fsm::set(E state, const T& data) {
 }
 
 template <enumeration E>
-net::task<bool> fsm::is(E state) {
+task<bool> fsm::is(E state) {
   co_return co_await current() == json::enum_key(state);
 }
 
 template <json::serializable T>
-net::task<T> fsm::data() {
+task<T> fsm::data() {
   co_await load();
   co_return parse_data<T>();
 }
 
 template <json::serializable T>
-net::task<void> fsm::set_data(const T& value) {
+task<void> fsm::set_data(const T& value) {
   auto text = json::serialize(value);
   co_await load();
   c_->fsm_->data.text = std::move(text);
@@ -377,7 +377,7 @@ net::task<void> fsm::set_data(const T& value) {
 }
 
 template <json::serializable T, std::invocable<T&> Fn>
-net::task<T> fsm::update(Fn f) {
+task<T> fsm::update(Fn f) {
   co_await load();
   T value = parse_data<T>();
   f(value);

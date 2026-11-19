@@ -5,7 +5,7 @@ import cbot.testing.tg;
 
 using namespace cbot;
 using namespace std::chrono_literals;
-using clk = cbot::net::clock;
+using clk = cbot::clock;
 
 constexpr std::string_view ok_msg = R"({"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":5,"type":"private"}}})";
 
@@ -16,7 +16,7 @@ task<> three(tg::api& api, std::int64_t a, std::int64_t b, std::int64_t c) {
 }
 
 int main() {
-  cbot::net::event_loop loop;
+  cbot::event_loop loop;
   cbot::testing::fake_transport ft;
   for (int i = 0; i < 30; ++i) ft.replies.emplace_back(ok_msg);
   tg::api api("T", ft.make());
@@ -67,7 +67,7 @@ int main() {
         co_await api2.send_message(std::move(m));
       }
     }());
-    loop.run(cbot::net::sleep(20ms));
+    loop.run(cbot::sleep(20ms));
     loop.run(api2.send_message({.chat_id = 5000, .text = "x"}));
     expect(api2.tracked_chats() <= 1, std::format("limiter table shrinks ({} chats)", api2.tracked_chats()));
   }

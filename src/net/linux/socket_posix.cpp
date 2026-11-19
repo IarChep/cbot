@@ -15,8 +15,8 @@ module;
 module cbot.net.socket;
 import std;
 import cbot.error;
-import cbot.net;
-import cbot.net.linux;
+import cbot.core;
+import cbot.core.linux;
 
 namespace cbot::net {
 

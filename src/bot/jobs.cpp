@@ -2,7 +2,7 @@ module cbot.bot.jobs;
 import std;
 import cbot.json;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.error;
 import cbot.storage.database;
 
@@ -31,7 +31,7 @@ std::int64_t unix_now() {
 
 using job_state = std::shared_ptr<jobs_t::state>;
 
-net::task<void> run_safely(jobs_t::state& s) {
+task<void> run_safely(jobs_t::state& s) {
   try {
     co_await s.fn();
   } catch (...) {
@@ -39,25 +39,25 @@ net::task<void> run_safely(jobs_t::state& s) {
   }
 }
 
-net::task<void> once_runner(job_state s, std::chrono::milliseconds delay) {
-  co_await net::sleep(delay);
+task<void> once_runner(job_state s, std::chrono::milliseconds delay) {
+  co_await sleep(delay);
   if (!s->cancelled) co_await run_safely(*s);
   s->done = true;
 }
 
-net::task<void> repeating_runner(job_state s, std::chrono::milliseconds interval, std::chrono::milliseconds first) {
-  co_await net::sleep(first);
+task<void> repeating_runner(job_state s, std::chrono::milliseconds interval, std::chrono::milliseconds first) {
+  co_await sleep(first);
   while (!s->cancelled) {
     co_await run_safely(*s);
-    co_await net::sleep(interval);
+    co_await sleep(interval);
   }
   s->done = true;
 }
 
-net::task<void> daily_runner(job_state s, std::chrono::seconds tod) {
+task<void> daily_runner(job_state s, std::chrono::seconds tod) {
   while (!s->cancelled) {
     auto now = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now());
-    co_await net::sleep(std::chrono::duration_cast<std::chrono::milliseconds>(next_daily(now, tod) - now));
+    co_await sleep(std::chrono::duration_cast<std::chrono::milliseconds>(next_daily(now, tod) - now));
     if (!s->cancelled) co_await run_safely(*s);
   }
   s->done = true;
@@ -80,19 +80,19 @@ jobs_t::id jobs_t::add(std::shared_ptr<state> s) {
 
 jobs_t::id jobs_t::run_once(std::chrono::milliseconds delay, job j) {
   auto s = std::make_shared<state>(std::move(j));
-  net::spawn(once_runner(s, delay));
+  spawn(once_runner(s, delay));
   return add(std::move(s));
 }
 
 jobs_t::id jobs_t::run_repeating(std::chrono::milliseconds interval, job j, std::optional<std::chrono::milliseconds> first) {
   auto s = std::make_shared<state>(std::move(j));
-  net::spawn(repeating_runner(s, interval, first.value_or(interval)));
+  spawn(repeating_runner(s, interval, first.value_or(interval)));
   return add(std::move(s));
 }
 
 jobs_t::id jobs_t::run_daily(std::chrono::seconds utc_time_of_day, job j) {
   auto s = std::make_shared<state>(std::move(j));
-  net::spawn(daily_runner(s, utc_time_of_day));
+  spawn(daily_runner(s, utc_time_of_day));
   return add(std::move(s));
 }
 
@@ -106,7 +106,7 @@ bool jobs_t::cancel(id job_id) {
 
 // ---- persistent jobs ----
 
-net::task<std::string> jobs_t::schedule(std::string type, std::string payload, std::int64_t run_at) {
+task<std::string> jobs_t::schedule(std::string type, std::string payload, std::int64_t run_at) {
   auto job_id = random_id();
   job_record r{std::move(type), json::raw_json{std::move(payload)}, run_at};
   co_await db_->set("job:" + job_id, r);
@@ -114,12 +114,12 @@ net::task<std::string> jobs_t::schedule(std::string type, std::string payload, s
   co_return job_id;
 }
 
-net::task<bool> jobs_t::cancel(std::string job_id) {
+task<bool> jobs_t::cancel(std::string job_id) {
   if (!db_) co_return false;
   co_return co_await db_->remove("job:" + job_id);  // fire() finds no record and does nothing
 }
 
-net::task<void> jobs_t::load(storage::database& db) {
+task<void> jobs_t::load(storage::database& db) {
   db_ = &db;
   auto all = co_await db.scan<job_record>("job:");
   for (auto& [key, r] : all) {
@@ -129,12 +129,12 @@ net::task<void> jobs_t::load(storage::database& db) {
 }
 
 void jobs_t::arm(std::string job_id, std::int64_t run_at) {
-  net::spawn(fire(std::move(job_id), run_at));
+  spawn(fire(std::move(job_id), run_at));
 }
 
-net::task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {
+task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {
   auto wait = std::chrono::seconds(run_at - unix_now());
-  if (wait.count() > 0) co_await net::sleep(wait);
+  if (wait.count() > 0) co_await sleep(wait);
   auto key = "job:" + job_id;
   try {
     auto r = co_await db_->get<job_record>(key);

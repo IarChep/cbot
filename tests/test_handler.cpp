@@ -1,11 +1,11 @@
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.bot.router;
 import cbot.testing.bot;
 import cbot.testing;
 
 using namespace cbot;
-using net::task;
+using cbot::task;
 
 std::vector<std::string> texts(const std::vector<testing::sent>& out) {
   std::vector<std::string> t;

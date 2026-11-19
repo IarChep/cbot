@@ -1,10 +1,10 @@
 module;
-#include "win32.h"
+#include "../../core/win/win32.h"
 module cbot.net.socket;
 import std;
 import cbot.error;
-import cbot.net;
-import cbot.net.win;
+import cbot.core;
+import cbot.core.win;
 
 namespace cbot::net {
 

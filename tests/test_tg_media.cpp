@@ -1,5 +1,5 @@
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.http.message;
 import cbot.tg.api;
 import cbot.testing;
@@ -18,7 +18,7 @@ std::string text_of(const http::part* p) { return p ? std::get<std::string>(p->d
 constexpr std::string_view ok_msg = R"({"ok":true,"result":{"message_id":9,"date":1,"chat":{"id":5,"type":"private"}}})";
 
 int main() {
-  net::event_loop loop;
+  cbot::event_loop loop;
   auto tmp = std::filesystem::temp_directory_path();
   auto jpg = tmp / "a.jpg";
   auto mp4 = tmp / "b.mp4";

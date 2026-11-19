@@ -2,7 +2,7 @@ export module cbot.bot.router;
 import std;
 import cbot.json;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 export import cbot.bot.context;
 export import cbot.bot.filters;
@@ -27,17 +27,17 @@ class router;
 // Continues the middleware chain (and finally the handler). Call it at most once.
 class next {
  public:
-  net::task<void> operator()() const;
+  task<void> operator()() const;
 
  private:
   friend class router;
   struct chain {
-    std::vector<std::move_only_function<net::task<void>(context&, next)>*> mw;
-    std::move_only_function<net::task<void>()> last;
+    std::vector<std::move_only_function<task<void>(context&, next)>*> mw;
+    std::move_only_function<task<void>()> last;
     context* c;
   };
   next(chain& ch, std::size_t i, bool& called) : ch_(&ch), i_(i), called_(&called) {}
-  static net::task<void> run(chain& ch, std::size_t i);
+  static task<void> run(chain& ch, std::size_t i);
   chain* ch_;
   std::size_t i_;
   bool* called_;
@@ -45,10 +45,10 @@ class next {
 
 // Runs around updates: code before `co_await n()` on the way in, after it on the way out (an
 // exception from the handler passes through); not calling n() stops the update.
-using middleware = std::move_only_function<net::task<void>(context&, next)>;
+using middleware = std::move_only_function<task<void>(context&, next)>;
 
 // Called once per update whose handler or middleware threw (instead of just logging it).
-using error_handler = std::move_only_function<net::task<void>(context&, std::exception_ptr)>;
+using error_handler = std::move_only_function<task<void>(context&, std::exception_ptr)>;
 
 // "what()" of an exception_ptr, for error handlers.
 std::string describe(std::exception_ptr e);
@@ -130,14 +130,14 @@ class router {
   void set_bot_username(std::string username);
   bool has_command(std::string_view name) const;
   // setMyCommands with every command registered with a description.
-  net::task<void> publish_commands(tg::api& api);
+  task<void> publish_commands(tg::api& api);
 
   // Runs middleware and the matching rule; errors go to on_error (or the log), never out.
-  net::task<void> dispatch(context& ctx);
+  task<void> dispatch(context& ctx);
   // Same middleware and error handling, `last` instead of rule selection (the dispatcher: answers to ask()).
-  net::task<void> dispatch(context& ctx, std::move_only_function<net::task<void>(context&)> last);
+  task<void> dispatch(context& ctx, std::move_only_function<task<void>(context&)> last);
   // Rule selection and the rule's own middleware, without the root's middleware.
-  net::task<void> route(context& ctx);
+  task<void> route(context& ctx);
   const std::string& bot_username() const noexcept { return username_; }
 
  protected:
@@ -152,8 +152,8 @@ class router {
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);
   void add_callback_prefix(std::string prefix, std::string type);
-  net::task<void> run_rule(rule& r, context& ctx);
-  net::task<void> report(context& ctx, std::exception_ptr e);
+  task<void> run_rule(rule& r, context& ctx);
+  task<void> report(context& ctx, std::exception_ptr e);
   bool matches(const rule& r, const context& c) const;
 
   std::shared_ptr<scope> scope_;
@@ -171,7 +171,7 @@ router& router::on_callback(Fn f, predicate p) {
   constexpr auto prefix = tg::callback_prefix_of<T>();
   add_callback_prefix(std::string(prefix), typeid(T).name());
   return add(F::callback_data_starts_with(std::format("{}:", prefix)) && std::move(p),
-             [f = std::move(f)](context& c) mutable -> net::task<void> {
+             [f = std::move(f)](context& c) mutable -> task<void> {
                auto raw = c.callback()->data.value_or("");
                auto data = tg::decode_callback<T>(raw);
                if (!data) {  // an old button, or data that no longer fits T: the router answers it

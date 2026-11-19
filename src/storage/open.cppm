@@ -1,6 +1,6 @@
 export module cbot.storage.open;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.storage.database;
 import cbot.storage.redis;
 
@@ -12,7 +12,7 @@ export namespace cbot::storage {
 //   postgres://... | postgresql://...        PostgreSQL (the whole string goes to libpq)
 //   redis://[:password@]host[:port][/db][?prefix=p]
 // A kind missing from this build throws config_error listing the available ones.
-net::task<database> open_storage(std::string url);
+task<database> open_storage(std::string url);
 
 // Kinds built into this binary, e.g. {"memory", "sqlite", "postgres", "redis"}.
 std::vector<std::string_view> storage_kinds();

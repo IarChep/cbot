@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.memory;
 import cbot.storage.database;
@@ -28,7 +28,7 @@ struct id_only {
 };
 
 template <class E, class T>
-bool throws(net::event_loop& loop, net::task<T> t, std::string_view contains = {}) {
+bool throws(cbot::event_loop& loop, cbot::task<T> t, std::string_view contains = {}) {
   try {
     loop.run(std::move(t));
   } catch (const E& e) {
@@ -38,7 +38,7 @@ bool throws(net::event_loop& loop, net::task<T> t, std::string_view contains = {
 }
 
 int main() {
-  net::event_loop loop;
+  cbot::event_loop loop;
   auto store = loop.run(storage::open_sqlite(":memory:"));
   database db(store, store);
 
@@ -74,7 +74,7 @@ int main() {
   // --- tx ---
   bool threw = false;
   try {
-    loop.run(db.tx([](database& tx) -> net::task<void> {
+    loop.run(db.tx([](database& tx) -> cbot::task<void> {
       co_await tx.exec("INSERT INTO users(id, name, age) VALUES(2, 'Bob', 5)");
       throw std::runtime_error("abort");
     }));
@@ -88,7 +88,7 @@ int main() {
   store->busy_timeout = 50ms;
   std::string what;
   try {
-    loop.run(db.tx([&](database& tx) -> net::task<void> {
+    loop.run(db.tx([&](database& tx) -> cbot::task<void> {
       try {
         co_await db.get<int>("k");
       } catch (const storage_error& e) {

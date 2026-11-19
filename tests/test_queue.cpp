@@ -8,7 +8,7 @@ using namespace std::chrono_literals;
 using cbot::update_queue;
 
 int main() {
-  cbot::net::event_loop loop;
+  cbot::event_loop loop;
   update_queue q;
   std::vector<std::string> trace;
 

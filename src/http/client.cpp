@@ -1,7 +1,7 @@
 module cbot.http.client;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.tls;
 import cbot.http.message;
@@ -16,11 +16,11 @@ std::string host_header(const origin& o) {
 }
 
 template <class S>
-net::task<std::size_t> read_some(S& s, std::span<char> buf) {
+task<std::size_t> read_some(S& s, std::span<char> buf) {
   co_return co_await std::visit([&](auto& x) { return x.read(buf); }, s);
 }
 template <class S>
-net::task<void> write_some(S& s, std::string_view data) {
+task<void> write_some(S& s, std::string_view data) {
   co_await std::visit([&](auto& x) { return x.write_all(data); }, s);
 }
 
@@ -49,13 +49,13 @@ origin parse_origin(std::string_view url) {
   return o;
 }
 
-net::task<std::unique_ptr<client::connection>> client::acquire(const origin& o, bool& reused) {
+task<std::unique_ptr<client::connection>> client::acquire(const origin& o, bool& reused) {
   auto& p = pools_[o];
   for (;;) {
     while (!p.idle.empty()) {
       auto c = std::move(p.idle.back());
       p.idle.pop_back();
-      bool fresh = net::clock::now() - c->idle_since < idle_timeout;
+      bool fresh = clock::now() - c->idle_since < idle_timeout;
       if (fresh && std::visit([](auto& s) { return s.idle_alive(); }, c->stream)) {
         reused = true;
         co_return c;
@@ -92,18 +92,18 @@ net::task<std::unique_ptr<client::connection>> client::acquire(const origin& o, 
 void client::release(const origin& o, std::unique_ptr<connection> c, bool keep) {
   auto& p = pools_[o];
   if (keep && c) {
-    c->idle_since = net::clock::now();
+    c->idle_since = clock::now();
     p.idle.push_back(std::move(c));
   } else
     --p.open;
   if (!p.waiters.empty()) {
     auto h = p.waiters.front();
     p.waiters.pop_front();
-    net::event_loop::current().schedule(h);
+    event_loop::current().schedule(h);
   }
 }
 
-net::task<response> client::exchange(connection& c, const origin& o, const request& req, attempt_state& st) {
+task<response> client::exchange(connection& c, const origin& o, const request& req, attempt_state& st) {
   auto host = host_header(o);
   if (req.multipart) {
     co_await write_some(c.stream, serialize_head(req, host));
@@ -139,7 +139,7 @@ bool idempotent(std::string_view method) {
 }
 }  // namespace
 
-net::task<response> client::send(const origin& o, request req) {
+task<response> client::send(const origin& o, request req) {
   for (int attempt = 0;; ++attempt) {
     bool reused = false;
     auto c = co_await acquire(o, reused);

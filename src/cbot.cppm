@@ -6,7 +6,7 @@ export module cbot;
 export import std;
 export import cbot.error;
 export import cbot.log;
-export import cbot.net;
+export import cbot.core;
 export import cbot.tg.api;
 export import cbot.storage;
 export import cbot.storage.database;
@@ -18,14 +18,6 @@ export import cbot.bot.jobs;
 export import cbot.bot.i18n;
 
 export namespace cbot {
-
-// coroutines
-using net::task;
-using net::sleep;
-using net::spawn;
-using net::all;
-using net::event;
-using net::run_blocking;
 
 // Telegram building blocks (the rest: tg::send_photo, tg::message, ...)
 using tg::input_file;

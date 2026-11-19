@@ -1,19 +1,19 @@
 module cbot.testing.kv;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
 import cbot.testing;
 
 using namespace std::chrono_literals;
 
-cbot::net::task<void> check_kv(cbot::storage::kv_store& kv, std::string name) {
-  using cbot::net::task;
+cbot::task<void> check_kv(cbot::storage::kv_store& kv, std::string name) {
+  using cbot::task;
   co_await kv.set("ttl:short", "1", 1s);
   co_await kv.set("ttl:forever", "2");
   expect(co_await kv.get("ttl:short") == "1", name + " ttl: alive before expiry");
-  co_await cbot::net::sleep(1100ms);
+  co_await cbot::sleep(1100ms);
   expect(!(co_await kv.get("ttl:short")), name + " ttl: expired = absent");
   auto rest = co_await kv.scan("ttl:");
   expect(rest.size() == 1 && rest[0].first == "ttl:forever", name + " ttl: scan skips expired");
@@ -27,7 +27,7 @@ cbot::net::task<void> check_kv(cbot::storage::kv_store& kv, std::string name) {
 
   std::vector<task<std::int64_t>> many;
   for (int i = 0; i < 50; ++i) many.push_back(kv.incr("par"));
-  co_await cbot::net::all(std::move(many));
+  co_await cbot::when_all(std::move(many));
   expect(co_await kv.get("par") == "50", name + " incr: 50 concurrent increments");
 
   co_await kv.set("word", "\"abc\"");
@@ -43,8 +43,8 @@ cbot::net::task<void> check_kv(cbot::storage::kv_store& kv, std::string name) {
   co_await kv.remove("word");
 }
 
-cbot::net::task<void> check_store(cbot::storage::sql_store& db, std::string name) {
-  using cbot::net::task;
+cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name) {
+  using cbot::task;
   using cbot::storage::sql_value;
   co_await db.query("CREATE TABLE tx_t(a INTEGER)");
   try {

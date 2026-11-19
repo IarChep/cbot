@@ -1,6 +1,6 @@
 export module cbot.tg.api:sent_message;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.tg.methods;
 
 export namespace cbot::tg {
@@ -26,11 +26,11 @@ class sent_message {
   const message& operator*() const;  // std::logic_error for inline messages
   const message* operator->() const { return &**this; }
 
-  net::task<void> edit_text(std::string text, std::optional<inline_keyboard_markup> keyboard = {});
-  net::task<void> edit_caption(std::string caption, std::optional<inline_keyboard_markup> keyboard = {});
-  net::task<void> edit_media(input_media media, std::optional<inline_keyboard_markup> keyboard = {});
-  net::task<void> edit_keyboard(inline_keyboard_markup keyboard);
-  net::task<void> remove();  // chat messages only
+  task<void> edit_text(std::string text, std::optional<inline_keyboard_markup> keyboard = {});
+  task<void> edit_caption(std::string caption, std::optional<inline_keyboard_markup> keyboard = {});
+  task<void> edit_media(input_media media, std::optional<inline_keyboard_markup> keyboard = {});
+  task<void> edit_keyboard(inline_keyboard_markup keyboard);
+  task<void> remove();  // chat messages only
 
  private:
   struct chat_target {
@@ -41,7 +41,7 @@ class sent_message {
   template <class P>
   P targeted() const;
   template <class P>
-  net::task<void> edit(P params);
+  task<void> edit(P params);
 
   api* api_;
   std::variant<chat_target, std::string> target_;

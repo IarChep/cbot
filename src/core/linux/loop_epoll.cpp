@@ -5,11 +5,11 @@ module;
 #include <signal.h>
 #include <unistd.h>
 #include <errno.h>
-module cbot.net;
+module cbot.core.loop;
 import std;
-import cbot.net.linux;
+import cbot.core.linux;
 
-namespace cbot::net {
+namespace cbot {
 
 namespace {
 int epfd(void* native) { return int(reinterpret_cast<std::intptr_t>(native)); }
@@ -82,4 +82,4 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
   }
 }
 
-}  // namespace cbot::net
+}  // namespace cbot

@@ -1,10 +1,11 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.tls;
 import cbot.testing;
 
+using namespace cbot;
 using namespace cbot::net;
 using namespace cbot::tls;
 

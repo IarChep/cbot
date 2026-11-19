@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.http.message;
 import cbot.tg.api;
@@ -15,7 +15,7 @@ std::string upd(int id) {
   return std::format(R"({{"update_id":{},"message":{{"message_id":1,"date":1,"chat":{{"id":5,"type":"private"}},"text":"t{}"}}}})", id, id);
 }
 
-net::task<int> post(std::uint16_t port, std::string method, std::string secret, std::string body) {
+cbot::task<int> post(std::uint16_t port, std::string method, std::string secret, std::string body) {
   auto s = co_await net::tcp_socket::connect("127.0.0.1", port);
   std::string req = std::format("{} /hook HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n", method, body.size());
   if (!secret.empty()) req += std::format("X-Telegram-Bot-Api-Secret-Token: {}\r\n", secret);
@@ -33,7 +33,7 @@ net::task<int> post(std::uint16_t port, std::string method, std::string secret, 
 }
 
 int main() {
-  net::event_loop loop;
+  cbot::event_loop loop;
   constexpr std::string_view ok_true = R"({"ok":true,"result":true})";
   {
     testing::fake_transport ft;
@@ -92,7 +92,7 @@ int main() {
     std::vector<std::int64_t> seen;
     tg::webhook_receiver recv(api, {.url = "https://example.org/hook", .listen_port = 0, .secret = "s3cret"},
                               [&](tg::update u, std::string) { seen.push_back(u.update_id); });
-    net::spawn(recv.run());
+    cbot::spawn(recv.run());
     auto port = recv.port();
     expect(loop.run(post(port, "POST", "s3cret", upd(1))) == 200, "webhook_ok: 200");
     expect(seen == std::vector<std::int64_t>{1}, "webhook_ok: delivered");

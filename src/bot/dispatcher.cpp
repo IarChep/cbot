@@ -1,6 +1,6 @@
 module cbot.bot.dispatcher;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.bot.context;
 import cbot.bot.router;
@@ -23,8 +23,8 @@ std::optional<std::pair<std::int64_t, std::int64_t>> dialog_key(const tg::update
 struct dispatcher::session final : dialog_hooks {
   dispatcher* d;
   context ctx;
-  net::event changed;  // parked again, or finished
-  net::event resume;   // the next update (or a cancellation) is there
+  event changed;  // parked again, or finished
+  event resume;   // the next update (or a cancellation) is there
   std::optional<dialog_cancelled::why> cancelled;
   bool done = false;
   std::weak_ptr<session> self;
@@ -33,7 +33,7 @@ struct dispatcher::session final : dialog_hooks {
 
   key my_key() const { return key(ctx.chat_id(), ctx.user().id); }
 
-  net::task<void> next_update() override {
+  task<void> next_update() override {
     if (cancelled) throw dialog_cancelled(*cancelled);
     auto k = my_key();
     d->waiters_[k] = self.lock();
@@ -58,7 +58,7 @@ dispatcher::~dispatcher() { shutdown(); }
 void dispatcher::push(tg::update u, std::string raw) {
   if (stopped_) return;
   auto k = update_queue::key_of(u);
-  queue_.push(k, [this, u = std::move(u), raw = std::move(raw)]() mutable -> net::task<void> {
+  queue_.push(k, [this, u = std::move(u), raw = std::move(raw)]() mutable -> task<void> {
     co_await handle(std::move(u), std::move(raw));
   });
 }
@@ -71,7 +71,7 @@ void dispatcher::shutdown() {
   }
 }
 
-net::task<void> dispatcher::handle(tg::update u, std::string raw) {
+task<void> dispatcher::handle(tg::update u, std::string raw) {
   auto k = dialog_key(u);
   auto it = k ? waiters_.find(*k) : waiters_.end();
   if (it == waiters_.end()) {
@@ -83,11 +83,11 @@ net::task<void> dispatcher::handle(tg::update u, std::string raw) {
   co_await root_->dispatch(c, [&](context& ctx) { return answer(s, ctx, std::move(u), std::move(raw)); });
 }
 
-net::task<void> dispatcher::start(tg::update u, std::string raw) {
+task<void> dispatcher::start(tg::update u, std::string raw) {
   auto s = std::make_shared<session>(*this, *s_, std::move(u), std::move(raw));
   s->self = s;
   detail::context_access::set_dialog(s->ctx, s.get());
-  net::spawn([this, s]() -> net::task<void> {
+  spawn([this, s]() -> task<void> {
     co_await root_->dispatch(s->ctx);
     s->done = true;
     s->changed.set();
@@ -95,7 +95,7 @@ net::task<void> dispatcher::start(tg::update u, std::string raw) {
   co_await s->changed.wait();  // finished or parked in ask()
 }
 
-net::task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw) {
+task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw) {
   detail::context_access::parse_command(c, root_->bot_username());
   auto cmd = std::string(c.command());
   if (!cmd.empty() && cmd == s_->cancel_command) {
@@ -116,7 +116,7 @@ net::task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::u
   detail::context_access::set_answered(c, s->ctx.answered());  // a press ask() took is already answered
 }
 
-net::task<void> dispatcher::cancel(std::shared_ptr<session> s, dialog_cancelled::why why) {
+task<void> dispatcher::cancel(std::shared_ptr<session> s, dialog_cancelled::why why) {
   waiters_.erase(s->my_key());
   s->cancelled = why;
   s->changed.reset();

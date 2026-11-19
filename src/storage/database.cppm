@@ -2,7 +2,7 @@ export module cbot.storage.database;
 import std;
 import cbot.error;
 import cbot.json;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 
 namespace cbot::storage::detail {
@@ -144,7 +144,7 @@ class database {
 
   // --- KV: values are JSON (cbot.json) ---
   template <json::serializable T>
-  net::task<std::optional<T>> get(std::string key) {
+  task<std::optional<T>> get(std::string key) {
     auto raw = co_await kv().get(key);
     if (!raw) co_return std::nullopt;
     auto v = json::parse<T>(*raw);
@@ -152,13 +152,13 @@ class database {
     co_return std::move(*v);
   }
   template <json::serializable T>
-  net::task<void> set(std::string key, const T& value, std::chrono::seconds ttl = {}) {
+  task<void> set(std::string key, const T& value, std::chrono::seconds ttl = {}) {
     return kv().set(std::move(key), json::serialize(value), ttl);
   }
-  net::task<bool> remove(std::string key) { return kv().remove(std::move(key)); }
-  net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) { return kv().incr(std::move(key), by); }
+  task<bool> remove(std::string key) { return kv().remove(std::move(key)); }
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1) { return kv().incr(std::move(key), by); }
   template <json::serializable T>
-  net::task<std::vector<std::pair<std::string, T>>> scan(std::string prefix) {
+  task<std::vector<std::pair<std::string, T>>> scan(std::string prefix) {
     auto raw = co_await kv().scan(std::move(prefix));
     std::vector<std::pair<std::string, T>> out;
     out.reserve(raw.size());
@@ -172,23 +172,23 @@ class database {
 
   // --- SQL: `?` placeholders ---
   template <sql_row R, sql_param... A>
-  net::task<std::vector<R>> query(std::string sql, const A&... args) {
+  task<std::vector<R>> query(std::string sql, const A&... args) {
     return query_rows<R>(std::move(sql), std::vector<sql_value>{detail::to_sql(args)...});
   }
   // First row, or nullopt.
   template <sql_row R, sql_param... A>
-  net::task<std::optional<R>> one(std::string sql, const A&... args) {
+  task<std::optional<R>> one(std::string sql, const A&... args) {
     return first_row<R>(std::move(sql), std::vector<sql_value>{detail::to_sql(args)...});
   }
   // Rows changed.
   template <sql_param... A>
-  net::task<std::int64_t> exec(std::string sql, const A&... args) {
+  task<std::int64_t> exec(std::string sql, const A&... args) {
     return exec_params(std::move(sql), std::vector<sql_value>{detail::to_sql(args)...});
   }
   // INSERT INTO table(<field names>) VALUES(?, ...) from an aggregate's fields.
   template <class Row>
     requires std::is_aggregate_v<Row>
-  net::task<std::int64_t> insert(std::string_view table, const Row& row) {
+  task<std::int64_t> insert(std::string_view table, const Row& row) {
     static_assert(sql_row<Row> && !sql_scalar<Row>, "db.insert: Row must be a struct of scalars / optional scalars");
     if (!detail::valid_table_name(table)) throw std::invalid_argument(std::format("db.insert: bad table name '{}'", table));
     std::string cols, marks;
@@ -205,11 +205,11 @@ class database {
   // Runs `body` in a transaction; KV and SQL calls on its `database&` argument are part of it.
   // Committed if `body` returns, rolled back (and rethrown) if it throws. Calls on the outer
   // database (c.db()) inside `body` wait for the transaction and fail after busy_timeout.
-  net::task<void> tx(std::move_only_function<net::task<void>(database&)> body);
+  task<void> tx(std::move_only_function<task<void>(database&)> body);
 
   // Applies steps[version..] in order, each in its own transaction with the new version number
   // (table cbot_schema). Only ever append steps: fewer steps than the stored version throws.
-  net::task<void> migrate(std::vector<std::string> steps);
+  task<void> migrate(std::vector<std::string> steps);
 
   bool has_sql() const noexcept { return sql_ != nullptr; }
   kv_store& kv() { return *kv_; }
@@ -220,7 +220,7 @@ class database {
 
  private:
   template <class R>
-  net::task<std::vector<R>> query_rows(std::string sql, std::vector<sql_value> params) {
+  task<std::vector<R>> query_rows(std::string sql, std::vector<sql_value> params) {
     auto r = co_await this->sql().query(std::move(sql), std::move(params));
     std::vector<R> out;
     out.reserve(r.rows.size());
@@ -228,12 +228,12 @@ class database {
     co_return out;
   }
   template <class R>
-  net::task<std::optional<R>> first_row(std::string sql, std::vector<sql_value> params) {
+  task<std::optional<R>> first_row(std::string sql, std::vector<sql_value> params) {
     auto r = co_await this->sql().query(std::move(sql), std::move(params));
     if (r.rows.empty()) co_return std::nullopt;
     co_return detail::row_to<R>(r, 0);
   }
-  net::task<std::int64_t> exec_params(std::string sql, std::vector<sql_value> params) {
+  task<std::int64_t> exec_params(std::string sql, std::vector<sql_value> params) {
     auto r = co_await this->sql().query(std::move(sql), std::move(params));
     co_return r.affected;
   }

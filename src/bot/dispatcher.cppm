@@ -1,6 +1,6 @@
 export module cbot.bot.dispatcher;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.bot.context;
 import cbot.bot.router;
@@ -20,17 +20,17 @@ class dispatcher {
   // Updates queued or being handled; parked dialogs do not count.
   std::size_t in_flight() const noexcept { return queue_.in_flight(); }
   // Waits until nothing is in flight; false if `timeout` passed first.
-  net::task<bool> idle(std::chrono::milliseconds timeout) { return queue_.idle(timeout); }
+  task<bool> idle(std::chrono::milliseconds timeout) { return queue_.idle(timeout); }
   // Stops taking updates and cancels parked dialogs (dialog_cancelled{shutdown}).
   void shutdown();
 
  private:
   struct session;
   using key = std::pair<std::int64_t, std::int64_t>;  // (chat, user)
-  net::task<void> handle(tg::update u, std::string raw);
-  net::task<void> start(tg::update u, std::string raw);
-  net::task<void> answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw);
-  net::task<void> cancel(std::shared_ptr<session> s, dialog_cancelled::why why);
+  task<void> handle(tg::update u, std::string raw);
+  task<void> start(tg::update u, std::string raw);
+  task<void> answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw);
+  task<void> cancel(std::shared_ptr<session> s, dialog_cancelled::why why);
 
   router* root_;
   services* s_;

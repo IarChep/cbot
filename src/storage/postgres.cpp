@@ -4,7 +4,7 @@ module cbot.storage.postgres;
 import std;
 import cbot.error;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
 
@@ -122,8 +122,8 @@ class postgres_backend final : public sql_backend {
   std::unique_ptr<PGconn, conn_free> conn_;
 };
 
-net::task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo) {
-  auto conn = co_await net::run_blocking([conninfo = std::move(conninfo)] {
+task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo) {
+  auto conn = co_await run_blocking([conninfo = std::move(conninfo)] {
     std::unique_ptr<PGconn, conn_free> c(PQconnectdb(conninfo.c_str()));  // owned from the first line
     if (PQstatus(c.get()) != CONNECTION_OK) throw storage_error("postgres connect: " + trimmed_error(PQerrorMessage(c.get())));
     // server NOTICEs go to our log at debug, not to stderr

@@ -1,7 +1,7 @@
 module cbot.bot.queue;
 import std;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.bot.update_info;
 
@@ -11,7 +11,7 @@ void update_queue::push(std::optional<std::int64_t> key, job j) {
   ++in_flight_;
   idle_.reset();
   if (!key) {
-    net::spawn(run(std::move(j)));
+    spawn(run(std::move(j)));
     return;
   }
   if (auto it = pending_.find(*key); it != pending_.end()) {
@@ -19,10 +19,10 @@ void update_queue::push(std::optional<std::int64_t> key, job j) {
     return;
   }
   pending_.emplace(*key, std::deque<job>{});
-  net::spawn(drain(*key, std::move(j)));
+  spawn(drain(*key, std::move(j)));
 }
 
-net::task<void> update_queue::run(job j) {
+task<void> update_queue::run(job j) {
   try {
     co_await j();
   } catch (...) {
@@ -31,7 +31,7 @@ net::task<void> update_queue::run(job j) {
   if (--in_flight_ == 0) idle_.set();
 }
 
-net::task<void> update_queue::drain(std::int64_t key, job first) {
+task<void> update_queue::drain(std::int64_t key, job first) {
   co_await run(std::move(first));
   for (;;) {
     auto it = pending_.find(key);
@@ -45,10 +45,10 @@ net::task<void> update_queue::drain(std::int64_t key, job first) {
   }
 }
 
-net::task<bool> update_queue::idle(std::chrono::milliseconds timeout) {
-  auto deadline = net::clock::now() + timeout;
+task<bool> update_queue::idle(std::chrono::milliseconds timeout) {
+  auto deadline = clock::now() + timeout;
   while (in_flight_ > 0) {
-    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - net::clock::now());
+    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
     if (left.count() <= 0 || !co_await idle_.wait(left)) co_return false;
   }
   co_return true;

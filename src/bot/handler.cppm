@@ -1,12 +1,12 @@
 // Handler signatures: what the router accepts and how command arguments are parsed.
 export module cbot.bot.handler;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.bot.context;
 
 export namespace cbot {
 
-using handler = std::move_only_function<net::task<void>(context&)>;
+using handler = std::move_only_function<task<void>(context&)>;
 
 }  // namespace cbot
 
@@ -14,15 +14,15 @@ export namespace cbot::detail {
 
 // Runs `call()` and sends a text result as c.reply(...).
 template <class Call>
-net::task<void> deliver(context& c, Call call) {
+task<void> deliver(context& c, Call call) {
   using R = decltype(call());
-  if constexpr (std::same_as<R, net::task<void>>) {
+  if constexpr (std::same_as<R, task<void>>) {
     co_await call();
   } else if constexpr (std::is_void_v<R>) {
     call();
   } else {
     std::string text;
-    if constexpr (std::same_as<R, net::task<std::string>>)
+    if constexpr (std::same_as<R, task<std::string>>)
       text = co_await call();
     else
       text = std::string(std::string_view(call()));
@@ -41,8 +41,8 @@ template <class R>
 concept text_result = std::convertible_to<R, std::string_view> && !std::same_as<R, std::nullptr_t>;
 
 template <class R>
-concept handler_result = std::same_as<R, net::task<void>> || std::is_void_v<R> ||
-                         std::same_as<R, net::task<std::string>> || text_result<R>;
+concept handler_result = std::same_as<R, task<void>> || std::is_void_v<R> ||
+                         std::same_as<R, task<std::string>> || text_result<R>;
 
 inline constexpr std::string_view bad_signature =
     "handler must be callable as (context&) or (context&, args...) and return task<>, void or text";
@@ -160,10 +160,10 @@ handler make_handler(Fn f) {
   if constexpr (std::invocable<Fn&, context&>) {
     using R = std::invoke_result_t<Fn&, context&>;
     static_assert(detail::handler_result<R>, detail::bad_signature);
-    if constexpr (std::same_as<R, net::task<void>>)
+    if constexpr (std::same_as<R, task<void>>)
       return handler(std::move(f));
     else
-      return [f = std::move(f)](context& c) mutable -> net::task<void> {
+      return [f = std::move(f)](context& c) mutable -> task<void> {
         co_await detail::deliver(c, [&] { return f(c); });
       };
   } else {
@@ -187,7 +187,7 @@ handler make_command_handler(std::string_view name, Fn f) {
   } else {
     static_assert(requires { &Fn::operator(); }, detail::bad_signature);
     using call = detail::command_call<Fn, typename detail::call_traits<decltype(&Fn::operator())>::args>;
-    return [f = std::move(f), name = std::string(name)](context& c) mutable -> net::task<void> {
+    return [f = std::move(f), name = std::string(name)](context& c) mutable -> task<void> {
       auto parsed = call::parse(c.args());
       if (!parsed) {
         co_await c.reply(c.tr("cbot.usage", name, detail::param_list<Fn>()));

@@ -1,7 +1,7 @@
 module cbot.storage.redis;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.storage;
 
@@ -78,7 +78,7 @@ std::expected<std::size_t, resp_error> resp_parse(std::string_view buf, resp_val
 
 std::shared_ptr<redis> open_redis(redis_config cfg) { return std::make_shared<redis>(std::move(cfg)); }
 
-net::task<void> redis::connect() {
+task<void> redis::connect() {
   sock_.reset();
   buf_.clear();
   sock_.emplace(co_await net::tcp_socket::connect(cfg_.host, cfg_.port));
@@ -96,7 +96,7 @@ net::task<void> redis::connect() {
   }
 }
 
-net::task<resp_value> redis::roundtrip(const std::string& wire) {
+task<resp_value> redis::roundtrip(const std::string& wire) {
   co_await sock_->write_all(wire);
   std::array<char, 16 * 1024> tmp;
   for (;;) {
@@ -113,7 +113,7 @@ net::task<resp_value> redis::roundtrip(const std::string& wire) {
   }
 }
 
-net::task<resp_value> redis::command(std::vector<std::string> args) {
+task<resp_value> redis::command(std::vector<std::string> args) {
   auto guard = co_await mtx_.scoped();
   auto wire = resp_encode(args);
   resp_value reply;
@@ -134,13 +134,13 @@ net::task<resp_value> redis::command(std::vector<std::string> args) {
   co_return reply;
 }
 
-net::task<std::optional<std::string>> redis::get(std::string key) {
+task<std::optional<std::string>> redis::get(std::string key) {
   auto r = co_await command({"GET", cfg_.prefix + key});
   if (r.type == kind::null) co_return std::nullopt;
   co_return std::move(r.str);
 }
 
-net::task<void> redis::set(std::string key, std::string json, std::chrono::seconds ttl) {
+task<void> redis::set(std::string key, std::string json, std::chrono::seconds ttl) {
   std::vector<std::string> args{"SET", cfg_.prefix + key, std::move(json)};
   if (ttl.count() > 0) {
     args.emplace_back("EX");
@@ -149,17 +149,17 @@ net::task<void> redis::set(std::string key, std::string json, std::chrono::secon
   co_await command(std::move(args));
 }
 
-net::task<std::int64_t> redis::incr(std::string key, std::int64_t by) {
+task<std::int64_t> redis::incr(std::string key, std::int64_t by) {
   auto r = co_await command({"INCRBY", cfg_.prefix + key, std::to_string(by)});
   co_return r.num;
 }
 
-net::task<bool> redis::remove(std::string key) {
+task<bool> redis::remove(std::string key) {
   auto r = co_await command({"DEL", cfg_.prefix + key});
   co_return r.num > 0;
 }
 
-net::task<std::vector<std::pair<std::string, std::string>>> redis::scan(std::string prefix) {
+task<std::vector<std::pair<std::string, std::string>>> redis::scan(std::string prefix) {
   auto pattern = glob_escape(cfg_.prefix + prefix) + "*";
   std::vector<std::string> keys;
   std::string cursor = "0";

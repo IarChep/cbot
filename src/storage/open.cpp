@@ -1,7 +1,7 @@
 module cbot.storage.open;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.memory;
 import cbot.storage.database;
@@ -62,7 +62,7 @@ redis_config parse_redis_url(std::string_view url) {
   return c;
 }
 
-net::task<database> open_storage(std::string url) {
+task<database> open_storage(std::string url) {
   if (url == "memory") {
 #ifdef CBOT_WITH_SQLITE
     auto s = co_await open_sqlite(":memory:");

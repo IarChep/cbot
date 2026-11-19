@@ -1,6 +1,6 @@
 export module cbot.tg.updates;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.http.server;
 import cbot.tg.api;
@@ -19,7 +19,7 @@ struct polling_options {
 
 // Long polling. Removes any webhook first. Network and server errors are logged and retried after
 // `backoff`; an invalid token (401/404) is rethrown. Runs until `opts.stop` is requested.
-net::task<void> run_polling(api& bot, update_sink sink, polling_options opts = {});
+task<void> run_polling(api& bot, update_sink sink, polling_options opts = {});
 
 struct webhook_config {
   std::string url;                       // public HTTPS URL (e.g. the tunnel's)
@@ -40,10 +40,10 @@ class webhook_receiver {
   const std::string& secret() const noexcept { return cfg_.secret; }
 
   // Registers the webhook (setWebhook) and serves until the loop stops.
-  net::task<void> run();
+  task<void> run();
 
  private:
-  net::task<http::response> handle(http::request req);
+  task<http::response> handle(http::request req);
 
   api& api_;
   webhook_config cfg_;

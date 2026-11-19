@@ -1,10 +1,10 @@
 module;
 #include "win32.h"
-module cbot.net;
+module cbot.core.loop;
 import std;
-import cbot.net.win;
+import cbot.core.win;
 
-namespace cbot::net {
+namespace cbot {
 
 void event_loop::open_platform() {
   native_ = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
@@ -51,4 +51,4 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
   }
 }
 
-}  // namespace cbot::net
+}  // namespace cbot

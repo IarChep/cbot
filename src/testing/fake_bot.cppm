@@ -4,7 +4,7 @@
 //   auto sent = b.text("/ping");   // sent[0].method == "sendMessage", sent[0].json contains "pong"
 export module cbot.testing.bot;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.storage.database;
 import cbot.bot.context;
@@ -31,7 +31,7 @@ class fake_bot {
   cbot::services& env();
   storage::database& db();
   cbot::dispatcher& dispatch();
-  net::event_loop& loop();
+  event_loop& loop();
 
   // The user's language_code in fed updates.
   void language(std::string code);

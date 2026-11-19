@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.json;
 import cbot.http.message;
 import cbot.tg.api;
@@ -19,7 +19,7 @@ tg::message msg_5_7() {
 }
 
 int main() {
-  net::event_loop loop;
+  cbot::event_loop loop;
   {
     testing::fake_transport ft;
     ft.replies.emplace_back(ok_msg);

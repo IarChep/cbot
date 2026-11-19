@@ -1,7 +1,7 @@
-export module cbot.net.task;
+export module cbot.core.task;
 import std;
 
-export namespace cbot::net {
+export namespace cbot {
 
 template <class T = void>
 class task;
@@ -95,4 +95,4 @@ inline task<void> promise<void>::get_return_object() noexcept {
 }
 }  // namespace detail
 
-}  // namespace cbot::net
+}  // namespace cbot

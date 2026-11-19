@@ -2,7 +2,7 @@ module cbot.bot.context;
 import std;
 import cbot.error;
 import cbot.json;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
 import cbot.tg.api;
@@ -137,48 +137,48 @@ reply_markup_t to_reply_markup(markup m) {
 
 }  // namespace
 
-net::task<tg::sent_message> context::reply(std::string text, markup m) {
+task<tg::sent_message> context::reply(std::string text, markup m) {
   tg::send_message p{.chat_id = chat_id(), .text = std::move(text)};
   p.reply_markup = to_reply_markup(std::move(m));
   return api().send(std::move(p));
 }
 
-net::task<tg::sent_message> context::quote(std::string text, markup m) {
+task<tg::sent_message> context::quote(std::string text, markup m) {
   tg::send_message p{.chat_id = chat_id(), .text = std::move(text)};
   p.reply_parameters = tg::reply_parameters{.message_id = msg().message_id};
   p.reply_markup = to_reply_markup(std::move(m));
   return api().send(std::move(p));
 }
 
-net::task<tg::sent_message> context::reply_photo(tg::input_file f, std::optional<std::string> caption) {
+task<tg::sent_message> context::reply_photo(tg::input_file f, std::optional<std::string> caption) {
   return reply(tg::send_photo{.photo = std::move(f), .caption = std::move(caption)});
 }
-net::task<tg::sent_message> context::reply_document(tg::input_file f, std::optional<std::string> caption) {
+task<tg::sent_message> context::reply_document(tg::input_file f, std::optional<std::string> caption) {
   return reply(tg::send_document{.document = std::move(f), .caption = std::move(caption)});
 }
-net::task<tg::sent_message> context::reply_video(tg::input_file f, std::optional<std::string> caption) {
+task<tg::sent_message> context::reply_video(tg::input_file f, std::optional<std::string> caption) {
   return reply(tg::send_video{.video = std::move(f), .caption = std::move(caption)});
 }
-net::task<tg::sent_message> context::reply_audio(tg::input_file f, std::optional<std::string> caption) {
+task<tg::sent_message> context::reply_audio(tg::input_file f, std::optional<std::string> caption) {
   return reply(tg::send_audio{.audio = std::move(f), .caption = std::move(caption)});
 }
-net::task<tg::sent_message> context::reply_voice(tg::input_file f, std::optional<std::string> caption) {
+task<tg::sent_message> context::reply_voice(tg::input_file f, std::optional<std::string> caption) {
   return reply(tg::send_voice{.voice = std::move(f), .caption = std::move(caption)});
 }
-net::task<tg::sent_message> context::reply_animation(tg::input_file f, std::optional<std::string> caption) {
+task<tg::sent_message> context::reply_animation(tg::input_file f, std::optional<std::string> caption) {
   return reply(tg::send_animation{.animation = std::move(f), .caption = std::move(caption)});
 }
-net::task<tg::sent_message> context::reply_sticker(tg::input_file f) {
+task<tg::sent_message> context::reply_sticker(tg::input_file f) {
   return reply(tg::send_sticker{.sticker = std::move(f)});
 }
 
-net::task<tg::sent_message> context::copy_to(std::int64_t chat) {
+task<tg::sent_message> context::copy_to(std::int64_t chat) {
   tg::copy_message p{.chat_id = chat, .from_chat_id = chat_id(), .message_id = msg().message_id};
   auto id = co_await api().copy_message(std::move(p));
   co_return tg::sent_message(api(), chat, id.message_id_);
 }
 
-net::task<void> context::answer(std::string toast, bool alert) {
+task<void> context::answer(std::string toast, bool alert) {
   auto* q = callback();
   if (!q || answered_) co_return;
   answered_ = true;
@@ -188,7 +188,7 @@ net::task<void> context::answer(std::string toast, bool alert) {
   co_await api().answer_callback_query(std::move(p));
 }
 
-net::task<void> context::edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
+task<void> context::edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
   tg::sent_message target(api(), msg());  // lives in this frame while the edit runs
   co_await target.edit_text(std::move(text), std::move(keyboard));
 }
@@ -200,7 +200,7 @@ struct choice {
 };
 }  // namespace
 
-net::task<std::size_t> context::choose(std::string question, std::vector<std::string> options) {
+task<std::size_t> context::choose(std::string question, std::vector<std::string> options) {
   tg::keyboard kb;
   for (std::size_t i = 0; i < options.size(); ++i) kb.row().button(std::move(options[i]), choice{i});
   ask_options<choice> opts;
@@ -212,7 +212,7 @@ std::string context::fsm_key() const { return std::format("fsm:{}:{}", chat_id()
 
 // ---- fsm ----
 
-net::task<void> fsm::load() {
+task<void> fsm::load() {
   if (c_->fsm_) co_return;
   auto key = c_->fsm_key();
   auto raw = co_await c_->db().kv().get(key);
@@ -225,7 +225,7 @@ net::task<void> fsm::load() {
   c_->fsm_ = std::move(r);
 }
 
-net::task<void> fsm::save() {
+task<void> fsm::save() {
   auto& r = *c_->fsm_;
   if (r.state.empty() && r.data.text.empty()) {
     co_await c_->db().kv().remove(c_->fsm_key());
@@ -234,12 +234,12 @@ net::task<void> fsm::save() {
   co_await c_->db().kv().set(c_->fsm_key(), json::serialize(r), c_->s_->dialog_timeout);
 }
 
-net::task<void> fsm::clear() {
+task<void> fsm::clear() {
   c_->fsm_ = context::fsm_record{};
   co_await c_->db().kv().remove(c_->fsm_key());
 }
 
-net::task<std::string> fsm::current() {
+task<std::string> fsm::current() {
   co_await load();
   co_return c_->fsm_->state;
 }

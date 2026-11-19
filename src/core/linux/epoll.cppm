@@ -1,9 +1,9 @@
 // shortcut: не собиралось и не тестировалось (нет Linux/WSL на машине разработки), проверить на Linux перед использованием
-export module cbot.net.linux;
+export module cbot.core.linux;
 import std;
 
 // Linux-only glue shared by the epoll loop and the POSIX sockets. Not for application code.
-export namespace cbot::net::linux_ {
+export namespace cbot::linux_ {
 
 // epoll_event.data.ptr points at a waiter; nullptr marks the loop's eventfd.
 // `fired` stops a timeout and a readiness event from both resuming the coroutine.
@@ -12,4 +12,4 @@ struct waiter {
   bool fired = false;
 };
 
-}  // namespace cbot::net::linux_
+}  // namespace cbot::linux_

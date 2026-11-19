@@ -3,7 +3,7 @@ module;
 module cbot.storage.sqlite;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
 
@@ -81,7 +81,7 @@ class sqlite_backend final : public sql_backend {
 
 }  // namespace
 
-net::task<std::shared_ptr<sql_store>> open_sqlite(std::filesystem::path path) {
+task<std::shared_ptr<sql_store>> open_sqlite(std::filesystem::path path) {
   auto s = std::make_shared<sql_store>(std::make_unique<sqlite_backend>(path));
   co_await s->init();
   co_return s;

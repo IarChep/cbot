@@ -2,7 +2,7 @@
 export module cbot.testing.kv;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
 import cbot.testing;
@@ -11,7 +11,7 @@ import cbot.testing;
 // so the bodies live in kv_checks.cpp.
 
 // The kv_store contract: TTL and incr.
-export cbot::net::task<void> check_kv(cbot::storage::kv_store& kv, std::string name);
+export cbot::task<void> check_kv(cbot::storage::kv_store& kv, std::string name);
 
 // sql_store: transactions cover KV and SQL; a statement outside an open transaction waits, then fails.
-export cbot::net::task<void> check_store(cbot::storage::sql_store& db, std::string name);
+export cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name);

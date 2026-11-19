@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 import cbot.storage;
 import cbot.storage.database;
@@ -10,7 +10,7 @@ import cbot.testing;
 
 using namespace cbot;
 using namespace std::chrono_literals;
-using net::task;
+using cbot::task;
 
 namespace a {
 enum class step { one, two };
@@ -252,7 +252,7 @@ int main() {
 
     bot.env().dialog_timeout = 1s;
     bot.text("/start");
-    bot.loop().run(net::sleep(1100ms));
+    bot.loop().run(cbot::sleep(1100ms));
     name.clear();
     bot.text("again");
     expect(name.empty(), "state expires after dialog_timeout");

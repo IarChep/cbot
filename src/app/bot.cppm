@@ -1,6 +1,6 @@
 export module cbot.app;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.tg.api;
 export import cbot.config;
 export import cbot.bot.router;
@@ -25,8 +25,8 @@ class bot : public router, public bot_base {
   int run();
 
   // Run in the bot's loop after storage is open and before / after updates are handled.
-  bot& on_startup(std::move_only_function<net::task<void>(bot&)> f);
-  bot& on_shutdown(std::move_only_function<net::task<void>(bot&)> f);
+  bot& on_startup(std::move_only_function<task<void>(bot&)> f);
+  bot& on_shutdown(std::move_only_function<task<void>(bot&)> f);
   // SQL migrations applied at start (see database::migrate): only ever append steps.
   bot& migrate(std::vector<std::string> steps);
 
@@ -34,7 +34,7 @@ class bot : public router, public bot_base {
 
  private:
   struct impl;
-  net::task<void> serve(impl& p);
+  task<void> serve(impl& p);
   std::unique_ptr<impl> p_;
 };
 

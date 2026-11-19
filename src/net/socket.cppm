@@ -1,6 +1,6 @@
 export module cbot.net.socket;
 import std;
-import cbot.net;
+import cbot.core;
 
 export namespace cbot::net {
 

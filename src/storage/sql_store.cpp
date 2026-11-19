@@ -2,7 +2,7 @@ module cbot.storage.sql_store;
 import std;
 import cbot.error;
 import cbot.log;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 
 namespace cbot::storage {
@@ -24,21 +24,21 @@ struct sql_store::tx_view final : sql_database, kv_store {
   sql_store& s;
   explicit tx_view(sql_store& st) : s(st) {}
 
-  net::task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
+  task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
     return s.run(std::move(sql), std::move(params));
   }
-  net::task<void> transaction(std::move_only_function<net::task<void>(sql_database&)>) override {
+  task<void> transaction(std::move_only_function<task<void>(sql_database&)>) override {
     throw storage_error("nested transactions are not supported");
   }
-  net::task<std::optional<std::string>> get(std::string key) override { return s.kv_get(std::move(key)); }
-  net::task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override {
+  task<std::optional<std::string>> get(std::string key) override { return s.kv_get(std::move(key)); }
+  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override {
     return s.kv_set(std::move(key), std::move(json), ttl);
   }
-  net::task<bool> remove(std::string key) override { return s.kv_remove(std::move(key)); }
-  net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override {
+  task<bool> remove(std::string key) override { return s.kv_remove(std::move(key)); }
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override {
     return s.kv_scan(std::move(prefix));
   }
-  net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) override { return s.kv_incr(std::move(key), by); }
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1) override { return s.kv_incr(std::move(key), by); }
 };
 
 sql_store::sql_store(std::unique_ptr<sql_backend> b) : backend_(std::move(b)) {}
@@ -50,10 +50,10 @@ sql_store::lease::~lease() {
   s_->free_.set();
 }
 
-net::task<sql_store::lease> sql_store::acquire() {
-  auto deadline = net::clock::now() + busy_timeout;
+task<sql_store::lease> sql_store::acquire() {
+  auto deadline = clock::now() + busy_timeout;
   while (busy_) {
-    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - net::clock::now());
+    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
     if (left.count() <= 0 || !co_await free_.wait(left))
       throw storage_error(std::format(
           "database busy for {}: a transaction is still open; inside db.tx use the `tx` argument, not c.db()",
@@ -64,11 +64,11 @@ net::task<sql_store::lease> sql_store::acquire() {
   co_return lease(*this);
 }
 
-net::task<sql_result> sql_store::run(std::string sql, std::vector<sql_value> params) {
-  co_return co_await net::run_blocking([&] { return backend_->exec(sql, params); });
+task<sql_result> sql_store::run(std::string sql, std::vector<sql_value> params) {
+  co_return co_await run_blocking([&] { return backend_->exec(sql, params); });
 }
 
-net::task<void> sql_store::init() {
+task<void> sql_store::init() {
   {
     auto l = co_await acquire();
     if (backend_->is_postgres()) {
@@ -87,9 +87,9 @@ net::task<void> sql_store::init() {
       if (col.rows.empty()) co_await run("ALTER TABLE cbot_kv ADD COLUMN expires_at BIGINT", {});
     }
   }
-  net::spawn([w = weak_from_this()]() -> net::task<void> {
+  spawn([w = weak_from_this()]() -> task<void> {
     for (;;) {
-      co_await net::sleep(std::chrono::seconds(60));
+      co_await sleep(std::chrono::seconds(60));
       auto self = w.lock();
       if (!self) co_return;
       try {
@@ -101,19 +101,19 @@ net::task<void> sql_store::init() {
   });
 }
 
-net::task<void> sql_store::purge_expired() {
+task<void> sql_store::purge_expired() {
   auto l = co_await acquire();
   co_await run("DELETE FROM cbot_kv WHERE expires_at <= ?", {unix_now()});
 }
 
-net::task<sql_result> sql_store::query(std::string sql, std::vector<sql_value> params) {
+task<sql_result> sql_store::query(std::string sql, std::vector<sql_value> params) {
   auto l = co_await acquire();
   co_return co_await run(std::move(sql), std::move(params));
 }
 
-net::task<void> sql_store::transaction(std::move_only_function<net::task<void>(sql_database&)> body) {
+task<void> sql_store::transaction(std::move_only_function<task<void>(sql_database&)> body) {
   auto l = co_await acquire();
-  auto started = net::clock::now();
+  auto started = clock::now();
   co_await run("BEGIN", {});
   tx_view tx(*this);
   std::exception_ptr failure;
@@ -123,40 +123,40 @@ net::task<void> sql_store::transaction(std::move_only_function<net::task<void>(s
     failure = std::current_exception();
   }
   co_await run(failure ? "ROLLBACK" : "COMMIT", {});
-  auto held = std::chrono::duration_cast<std::chrono::milliseconds>(net::clock::now() - started);
+  auto held = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - started);
   if (held > slow_tx_warning)
     log::warn("a transaction held the database for {}; every other query waited (no network calls inside db.tx)", held);
   if (failure) std::rethrow_exception(failure);
 }
 
-net::task<std::optional<std::string>> sql_store::get(std::string key) {
+task<std::optional<std::string>> sql_store::get(std::string key) {
   auto l = co_await acquire();
   co_return co_await kv_get(std::move(key));
 }
-net::task<void> sql_store::set(std::string key, std::string json, std::chrono::seconds ttl) {
+task<void> sql_store::set(std::string key, std::string json, std::chrono::seconds ttl) {
   auto l = co_await acquire();
   co_await kv_set(std::move(key), std::move(json), ttl);
 }
-net::task<bool> sql_store::remove(std::string key) {
+task<bool> sql_store::remove(std::string key) {
   auto l = co_await acquire();
   co_return co_await kv_remove(std::move(key));
 }
-net::task<std::vector<std::pair<std::string, std::string>>> sql_store::scan(std::string prefix) {
+task<std::vector<std::pair<std::string, std::string>>> sql_store::scan(std::string prefix) {
   auto l = co_await acquire();
   co_return co_await kv_scan(std::move(prefix));
 }
-net::task<std::int64_t> sql_store::incr(std::string key, std::int64_t by) {
+task<std::int64_t> sql_store::incr(std::string key, std::int64_t by) {
   auto l = co_await acquire();
   co_return co_await kv_incr(std::move(key), by);
 }
 
-net::task<std::optional<std::string>> sql_store::kv_get(std::string key) {
+task<std::optional<std::string>> sql_store::kv_get(std::string key) {
   auto r = co_await run(std::format("SELECT value FROM cbot_kv WHERE key = ? AND {}", live), {std::move(key), unix_now()});
   if (r.rows.empty()) co_return std::nullopt;
   co_return std::get<std::string>(r.rows[0][0]);
 }
 
-net::task<void> sql_store::kv_set(std::string key, std::string json, std::chrono::seconds ttl) {
+task<void> sql_store::kv_set(std::string key, std::string json, std::chrono::seconds ttl) {
   sql_value expires = ttl.count() > 0 ? sql_value(unix_now() + std::int64_t(ttl.count()) * 1000) : sql_value();
   co_await run(
       "INSERT INTO cbot_kv(key, value, expires_at) VALUES(?, ?, ?) "
@@ -164,12 +164,12 @@ net::task<void> sql_store::kv_set(std::string key, std::string json, std::chrono
       {std::move(key), std::move(json), std::move(expires)});
 }
 
-net::task<bool> sql_store::kv_remove(std::string key) {
+task<bool> sql_store::kv_remove(std::string key) {
   auto r = co_await run(std::format("DELETE FROM cbot_kv WHERE key = ? AND {}", live), {std::move(key), unix_now()});
   co_return r.affected > 0;
 }
 
-net::task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(std::string prefix) {
+task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(std::string prefix) {
   sql_result r;
   if (backend_->is_postgres()) {
     r = co_await run(std::format("SELECT key, value FROM cbot_kv WHERE starts_with(key, ?) AND {} ORDER BY key COLLATE \"C\"", live),
@@ -184,7 +184,7 @@ net::task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(s
   co_return out;
 }
 
-net::task<std::int64_t> sql_store::kv_incr(std::string key, std::int64_t by) {
+task<std::int64_t> sql_store::kv_incr(std::string key, std::int64_t by) {
   // One statement: an expired value counts as 0 and loses its expiry; a non-integer value matches no
   // row (SQLite casts 'abc' to 0 silently, so the WHERE clause rejects it explicitly).
   std::string_view num = backend_->is_postgres() ? "BIGINT" : "INTEGER";

@@ -1,6 +1,6 @@
 module;
 #ifdef _WIN32
-#include "../net/win/win32.h"
+#include "../core/win/win32.h"
 #endif
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>

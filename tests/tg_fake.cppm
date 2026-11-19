@@ -1,7 +1,7 @@
 export module cbot.testing.tg;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.http.message;
 import cbot.tg.api;
 
@@ -14,7 +14,7 @@ struct fake_transport {
   std::deque<std::string> replies;
 
   tg::transport make() {
-    return [this](http::request r) -> net::task<http::response> {
+    return [this](http::request r) -> cbot::task<http::response> {
       requests.push_back(std::move(r));
       if (replies.empty()) co_return http::response{500, "No reply queued", {}, ""};
       auto body = std::move(replies.front());

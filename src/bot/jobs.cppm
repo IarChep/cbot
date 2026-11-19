@@ -3,7 +3,7 @@ export module cbot.bot.jobs;
 import std;
 import cbot.error;
 import cbot.json;
-import cbot.net;
+import cbot.core;
 import cbot.storage.database;
 
 export namespace cbot {
@@ -23,7 +23,7 @@ std::chrono::sys_seconds next_daily(std::chrono::sys_seconds now, std::chrono::s
 // handler that throws is logged and its record removed (no retries).
 class jobs_t {
  public:
-  using job = std::move_only_function<net::task<void>()>;
+  using job = std::move_only_function<task<void>()>;
   using id = std::uint64_t;
 
   id run_once(std::chrono::milliseconds delay, job j);
@@ -43,31 +43,31 @@ class jobs_t {
   template <json::serializable T, class Fn>
   jobs_t& on(Fn handler);
   template <json::serializable T>
-  net::task<std::string> after(std::chrono::seconds delay, const T& payload) {
+  task<std::string> after(std::chrono::seconds delay, const T& payload) {
     return at(std::chrono::system_clock::now() + delay, payload);
   }
   template <json::serializable T>
-  net::task<std::string> at(std::chrono::system_clock::time_point when, const T& payload) {
+  task<std::string> at(std::chrono::system_clock::time_point when, const T& payload) {
     if (!db_) throw cbot::error("jobs are available after the bot has started");
     return schedule(std::string(json::qualified_name<T>()), json::serialize(payload),
                     std::chrono::duration_cast<std::chrono::seconds>(when.time_since_epoch()).count());
   }
   // false if there was no such job (already run or cancelled)
-  net::task<bool> cancel(std::string job_id);
+  task<bool> cancel(std::string job_id);
 
   // Loads stored jobs and schedules them (overdue ones run now); bot::run calls it.
   template <class Owner>
-  net::task<void> start(Owner& owner, storage::database& db) {
+  task<void> start(Owner& owner, storage::database& db) {
     owner_ = &owner;
     return load(db);
   }
 
  private:
-  using typed_handler = std::move_only_function<net::task<void>(std::any& owner, std::string payload)>;
-  net::task<std::string> schedule(std::string type, std::string payload, std::int64_t run_at);
-  net::task<void> load(storage::database& db);
+  using typed_handler = std::move_only_function<task<void>(std::any& owner, std::string payload)>;
+  task<std::string> schedule(std::string type, std::string payload, std::int64_t run_at);
+  task<void> load(storage::database& db);
   void arm(std::string job_id, std::int64_t run_at);
-  net::task<void> fire(std::string job_id, std::int64_t run_at);
+  task<void> fire(std::string job_id, std::int64_t run_at);
 
   std::unordered_map<std::string, typed_handler> typed_;  // qualified type name -> handler
   std::any owner_;
@@ -87,7 +87,7 @@ template <json::serializable T, class Fn>
 jobs_t& jobs_t::on(Fn handler) {
   auto key = std::string(json::qualified_name<T>());
   if (typed_.contains(key)) throw std::logic_error(std::format("jobs.on<{}>: a handler is already registered", key));
-  typed_.emplace(key, [f = std::move(handler)](std::any& owner, std::string payload) mutable -> net::task<void> {
+  typed_.emplace(key, [f = std::move(handler)](std::any& owner, std::string payload) mutable -> task<void> {
     auto v = json::parse<T>(payload);
     if (!v) throw storage_error(std::format("job {}: {}", json::qualified_name<T>(), v.error()));
     using F = std::remove_cvref_t<decltype(f)>;

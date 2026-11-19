@@ -2,7 +2,7 @@ export module cbot.tls;
 export import cbot.tls.config;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 #if defined(CBOT_TLS_SCHANNEL)
 import cbot.tls.schannel;
@@ -35,7 +35,7 @@ class tls_stream {
  public:
   tls_stream() = default;
 
-  static net::task<tls_stream> connect(net::tcp_socket sock, std::string host, const tls_config& cfg) {
+  static task<tls_stream> connect(net::tcp_socket sock, std::string host, const tls_config& cfg) {
     tls_stream t;
     t.sock_ = std::move(sock);
     t.eng_ = std::make_unique<default_engine>(host, cfg);
@@ -49,7 +49,7 @@ class tls_stream {
   }
 
   // Returns 0 at end of stream.
-  net::task<std::size_t> read(std::span<char> dst) {
+  task<std::size_t> read(std::span<char> dst) {
     for (;;) {
       if (auto n = eng_->decrypt(in_, dst)) co_return *n;
       // shortcut: EOF without close_notify is reported as a normal end; HTTP framing catches truncation
@@ -57,7 +57,7 @@ class tls_stream {
     }
   }
 
-  net::task<void> write_all(std::string_view src) {
+  task<void> write_all(std::string_view src) {
     eng_->encrypt(std::span(src.data(), src.size()), out_);
     co_await flush();
   }
@@ -68,12 +68,12 @@ class tls_stream {
   bool idle_alive() const noexcept { return in_.empty() && sock_.idle_alive(); }
 
  private:
-  net::task<void> flush() {
+  task<void> flush() {
     if (out_.empty()) co_return;
     co_await sock_.write_all(out_);
     out_.clear();
   }
-  net::task<bool> fill() {
+  task<bool> fill() {
     std::array<char, 16 * 1024> buf;
     auto n = co_await sock_.read(buf);
     in_.append(buf.data(), n);

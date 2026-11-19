@@ -2,7 +2,7 @@
 // Skips (passes) when the server tools are not installed.
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
 import cbot.storage.postgres;
@@ -16,7 +16,7 @@ struct counter {
   int n = 0;
 };
 
-net::task<void> kv_suite(storage::kv_store& kv) {
+cbot::task<void> kv_suite(storage::kv_store& kv) {
   co_await kv.set("a", "1");
   expect(co_await kv.get("a") == "1", "kv get");
   co_await kv.set("a", "2");
@@ -33,7 +33,7 @@ net::task<void> kv_suite(storage::kv_store& kv) {
   expect((co_await typed.get<counter>("c"))->n == 3, "kv typed");
 }
 
-net::task<void> sql_suite(storage::sql_database& db) {
+cbot::task<void> sql_suite(storage::sql_database& db) {
   co_await db.query("DROP TABLE IF EXISTS t");
   co_await db.query("CREATE TABLE t(a BIGINT, b TEXT, c DOUBLE PRECISION)");
   auto ins = co_await db.query("INSERT INTO t VALUES(?, ?, ?)", {std::int64_t{1}, std::string("x ? y"), 2.5});
@@ -48,7 +48,7 @@ net::task<void> sql_suite(storage::sql_database& db) {
   expect(std::holds_alternative<std::monostate>(n.rows[0][0]), "NULL");
 
   try {
-    co_await db.transaction([](storage::sql_database& tx) -> net::task<void> {
+    co_await db.transaction([](storage::sql_database& tx) -> cbot::task<void> {
       co_await tx.query("INSERT INTO t VALUES(3, 'z', 0)");
       throw std::runtime_error("abort");
     });
@@ -57,7 +57,7 @@ net::task<void> sql_suite(storage::sql_database& db) {
   auto cnt = co_await db.query("SELECT count(*) FROM t");
   expect(cnt.rows[0][0] == sql_value{std::int64_t{2}}, "rollback");
 
-  co_await db.transaction([](storage::sql_database& tx) -> net::task<void> {
+  co_await db.transaction([](storage::sql_database& tx) -> cbot::task<void> {
     co_await tx.query("INSERT INTO t VALUES(4, 'w', 1)");
   });
   cnt = co_await db.query("SELECT count(*) FROM t");
@@ -97,7 +97,7 @@ int main() {
          "pg_ctl start");
 
   {
-    net::event_loop loop;
+    cbot::event_loop loop;
     try {
       auto db = loop.run(storage::open_postgres("host=127.0.0.1 port=54329 user=postgres dbname=postgres"));
       loop.run(db->query("DROP TABLE IF EXISTS cbot_kv"));  // the cluster is reused between runs

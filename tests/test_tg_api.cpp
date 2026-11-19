@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.tg.types;
 import cbot.tg.api;
 import cbot.json;
@@ -11,7 +11,7 @@ using namespace cbot;
 using namespace std::chrono_literals;
 
 int main() {
-  net::event_loop loop;
+  cbot::event_loop loop;
   {
     testing::fake_transport ft;
     ft.replies.push_back(R"({"ok":true,"result":{"id":1,"is_bot":true,"first_name":"cbot","username":"cbot_bot"}})");
@@ -41,10 +41,10 @@ int main() {
     ft.replies.push_back(R"({"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}})");
     ft.replies.push_back(R"({"ok":true,"result":{"id":2,"is_bot":true,"first_name":"x"}})");
     tg::api api("T", ft.make());
-    auto t0 = net::clock::now();
+    auto t0 = cbot::clock::now();
     auto me = loop.run(api.get_me());
     expect(me.id == 2 && ft.requests.size() == 2, "retry_after_429: retried");
-    expect(net::clock::now() - t0 >= 1s, "retry_after_429: waited");
+    expect(cbot::clock::now() - t0 >= 1s, "retry_after_429: waited");
   }
   {
     auto u = json::parse<tg::update>(R"({"update_id":10,"message":{"message_id":5,"date":1,

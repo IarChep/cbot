@@ -1,7 +1,7 @@
 module cbot.tg.api;
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.json;
 import cbot.http.client;
 
@@ -17,12 +17,12 @@ transport make_transport(http::client& client, std::string base_url) {
   };
 }
 
-std::optional<net::clock::time_point> api::reserve(std::string_view method, const chat_id_t* chat) {
+std::optional<clock::time_point> api::reserve(std::string_view method, const chat_id_t* chat) {
   if (!limits.enabled) return std::nullopt;
   bool sends = method.starts_with("send") || method.starts_with("copy") || method.starts_with("forward") ||
                method.starts_with("edit");
   if (!sends) return std::nullopt;
-  auto now = net::clock::now();
+  auto now = clock::now();
   if (now - last_sweep_ > std::max(limits.chat_interval, limits.group_interval)) {
     std::erase_if(chat_next_, [&](const auto& kv) { return kv.second <= now; });  // their next slot is free anyway
     last_sweep_ = now;
@@ -72,14 +72,14 @@ http::request api::make_request(std::string_view method, std::string json_body, 
   return req;
 }
 
-net::task<std::string> api::call_raw(std::string_view method, std::string json_params) {
+task<std::string> api::call_raw(std::string_view method, std::string json_params) {
   http::request req{"POST", std::format("/bot{}/{}", token_, method), {}, std::move(json_params)};
   req.hdrs.emplace("content-type", "application/json");
   auto result = co_await perform<json::raw_json>(std::string(method), std::move(req));
   co_return std::move(result.text);
 }
 
-net::task<std::string> api::download(std::string file_id) {
+task<std::string> api::download(std::string file_id) {
   auto f = co_await get_file({.file_id = file_id});
   if (!f.file_path)
     throw api_error(std::format("download {}: no file_path (file too big?)", file_id), 0, std::nullopt);
@@ -89,7 +89,7 @@ net::task<std::string> api::download(std::string file_id) {
   co_return std::move(resp.body);
 }
 
-net::task<sent_message> api::wrap_sent(net::task<message> t) { co_return sent_message(*this, co_await std::move(t)); }
+task<sent_message> api::wrap_sent(task<message> t) { co_return sent_message(*this, co_await std::move(t)); }
 
 // ---- sent_message ----
 
@@ -122,7 +122,7 @@ P sent_message::targeted() const {
 }
 
 template <class P>
-net::task<void> sent_message::edit(P params) {
+task<void> sent_message::edit(P params) {
   std::string result;
   try {
     // chat messages come back as Message, inline ones as `true`
@@ -136,42 +136,42 @@ net::task<void> sent_message::edit(P params) {
   }
 }
 
-net::task<void> sent_message::edit_text(std::string text, std::optional<inline_keyboard_markup> keyboard) {
+task<void> sent_message::edit_text(std::string text, std::optional<inline_keyboard_markup> keyboard) {
   auto p = targeted<edit_message_text>();
   p.text = std::move(text);
   p.reply_markup = std::move(keyboard);
   return edit(std::move(p));
 }
 
-net::task<void> sent_message::edit_caption(std::string caption, std::optional<inline_keyboard_markup> keyboard) {
+task<void> sent_message::edit_caption(std::string caption, std::optional<inline_keyboard_markup> keyboard) {
   auto p = targeted<edit_message_caption>();
   p.caption = std::move(caption);
   p.reply_markup = std::move(keyboard);
   return edit(std::move(p));
 }
 
-net::task<void> sent_message::edit_media(input_media media, std::optional<inline_keyboard_markup> keyboard) {
+task<void> sent_message::edit_media(input_media media, std::optional<inline_keyboard_markup> keyboard) {
   auto p = targeted<edit_message_media>();
   p.media = std::move(media);
   p.reply_markup = std::move(keyboard);
   return edit(std::move(p));
 }
 
-net::task<void> sent_message::edit_keyboard(inline_keyboard_markup keyboard) {
+task<void> sent_message::edit_keyboard(inline_keyboard_markup keyboard) {
   auto p = targeted<edit_message_reply_markup>();
   p.reply_markup = std::move(keyboard);
   return edit(std::move(p));
 }
 
-net::task<void> sent_message::remove() {
+task<void> sent_message::remove() {
   auto* c = std::get_if<chat_target>(&target_);
   if (!c) throw std::logic_error("inline messages cannot be deleted");
   co_await (*api_)(delete_message{.chat_id = c->chat_id, .message_id = c->message_id});
 }
 
-net::task<void> api::download(std::string file_id, std::filesystem::path to) {
+task<void> api::download(std::string file_id, std::filesystem::path to) {
   auto data = co_await download(std::move(file_id));
-  co_await net::run_blocking([&] {
+  co_await run_blocking([&] {
     std::ofstream out(to, std::ios::binary);
     out.write(data.data(), std::streamsize(data.size()));
     if (!out) throw std::runtime_error(std::format("cannot write '{}'", to.string()));

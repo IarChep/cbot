@@ -1,6 +1,6 @@
 module;
 #ifdef _WIN32
-#include "../net/win/win32.h"
+#include "../core/win/win32.h"
 #endif
 #include <openssl/ssl.h>
 #include <openssl/err.h>

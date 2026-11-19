@@ -1,6 +1,6 @@
 export module cbot.storage.sql_store;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.storage;
 
 export namespace cbot::storage {
@@ -21,19 +21,19 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   ~sql_store() override;
 
   // Creates/upgrades cbot_kv and starts the purge of expired keys (stops when the store is destroyed).
-  net::task<void> init();
+  task<void> init();
 
   std::chrono::milliseconds busy_timeout{30'000};  // waiting longer for the connection throws
   std::chrono::milliseconds slow_tx_warning{1'000};
 
-  net::task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
-  net::task<void> transaction(std::move_only_function<net::task<void>(sql_database&)> body) override;
+  task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
+  task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) override;
 
-  net::task<std::optional<std::string>> get(std::string key) override;
-  net::task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
-  net::task<bool> remove(std::string key) override;
-  net::task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
-  net::task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
+  task<std::optional<std::string>> get(std::string key) override;
+  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override;
+  task<bool> remove(std::string key) override;
+  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override;
+  task<std::int64_t> incr(std::string key, std::int64_t by = 1) override;
 
  private:
   // shortcut: a pool of one connection; a real pool (postgres ?pool=N) replaces acquire() only.
@@ -49,20 +49,20 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   };
   struct tx_view;
 
-  net::task<lease> acquire();
-  net::task<sql_result> run(std::string sql, std::vector<sql_value> params);  // caller holds the lease
-  net::task<void> purge_expired();
+  task<lease> acquire();
+  task<sql_result> run(std::string sql, std::vector<sql_value> params);  // caller holds the lease
+  task<void> purge_expired();
 
   // KV statements; the caller holds the lease (directly or through a transaction)
-  net::task<std::optional<std::string>> kv_get(std::string key);
-  net::task<void> kv_set(std::string key, std::string json, std::chrono::seconds ttl);
-  net::task<bool> kv_remove(std::string key);
-  net::task<std::vector<std::pair<std::string, std::string>>> kv_scan(std::string prefix);
-  net::task<std::int64_t> kv_incr(std::string key, std::int64_t by);
+  task<std::optional<std::string>> kv_get(std::string key);
+  task<void> kv_set(std::string key, std::string json, std::chrono::seconds ttl);
+  task<bool> kv_remove(std::string key);
+  task<std::vector<std::pair<std::string, std::string>>> kv_scan(std::string prefix);
+  task<std::int64_t> kv_incr(std::string key, std::int64_t by);
 
   std::unique_ptr<sql_backend> backend_;
   bool busy_ = false;
-  net::event free_;
+  event free_;
 };
 
 }  // namespace cbot::storage

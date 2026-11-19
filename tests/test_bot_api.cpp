@@ -1,6 +1,6 @@
 import std;
 import cbot.error;
-import cbot.net;
+import cbot.core;
 import cbot.json;
 import cbot.tg.api;
 import cbot.bot.router;
@@ -8,7 +8,7 @@ import cbot.testing.bot;
 import cbot.testing;
 
 using namespace cbot;
-using net::task;
+using cbot::task;
 
 struct vote {
   int delta = 0;

@@ -1,6 +1,6 @@
 export module cbot.http.client;
 import std;
-import cbot.net;
+import cbot.core;
 import cbot.net.socket;
 import cbot.tls;
 export import cbot.tls.config;  // tls_config appears in client's constructor
@@ -28,7 +28,7 @@ class client {
   // If a reused connection still fails before any response byte, the request is retried once on
   // a fresh connection — but only when that cannot repeat a side effect: idempotent methods, or
   // requests that were not completely sent (RFC 9110 §9.2.2). A POST that went out is never resent.
-  net::task<response> send(const origin& o, request req);
+  task<response> send(const origin& o, request req);
 
   std::chrono::milliseconds read_timeout{std::chrono::seconds(60)};  // long poll is 30 s + margin
   std::chrono::milliseconds idle_timeout{std::chrono::seconds(30)};  // older idle connections are dropped
@@ -38,7 +38,7 @@ class client {
   struct connection {
     std::variant<net::tcp_socket, tls::tls_stream> stream;
     std::string buf;
-    net::clock::time_point idle_since{};
+    clock::time_point idle_since{};
   };
   struct attempt_state {
     bool sent_all = false;   // the whole request reached the socket
@@ -50,9 +50,9 @@ class client {
     std::deque<std::coroutine_handle<>> waiters;
   };
 
-  net::task<std::unique_ptr<connection>> acquire(const origin& o, bool& reused);
+  task<std::unique_ptr<connection>> acquire(const origin& o, bool& reused);
   void release(const origin& o, std::unique_ptr<connection> c, bool keep);
-  net::task<response> exchange(connection& c, const origin& o, const request& req, attempt_state& st);
+  task<response> exchange(connection& c, const origin& o, const request& req, attempt_state& st);
 
   tls::tls_config cfg_;
   std::size_t max_conns_;

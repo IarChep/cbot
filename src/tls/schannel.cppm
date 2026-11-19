@@ -1,5 +1,5 @@
 module;
-#include "../net/win/win32.h"
+#include "../core/win/win32.h"
 #define SECURITY_WIN32
 #include <security.h>
 #include <schannel.h>
