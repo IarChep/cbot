@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.0)
+project(mp CXX)
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+add_compile_options(-freflection)
+add_executable(mp main.cpp)
+target_sources(mp PRIVATE FILE_SET CXX_MODULES FILES api.cppm catalog.cppm PRIVATE catalog.cpp)

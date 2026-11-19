@@ -1,0 +1,12 @@
+== ASCII 0x00-0x7F (inside): rejected 0, altered 0
+== special: rejected 0, altered 0
+== len 64 x 1B: ok
+== len 65 x 1B: REJECTED Bad Request: BUTTON_DATA_INVALID
+== len 32 x 2B (64B): ok
+== len 33 x 2B (66B): REJECTED Bad Request: BUTTON_DATA_INVALID
+== len 21 x 3B (63B)+a: ok
+== len 16 x 4B (64B): ok
+== len 17 x 4B (68B): REJECTED Bad Request: BUTTON_DATA_INVALID
+== len 64 x 0x01: ok
+== len 64 x 0x7F: ok
+messages sent: 9
