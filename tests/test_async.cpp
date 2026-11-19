@@ -184,17 +184,21 @@ int main() {
     expect(clock::now() - t0 < 55ms, "all: concurrent");
     expect(a == 1 && b == 2 && std::is_same_v<decltype(c), std::monostate>, "all: tuple result");
 
-    bool second_done = false;
+    bool second_unwound = false;
     auto boom = []() -> task<int> {
       co_await sleep(1ms);
       throw std::runtime_error("boom");
     };
     auto late = [&]() -> task<void> {
-      co_await sleep(20ms);
-      second_done = true;
+      try {
+        co_await sleep(20ms);
+      } catch (const cancelled&) {
+        second_unwound = true;
+        throw;
+      }
     };
     expect_throws<std::runtime_error>([&] { loop.run(all(boom(), late())); }, "all: rethrows");
-    expect(second_done, "all: waits for every task before rethrowing");
+    expect(second_unwound, "all: cancels the rest and waits for them before rethrowing");
 
     std::vector<task<int>> v;
     for (int i = 0; i < 3; ++i) v.push_back(slow(i));

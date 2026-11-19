@@ -78,3 +78,144 @@ task<void> scope::run(F f) {
 }
 
 }  // namespace cbot
+
+// ---- combinators on scopes -------------------------------------------------------------------
+
+export namespace cbot {
+
+// timeout() ran out before the task finished.
+struct timeout_error : std::exception {
+  const char* what() const noexcept override { return "timeout"; }
+};
+
+}  // namespace cbot
+
+namespace cbot::detail {
+
+// A task<void> result is std::monostate.
+template <class T>
+using slot = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
+
+// when_all child: stores the result; a failure goes to the scope, which cancels the rest.
+template <class T>
+task<void> fill(task<T> t, std::optional<slot<T>>& out) {
+  if constexpr (std::is_void_v<T>) {
+    co_await std::move(t);
+    out.emplace();
+  } else {
+    out.emplace(co_await std::move(t));
+  }
+}
+
+template <class V>
+struct any_state {
+  std::optional<V> value;
+  std::exception_ptr error;
+  bool done = false;
+};
+
+// when_any child: the first to finish, with a value or a failure, records it and stops the rest.
+template <std::size_t I, class T, class V>
+task<void> race(task<T> t, any_state<V>& st, scope& s) {
+  std::exception_ptr err;
+  std::optional<slot<T>> v;
+  try {
+    if constexpr (std::is_void_v<T>) {
+      co_await std::move(t);
+      v.emplace();
+    } else {
+      v.emplace(co_await std::move(t));
+    }
+  } catch (...) {
+    err = std::current_exception();
+  }
+  if (st.done) co_return;  // a later finisher (usually with cancelled): ignored
+  st.done = true;
+  if (err)
+    st.error = err;
+  else
+    st.value.emplace(std::in_place_index<I>, std::move(*v));
+  s.request_stop();
+}
+
+}  // namespace cbot::detail
+
+export namespace cbot {
+
+// Runs every task at once in a scope and waits for all. The first failure cancels the others,
+// waits for them to unwind and is rethrown.
+template <class... T>
+task<std::tuple<detail::slot<T>...>> when_all(task<T>... ts) {
+  std::tuple<std::optional<detail::slot<T>>...> slots;
+  std::tuple<task<T>...> tasks(std::move(ts)...);
+  scope s;
+  [&]<std::size_t... I>(std::index_sequence<I...>) {
+    (s.spawn(detail::fill(std::move(std::get<I>(tasks)), std::get<I>(slots))), ...);
+  }(std::index_sequence_for<T...>{});
+  co_await s.join();  // a cancelled caller cancels the children; the first failure is rethrown
+  // an empty slot without a failure: the caller was cancelled while the children ran
+  if (!std::apply([](auto&... o) { return (o.has_value() && ...); }, slots)) throw cancelled{};
+  co_return [&]<std::size_t... I>(std::index_sequence<I...>) {
+    return std::tuple<detail::slot<T>...>(std::move(*std::get<I>(slots))...);
+  }(std::index_sequence_for<T...>{});
+}
+
+template <class T>
+task<std::vector<T>> when_all(std::vector<task<T>> ts) {
+  std::vector<std::optional<T>> slots(ts.size());
+  scope s;
+  for (std::size_t i = 0; i < ts.size(); ++i) s.spawn(detail::fill(std::move(ts[i]), slots[i]));
+  co_await s.join();
+  std::vector<T> out;
+  out.reserve(slots.size());
+  for (auto& v : slots) {
+    if (!v) throw cancelled{};
+    out.push_back(std::move(*v));
+  }
+  co_return out;
+}
+
+inline task<void> when_all(std::vector<task<void>> ts) {
+  std::vector<std::optional<std::monostate>> slots(ts.size());
+  scope s;
+  for (std::size_t i = 0; i < ts.size(); ++i) s.spawn(detail::fill(std::move(ts[i]), slots[i]));
+  co_await s.join();
+  if (!std::ranges::all_of(slots, [](auto& v) { return v.has_value(); })) throw cancelled{};
+}
+
+// Runs every task at once; the first to finish decides: its value (at its argument index), or its
+// failure rethrown. The others are cancelled and awaited before this returns.
+template <class... T>
+  requires(sizeof...(T) > 0)
+task<std::variant<detail::slot<T>...>> when_any(task<T>... ts) {
+  using V = std::variant<detail::slot<T>...>;
+  detail::any_state<V> st;
+  std::tuple<task<T>...> tasks(std::move(ts)...);
+  scope s;
+  [&]<std::size_t... I>(std::index_sequence<I...>) {
+    (s.spawn(detail::race<I>(std::move(std::get<I>(tasks)), st, s)), ...);
+  }(std::index_sequence_for<T...>{});
+  co_await s.join();
+  if (st.error) std::rethrow_exception(st.error);
+  co_return std::move(*st.value);
+}
+
+// `t`, or timeout_error once `d` has passed (`t` is then cancelled and awaited).
+template <class T>
+task<T> timeout(std::chrono::milliseconds d, task<T> t) {
+  auto r = co_await when_any(std::move(t), sleep(d));
+  if (r.index() == 1) throw timeout_error{};
+  if constexpr (!std::is_void_v<T>) co_return std::move(std::get<0>(r));
+}
+
+// Phase-3 name of when_all, kept for the public API.
+template <class... T>
+auto all(task<T>... ts) {
+  return when_all(std::move(ts)...);
+}
+template <class T>
+auto all(std::vector<task<T>> ts) {
+  return when_all(std::move(ts));
+}
+
+}  // namespace cbot

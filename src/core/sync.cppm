@@ -1,4 +1,4 @@
-// Coroutine synchronisation on one loop: event, async_mutex, when_all.
+// Coroutine synchronisation on one loop: event, async_mutex.
 export module cbot.core.sync;
 import std;
 export import cbot.core.loop;
@@ -133,95 +133,5 @@ class async_mutex {
   bool locked_ = false;
   std::deque<lock_awaiter*> waiters_;
 };
-
-}  // namespace cbot
-
-// ---------------------------------------------------------------------------------------------
-
-namespace cbot::detail {
-
-template <class T>
-using all_slot = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
-
-struct all_state {
-  std::size_t left = 0;
-  event done;
-};
-
-template <class T>
-task<void> all_one(task<T> t, std::optional<all_slot<T>>& slot, std::exception_ptr& err, all_state& st) {
-  try {
-    if constexpr (std::is_void_v<T>) {
-      co_await std::move(t);
-      slot.emplace();
-    } else {
-      slot.emplace(co_await std::move(t));
-    }
-  } catch (...) {
-    err = std::current_exception();
-  }
-  if (--st.left == 0) st.done.set();
-}
-
-}  // namespace cbot::detail
-
-export namespace cbot {
-
-// Runs every task at once and waits for all; then rethrows the first failure in argument order.
-// task<void> fills its slot with std::monostate.
-template <class... T>
-task<std::tuple<detail::all_slot<T>...>> when_all(task<T>... ts) {
-  std::tuple<std::optional<detail::all_slot<T>>...> slots;
-  std::array<std::exception_ptr, sizeof...(T)> errs;
-  detail::all_state st;
-  st.left = sizeof...(T);
-  std::tuple<task<T>...> tasks(std::move(ts)...);
-  [&]<std::size_t... I>(std::index_sequence<I...>) {
-    (spawn(detail::all_one(std::move(std::get<I>(tasks)), std::get<I>(slots), errs[I], st)), ...);
-  }(std::index_sequence_for<T...>{});
-  if (st.left > 0) co_await st.done.wait();
-  for (auto& e : errs)
-    if (e) std::rethrow_exception(e);
-  co_return [&]<std::size_t... I>(std::index_sequence<I...>) {
-    return std::tuple<detail::all_slot<T>...>(std::move(*std::get<I>(slots))...);
-  }(std::index_sequence_for<T...>{});
-}
-
-template <class T>
-task<std::vector<T>> when_all(std::vector<task<T>> ts) {
-  std::vector<std::optional<T>> slots(ts.size());
-  std::vector<std::exception_ptr> errs(ts.size());
-  detail::all_state st;
-  st.left = ts.size();
-  for (std::size_t i = 0; i < ts.size(); ++i) spawn(detail::all_one(std::move(ts[i]), slots[i], errs[i], st));
-  if (st.left > 0) co_await st.done.wait();
-  for (auto& e : errs)
-    if (e) std::rethrow_exception(e);
-  std::vector<T> out;
-  out.reserve(slots.size());
-  for (auto& v : slots) out.push_back(std::move(*v));
-  co_return out;
-}
-
-inline task<void> when_all(std::vector<task<void>> ts) {
-  std::vector<std::optional<std::monostate>> slots(ts.size());
-  std::vector<std::exception_ptr> errs(ts.size());
-  detail::all_state st;
-  st.left = ts.size();
-  for (std::size_t i = 0; i < ts.size(); ++i) spawn(detail::all_one(std::move(ts[i]), slots[i], errs[i], st));
-  if (st.left > 0) co_await st.done.wait();
-  for (auto& e : errs)
-    if (e) std::rethrow_exception(e);
-}
-
-// Phase-3 name of when_all, kept for the public API.
-template <class... T>
-auto all(task<T>... ts) {
-  return when_all(std::move(ts)...);
-}
-template <class T>
-auto all(std::vector<task<T>> ts) {
-  return when_all(std::move(ts));
-}
 
 }  // namespace cbot

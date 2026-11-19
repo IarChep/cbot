@@ -54,6 +54,26 @@ task<void> read_catching(net::tcp_socket& s, bool& cancelled_seen) {
   }
 }
 
+task<int> value_after(std::chrono::milliseconds d, int v) {
+  co_await sleep(d);
+  co_return v;
+}
+
+task<int> value_after_catching(std::chrono::milliseconds d, int v, bool& cancelled_seen) {
+  try {
+    co_await sleep(d);
+  } catch (const cancelled&) {
+    cancelled_seen = true;
+    throw;
+  }
+  co_return v;
+}
+
+task<int> fail_int_after(std::chrono::milliseconds d) {
+  co_await sleep(d);
+  throw std::runtime_error("first");
+}
+
 template <class F>
 bool within(std::chrono::milliseconds limit, F f) {
   auto t0 = std::chrono::steady_clock::now();
@@ -167,6 +187,40 @@ int main() {
       loop.run(sleep(1ms));
     }
     if (before >= 0) expect(live_frames() == before, std::format("loop_teardown_frees_frames ({} left)", live_frames() - before));
+  }
+  {  // when_any: the first to finish wins, the other is cancelled and awaited
+    event_loop loop;
+    bool loser_cancelled = false;
+    bool fast = within(1s, [&] {
+      auto r = loop.run(when_any(value_after(10ms, 1), value_after_catching(1h, 2, loser_cancelled)));
+      expect(r.index() == 0 && std::get<0>(r) == 1, "when_any: first finisher's index and value");
+    });
+    expect(loser_cancelled, "when_any: loser cancelled");
+    expect(fast, "when_any: no waiting for the loser's hour");
+  }
+  {  // when_any: a failure that finishes first is rethrown
+    event_loop loop;
+    bool other_cancelled = false;
+    expect_throws<std::runtime_error>(
+        [&] { loop.run(when_any(fail_int_after(1ms), value_after_catching(1h, 2, other_cancelled))); },
+        "when_any: first failure rethrown");
+    expect(other_cancelled, "when_any: rest cancelled after a failure");
+  }
+  {  // timeout
+    event_loop loop;
+    bool fast = within(1s, [&] { expect_throws<timeout_error>([&] { loop.run(timeout(10ms, sleep(1h))); }, "timeout: expires"); });
+    expect(fast, "timeout: expires on time");
+    expect(loop.run(timeout(1h, value_after(0ms, 5))) == 5, "timeout: value passes through");
+  }
+  {  // when_all: the first failure cancels the rest
+    event_loop loop;
+    bool second_cancelled = false;
+    bool fast = within(1s, [&] {
+      expect_throws<std::runtime_error>(
+          [&] { loop.run(when_all(fail_int_after(1ms), value_after_catching(1h, 2, second_cancelled))); },
+          "when_all: failure rethrown");
+    });
+    expect(second_cancelled && fast, "when_all: second cancelled, no waiting");
   }
   {  // offload_abandoned_at_teardown: the pool job outlives the frame that waited for it
     long before = live_frames();
