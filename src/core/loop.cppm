@@ -7,6 +7,38 @@ export namespace cbot {
 using clock = std::chrono::steady_clock;
 using timer_id = std::uint64_t;
 
+namespace detail {
+
+// Detached child coroutines owned by a set: each child gets the set's stop token, failures go to
+// on_error, on_empty fires when the last one finishes, and destroy_all() destroys whatever is still
+// suspended (their awaiters unregister themselves). Loop thread only. Used by event_loop (spawn)
+// and by cbot::scope.
+class task_set {
+ public:
+  task_set() = default;
+  task_set(const task_set&) = delete;
+  task_set& operator=(const task_set&) = delete;
+  ~task_set() { destroy_all(); }
+
+  void spawn(task<void> t);  // starts on the next loop turn
+  std::size_t active() const noexcept { return live_.size(); }
+  void request_stop() noexcept { src_.request_stop(); }
+  std::stop_token token() const noexcept { return src_.get_token(); }
+  bool stop_requested() const noexcept { return src_.stop_requested(); }
+  void destroy_all() noexcept;
+
+  std::move_only_function<void(std::exception_ptr)> on_error;  // a child threw (cancelled included)
+  std::move_only_function<void()> on_empty;                    // the last child finished
+
+  void finished(void* frame, std::exception_ptr e) noexcept;  // called by a child's final suspend
+
+ private:
+  std::stop_source src_;
+  std::unordered_set<void*> live_;  // frame addresses of the children
+};
+
+}  // namespace detail
+
 // Single-threaded event loop: IOCP on Windows (win/loop_iocp.cpp), epoll on Linux (linux/loop_epoll.cpp).
 class event_loop {
  public:
@@ -35,9 +67,17 @@ class event_loop {
   void post(std::move_only_function<void()> fn);
   // Loop thread only: resume `h` on the next iteration.
   void schedule(std::coroutine_handle<> h) { ready_.push_back(h); }
+  // Loop thread only: forget a scheduled resumption (its frame is being destroyed). Rare: O(ready).
+  void unschedule(std::coroutine_handle<> h) noexcept { std::erase(ready_, h); }
 
   timer_id add_timer(clock::time_point when, std::move_only_function<void()> fn);
-  void cancel_timer(timer_id id) { cancelled_.insert(id); }
+  // Drops the timer (its callback never runs); unknown or already fired ids are ignored.
+  void cancel_timer(timer_id id);
+  // Timer entries held right now, cancelled ones not yet compacted included (tests).
+  std::size_t pending_timers() const noexcept { return timers_.size(); }
+
+  // The loop's own task set: cbot::spawn() puts tasks here; the destructor cancels and drains it.
+  detail::task_set& root() noexcept { return root_; }
 
   // Platform handle (IOCP HANDLE / epoll fd) for the socket layer.
   void* native_handle() const noexcept { return native_; }
@@ -59,9 +99,10 @@ class event_loop {
   struct timer {
     clock::time_point when;
     timer_id id;
-    mutable std::move_only_function<void()> fn;
+    std::move_only_function<void()> fn;
     bool operator>(const timer& o) const { return when > o.when; }
   };
+  void compact_timers();  // drop cancelled entries once they outnumber live ones
 
   void run_once();
   void turn(std::chrono::milliseconds wait);  // one iteration: I/O, posted, timers, ready coroutines
@@ -82,8 +123,8 @@ class event_loop {
   std::atomic<bool> interrupted_{false};
   std::move_only_function<void()> interrupt_handler_;
   std::deque<std::coroutine_handle<>> ready_;
-  std::priority_queue<timer, std::vector<timer>, std::greater<>> timers_;
-  std::unordered_set<timer_id> cancelled_;
+  std::vector<timer> timers_;              // min-heap on `when` (std::greater)
+  std::unordered_set<timer_id> active_timers_;  // ids not fired and not cancelled
   timer_id next_timer_ = 1;
 
   std::mutex posted_mtx_;
@@ -92,7 +133,8 @@ class event_loop {
   std::mutex pool_mtx_;
   std::condition_variable_any pool_cv_;
   std::deque<std::move_only_function<void()>> pool_jobs_;
-  std::vector<std::jthread> pool_;  // last member: joined first on destruction
+  std::vector<std::jthread> pool_;
+  detail::task_set root_;  // drained and destroyed explicitly in ~event_loop, before the pool is joined
 };
 
 // Time on the calling thread's loop (manual in tests); steady_clock::now() if the thread has no loop.
@@ -141,19 +183,10 @@ struct run_state {
   bool done = false;
 };
 
-struct run_driver {
-  struct promise_type {
-    run_driver get_return_object() noexcept { return {}; }
-    std::suspend_never initial_suspend() noexcept { return {}; }
-    std::suspend_never final_suspend() noexcept { return {}; }
-    void return_void() noexcept {}
-    void unhandled_exception() noexcept {}
-  };
-};
-
-// Shared state: if run() returns early (stop), a task finishing later still writes valid memory.
+// Shared state: if run() returns early (stop), the task is still owned by the loop's root set and a
+// later finish writes valid memory; the loop destroys it at teardown if it never finishes.
 template <class T>
-run_driver drive(task<T> t, std::shared_ptr<run_state<T>> st) {
+task<void> drive(task<T> t, std::shared_ptr<run_state<T>> st) {
   try {
     if constexpr (std::is_void_v<T>) {
       co_await std::move(t);
@@ -167,6 +200,16 @@ run_driver drive(task<T> t, std::shared_ptr<run_state<T>> st) {
   st->done = true;
 }
 
+// offload: the pool job owns this, so the job may outlive the frame that waited for it.
+template <class F, class R>
+struct offload_state {
+  F f;
+  std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
+  std::exception_ptr exc;
+  std::coroutine_handle<> h;
+  bool abandoned = false;  // the waiting frame was destroyed: do not resume it (loop thread)
+};
+
 }  // namespace cbot::detail
 
 namespace cbot {
@@ -175,7 +218,7 @@ template <class T>
 T event_loop::run(task<T> t) {
   stopped_ = false;
   auto st = std::make_shared<detail::run_state<T>>();
-  detail::drive(std::move(t), st);  // runs inline until the first suspension
+  root_.spawn(detail::drive(std::move(t), st));
   while (!st->done && !stopped_) run_once();
   stopped_ = false;
   if (st->exc) std::rethrow_exception(st->exc);
@@ -185,34 +228,42 @@ T event_loop::run(task<T> t) {
   }
 }
 
+// Not cancellable: the job runs to completion on the pool and the caller resumes after it.
 template <class F>
 task<std::invoke_result_t<F>> offload(F f) {
   using R = std::invoke_result_t<F>;
+  using state = detail::offload_state<F, R>;
   struct awaiter {
-    F& f;
-    std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
-    std::exception_ptr exc;
+    std::shared_ptr<state> st;
+    bool resumed = false;
+    ~awaiter() {
+      if (st->h && !resumed) st->abandoned = true;  // frame destroyed while the job runs
+    }
     bool await_ready() const noexcept { return false; }
     void await_suspend(std::coroutine_handle<> h) {
+      st->h = h;
       auto* loop = &event_loop::current();
-      loop->submit_blocking([this, h, loop] {
+      loop->submit_blocking([st = st, loop] {
         try {
           if constexpr (std::is_void_v<R>)
-            f();
+            st->f();
           else
-            result.emplace(f());
+            st->result.emplace(st->f());
         } catch (...) {
-          exc = std::current_exception();
+          st->exc = std::current_exception();
         }
-        loop->post([h] { h.resume(); });
+        loop->post([st] {
+          if (!st->abandoned) st->h.resume();
+        });
       });
     }
     R await_resume() {
-      if (exc) std::rethrow_exception(exc);
-      if constexpr (!std::is_void_v<R>) return std::move(*result);
+      resumed = true;
+      if (st->exc) std::rethrow_exception(st->exc);
+      if constexpr (!std::is_void_v<R>) return std::move(*st->result);
     }
   };
-  co_return co_await awaiter{f};
+  co_return co_await awaiter{std::make_shared<state>(std::move(f))};
 }
 
 }  // namespace cbot

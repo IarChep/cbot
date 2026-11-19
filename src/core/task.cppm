@@ -9,6 +9,11 @@ class task;
 // Live task frames when built with CBOT_COUNT_FRAMES (debug presets), else -1.
 long live_frames() noexcept;
 
+// Thrown out of an await when the waiting coroutine's scope was asked to stop (scope::request_stop).
+struct cancelled : std::exception {
+  const char* what() const noexcept override { return "cancelled"; }
+};
+
 namespace detail {
 
 // Frame allocation goes through these (core/task.cpp), so the live-frame counter is compiled into one
@@ -22,6 +27,7 @@ struct promise_base {
 
   std::coroutine_handle<> continuation = std::noop_coroutine();
   std::exception_ptr exc;
+  std::stop_token stop;  // the scope's; inherited from the awaiting coroutine when not set
 
   std::suspend_always initial_suspend() noexcept { return {}; }
 
@@ -82,10 +88,16 @@ class [[nodiscard]] task {
   }
 
   bool await_ready() const noexcept { return false; }
-  std::coroutine_handle<> await_suspend(std::coroutine_handle<> awaiter) noexcept {
-    h_.promise().continuation = awaiter;
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> awaiter) noexcept {
+    auto& p = h_.promise();
+    p.continuation = awaiter;
+    if constexpr (requires { awaiter.promise().stop; })
+      if (!p.stop.stop_possible()) p.stop = awaiter.promise().stop;  // cancellation flows down the chain
     return h_;
   }
+  // Scopes give their children the scope's token before starting them.
+  void set_stop_token(std::stop_token t) noexcept { h_.promise().stop = std::move(t); }
   T await_resume() { return h_.promise().result(); }
 
   handle_type handle() const noexcept { return h_; }
@@ -105,5 +117,44 @@ inline task<void> promise<void>::get_return_object() noexcept {
   return task<void>(std::coroutine_handle<promise<void>>::from_promise(*this));
 }
 }  // namespace detail
+
+// ---- cancellation helpers for awaiters ------------------------------------------------------
+
+namespace detail {
+
+// The stop token of the coroutine behind `h` (empty for foreign coroutine types).
+template <class P>
+std::stop_token token_of(std::coroutine_handle<P> h) noexcept {
+  if constexpr (requires { h.promise().stop; })
+    return h.promise().stop;
+  else
+    return {};
+}
+
+// std::stop_callback target that calls self->on_stop(). Stop requests are made on the loop thread
+// (scope::request_stop), so on_stop runs there too and may touch loop state.
+template <class Self>
+struct stop_hook {
+  Self* self;
+  void operator()() noexcept { self->on_stop(); }
+};
+template <class Self>
+using stop_registration = std::optional<std::stop_callback<stop_hook<Self>>>;
+
+struct stop_token_awaiter {
+  std::stop_token tok;
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> h) noexcept {
+    tok = token_of(h);
+    return false;  // never actually suspends
+  }
+  std::stop_token await_resume() noexcept { return std::move(tok); }
+};
+
+}  // namespace detail
+
+// co_await this_stop_token(): the calling coroutine's stop token.
+inline detail::stop_token_awaiter this_stop_token() noexcept { return {}; }
 
 }  // namespace cbot

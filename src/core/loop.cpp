@@ -8,29 +8,139 @@ thread_local event_loop* t_current = nullptr;
 
 namespace {
 
-// Coroutine that owns itself and is destroyed at completion. Used by spawn().
-struct detached {
+// A task_set child: awaits one task, then reports to its set, which destroys it.
+struct child {
   struct promise_type {
-    detached get_return_object() noexcept { return {}; }
-    std::suspend_never initial_suspend() noexcept { return {}; }
-    std::suspend_never final_suspend() noexcept { return {}; }
+    detail::task_set* owner = nullptr;
+    std::exception_ptr exc;
+    std::stop_token stop;  // the set's; task::await_suspend hands it down to the awaited task
+    child get_return_object() noexcept { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    struct final_awaiter {
+      bool await_ready() noexcept { return false; }
+      void await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+        h.promise().owner->finished(h.address(), h.promise().exc);  // destroys this frame
+      }
+      void await_resume() noexcept {}
+    };
+    final_awaiter final_suspend() noexcept { return {}; }
     void return_void() noexcept {}
-    void unhandled_exception() noexcept { log::exception(std::current_exception()); }
+    void unhandled_exception() noexcept { exc = std::current_exception(); }
   };
+  std::coroutine_handle<promise_type> h;
 };
 
-detached run_detached(task<void> t) { co_await std::move(t); }
+child drive_child(task<void> t) { co_await std::move(t); }
+
+// sleep(): a timer, or a stop request, whichever comes first.
+struct sleep_awaiter {
+  std::chrono::milliseconds d;
+  std::coroutine_handle<> h;
+  timer_id timer = 0;
+  bool fired = false;      // the timer ran or a stop was requested
+  bool cancelled = false;  // ...and it was the stop
+  bool resumed = false;
+  detail::stop_registration<sleep_awaiter> stop;
+  sleep_awaiter(std::chrono::milliseconds dd) : d(dd) {}
+  ~sleep_awaiter() {
+    if (!h || resumed) return;  // frame destroyed while suspended here
+    auto& loop = event_loop::current();
+    if (!fired) loop.cancel_timer(timer);
+    else loop.unschedule(h);
+  }
+  bool await_ready() const noexcept { return d.count() <= 0; }
+  template <class P>
+  void await_suspend(std::coroutine_handle<P> hh) {
+    h = hh;
+    auto& loop = event_loop::current();
+    timer = loop.add_timer(loop.now() + d, [this] {
+      fired = true;
+      h.resume();
+    });
+    if (auto tok = detail::token_of(hh); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<sleep_awaiter>{this});
+  }
+  void on_stop() noexcept {
+    if (fired) return;
+    fired = cancelled = true;
+    auto& loop = event_loop::current();
+    loop.cancel_timer(timer);
+    loop.schedule(h);
+  }
+  void await_resume() {
+    resumed = true;
+    stop.reset();
+    if (cancelled) throw cbot::cancelled{};
+  }
+};
+
+void log_unless_cancelled(std::exception_ptr e) {
+  try {
+    std::rethrow_exception(e);
+  } catch (const cancelled&) {
+  } catch (...) {
+    log::exception(std::current_exception());
+  }
+}
 
 }  // namespace
+
+namespace detail {
+
+void task_set::spawn(task<void> t) {
+  auto c = drive_child(std::move(t));
+  c.h.promise().owner = this;
+  c.h.promise().stop = src_.get_token();
+  live_.insert(c.h.address());
+  event_loop::current().schedule(c.h);
+}
+
+void task_set::finished(void* frame, std::exception_ptr e) noexcept {
+  live_.erase(frame);
+  std::coroutine_handle<>::from_address(frame).destroy();
+  try {
+    if (e && on_error) on_error(e);
+    if (live_.empty() && on_empty) on_empty();
+  } catch (...) {
+    log::exception(std::current_exception());
+  }
+}
+
+void task_set::destroy_all() noexcept {
+  for (void* f : std::exchange(live_, {})) {
+    auto h = std::coroutine_handle<>::from_address(f);
+    if (t_current) t_current->unschedule(h);  // a child that never started is still queued
+    h.destroy();                               // awaiters in the chain unregister in their destructors
+  }
+}
+
+}  // namespace detail
 
 event_loop::event_loop() {
   if (t_current) throw std::logic_error("one event_loop per thread");
   open_platform();
   t_current = this;
+  root_.on_error = log_unless_cancelled;
 }
 
 event_loop::~event_loop() {
-  pool_.clear();  // join workers before the queue they use goes away
+  try {
+    // let every task unwind through its cancellation, bounded
+    root_.request_stop();
+    auto deadline = clock::now() + std::chrono::seconds(5);
+    while (root_.active() > 0 && clock::now() < deadline) turn(std::chrono::milliseconds(10));
+    if (root_.active() > 0) log::warn("event loop closing with {} task(s) still running: destroying them", root_.active());
+  } catch (...) {
+    log::exception(std::current_exception());
+  }
+  root_.destroy_all();
+  pool_.clear();  // workers may still post completions; abandoned waiters ignore them
+  {
+    std::lock_guard lock(posted_mtx_);
+    posted_.clear();
+  }
+  ready_.clear();
+  timers_.clear();
+  active_timers_.clear();
   close_platform();
   t_current = nullptr;
 }
@@ -59,26 +169,37 @@ void event_loop::drain_posted() {
 
 timer_id event_loop::add_timer(clock::time_point when, std::move_only_function<void()> fn) {
   auto id = next_timer_++;
-  timers_.push(timer{when, id, std::move(fn)});
+  timers_.push_back(timer{when, id, std::move(fn)});
+  std::ranges::push_heap(timers_, std::greater<>{});
+  active_timers_.insert(id);
   return id;
+}
+
+void event_loop::cancel_timer(timer_id id) {
+  if (active_timers_.erase(id) && timers_.size() > 2 * active_timers_.size() + 8) compact_timers();
+}
+
+void event_loop::compact_timers() {
+  std::erase_if(timers_, [&](const timer& t) { return !active_timers_.contains(t.id); });
+  std::ranges::make_heap(timers_, std::greater<>{});
 }
 
 std::chrono::milliseconds event_loop::next_timeout() const {
   if (!ready_.empty()) return std::chrono::milliseconds(0);
   if (timers_.empty()) return std::chrono::milliseconds(-1);  // infinite
   if (manual_) return std::chrono::milliseconds(0);  // manual time never passes by itself: poll, do not sleep
-  auto d = std::chrono::ceil<std::chrono::milliseconds>(timers_.top().when - now());
+  auto d = std::chrono::ceil<std::chrono::milliseconds>(timers_.front().when - now());
   return std::max(d, std::chrono::milliseconds(0));
 }
 
 void event_loop::fire_timers() {
   auto t = now();
-  while (!timers_.empty() && timers_.top().when <= t) {
-    auto fn = std::move(timers_.top().fn);
-    auto id = timers_.top().id;
-    timers_.pop();
-    if (cancelled_.erase(id)) continue;
-    fn();
+  while (!timers_.empty() && timers_.front().when <= t) {
+    std::ranges::pop_heap(timers_, std::greater<>{});
+    timer tm = std::move(timers_.back());
+    timers_.pop_back();
+    if (!active_timers_.erase(tm.id)) continue;  // cancelled
+    tm.fn();
   }
 }
 
@@ -87,7 +208,7 @@ clock::time_point now() noexcept { return t_current ? t_current->now() : clock::
 void event_loop::run_once() { turn(next_timeout()); }
 
 bool event_loop::busy() const {
-  if (!ready_.empty() || (!timers_.empty() && timers_.top().when <= now())) return true;
+  if (!ready_.empty() || (!timers_.empty() && timers_.front().when <= now())) return true;
   std::lock_guard lock(const_cast<std::mutex&>(posted_mtx_));
   return !posted_.empty();
 }
@@ -97,8 +218,8 @@ void event_loop::advance(std::chrono::nanoseconds d) {
   auto target = *manual_ + std::chrono::duration_cast<clock::duration>(d);
   for (;;) {
     while (busy()) turn(std::chrono::milliseconds(0));
-    if (timers_.empty() || timers_.top().when > target) break;
-    *manual_ = std::max(*manual_, timers_.top().when);  // step to the next due timer, in order
+    if (timers_.empty() || timers_.front().when > target) break;
+    *manual_ = std::max(*manual_, timers_.front().when);  // step to the next due timer, in order
   }
   *manual_ = target;
   while (busy()) turn(std::chrono::milliseconds(0));
@@ -152,21 +273,8 @@ void event_loop::submit_blocking(std::move_only_function<void()> job) {
   pool_cv_.notify_one();
 }
 
-void spawn(task<void> t) {
-  auto holder = std::make_shared<task<void>>(std::move(t));
-  event_loop::current().add_timer(event_loop::current().now(), [holder] { run_detached(std::move(*holder)); });
-}
+void spawn(task<void> t) { event_loop::current().root().spawn(std::move(t)); }
 
-task<void> sleep(std::chrono::milliseconds d) {
-  struct awaiter {
-    std::chrono::milliseconds d;
-    bool await_ready() const noexcept { return d.count() <= 0; }
-    void await_suspend(std::coroutine_handle<> h) {
-      event_loop::current().add_timer(event_loop::current().now() + d, [h] { h.resume(); });
-    }
-    void await_resume() noexcept {}
-  };
-  co_await awaiter{d};
-}
+task<void> sleep(std::chrono::milliseconds d) { co_await sleep_awaiter{d}; }
 
 }  // namespace cbot

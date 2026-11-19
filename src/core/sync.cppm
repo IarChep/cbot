@@ -29,20 +29,55 @@ class event {
   std::vector<waiter*> waiters_;
 };
 
-// FIFO async mutex for coroutines on one loop.
+// FIFO async mutex for coroutines on one loop. A waiting lock() is cancellable (throws cancelled).
 class async_mutex {
  public:
   struct lock_awaiter {
     async_mutex& m;
+    std::coroutine_handle<> h;
+    bool granted = false;    // unlock() handed us the mutex
+    bool cancelled = false;  // a stop request took us out of the queue
+    bool resumed = false;
+    detail::stop_registration<lock_awaiter> stop;
+
+    explicit lock_awaiter(async_mutex& mm) noexcept : m(mm) {}
+    lock_awaiter(const lock_awaiter&) = delete;
+    ~lock_awaiter() {
+      if (!h || resumed) return;  // frame destroyed while waiting here
+      auto& loop = event_loop::current();
+      if (granted) {
+        loop.unschedule(h);
+        m.unlock();  // the mutex was ours: pass it on
+      } else if (cancelled) {
+        loop.unschedule(h);
+      } else {
+        std::erase(m.waiters_, this);
+      }
+    }
     bool await_ready() noexcept {
       if (m.locked_) return false;
       m.locked_ = true;
       return true;
     }
-    void await_suspend(std::coroutine_handle<> h) { m.waiters_.push_back(h); }
-    void await_resume() noexcept {}
+    template <class P>
+    void await_suspend(std::coroutine_handle<P> hh) {
+      h = hh;
+      m.waiters_.push_back(this);
+      if (auto tok = detail::token_of(hh); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<lock_awaiter>{this});
+    }
+    void on_stop() noexcept {
+      if (granted || cancelled) return;
+      std::erase(m.waiters_, this);
+      cancelled = true;
+      event_loop::current().schedule(h);
+    }
+    void await_resume() {
+      resumed = true;
+      stop.reset();
+      if (cancelled) throw cbot::cancelled{};
+    }
   };
-  lock_awaiter lock() noexcept { return {*this}; }
+  lock_awaiter lock() noexcept { return lock_awaiter{*this}; }
   void unlock();
 
   // Unlocks in its destructor.
@@ -59,15 +94,19 @@ class async_mutex {
     async_mutex* m_;
   };
   struct scoped_awaiter : lock_awaiter {
-    guard await_resume() noexcept { return guard(m); }
+    using lock_awaiter::lock_awaiter;
+    guard await_resume() {
+      lock_awaiter::await_resume();
+      return guard(m);
+    }
   };
   // auto g = co_await m.scoped();
-  scoped_awaiter scoped() noexcept { return {{*this}}; }
+  scoped_awaiter scoped() noexcept { return scoped_awaiter{*this}; }
   bool locked() const noexcept { return locked_; }
 
  private:
   bool locked_ = false;
-  std::deque<std::coroutine_handle<>> waiters_;
+  std::deque<lock_awaiter*> waiters_;
 };
 
 }  // namespace cbot

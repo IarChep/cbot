@@ -66,10 +66,19 @@ struct overlapped_op {
   int err = 0;
   bool pending = false;
   bool timed_out = false;
+  bool cancelled = false;
   timer_id timer = 0;
+  detail::stop_registration<overlapped_op> stop;
 
+  // shortcut: a frame destroyed while the operation is pending only cancels it; the completion that
+  // follows still names `op` in the dead frame. Fine at loop teardown (the port closes with the loop);
+  // a mid-life scope destruction on Windows would need the frame kept until the completion arrives.
+  ~overlapped_op() {
+    if (pending && !cancelled && !timed_out) CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
+  }
   bool await_ready() const noexcept { return false; }
-  bool await_suspend(std::coroutine_handle<> h) {
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> h) {
     op.h = h;
     int r = start(&op.ov, &bytes);
     if (r == 0) return false;
@@ -83,14 +92,23 @@ struct overlapped_op {
         timed_out = true;
         CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
       });
+    if (auto tok = detail::token_of(h); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<overlapped_op>{this});
     return true;
   }
+  // The completion (ERROR_OPERATION_ABORTED) resumes us through the port; await_resume reports it.
+  void on_stop() noexcept {
+    if (cancelled || timed_out) return;
+    cancelled = true;
+    CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
+  }
   DWORD await_resume() {
+    stop.reset();
     if (pending) {
       if (timer && !timed_out) event_loop::current().cancel_timer(timer);
       DWORD flags = 0;
       if (!WSAGetOverlappedResult(s, &op.ov, &bytes, FALSE, &flags)) err = WSAGetLastError();
     }
+    if (cancelled) throw cbot::cancelled{};
     if (timed_out) throw net_error(what, std::make_error_code(std::errc::timed_out));
     if (err) throw net_error(what, wsa_error(err));
     return bytes;

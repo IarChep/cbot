@@ -39,17 +39,32 @@ void set_nodelay(int s) {
   setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
 }
 
-// Suspends until `fd` is readable/writable (or the timeout expires).
+// Suspends until `fd` is readable/writable, the timeout expires or a stop is requested.
 struct readiness {
   int fd;
   std::uint32_t events;
   std::chrono::milliseconds timeout;
   linux_::waiter w{};
   bool timed_out = false;
+  bool cancelled = false;
+  bool resumed = false;
   timer_id timer = 0;
+  detail::stop_registration<readiness> stop;
 
+  // a frame destroyed while suspended here: drop the epoll registration, the timer, a queued resume
+  ~readiness() {
+    if (!w.h || resumed) return;
+    auto& loop = event_loop::current();
+    if (w.fired) {
+      loop.unschedule(w.h);
+    } else {
+      epoll_ctl(epfd(), EPOLL_CTL_DEL, fd, nullptr);
+    }
+    if (timer && !timed_out) loop.cancel_timer(timer);
+  }
   bool await_ready() const noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> h) {
+  template <class P>
+  void await_suspend(std::coroutine_handle<P> h) {
     w.h = h;
     epoll_event e{};
     e.events = events | EPOLLONESHOT | EPOLLRDHUP;
@@ -66,9 +81,22 @@ struct readiness {
         epoll_ctl(epfd(), EPOLL_CTL_DEL, fd, nullptr);
         event_loop::current().schedule(w.h);
       });
+    if (auto tok = detail::token_of(h); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<readiness>{this});
+  }
+  void on_stop() noexcept {
+    if (w.fired) return;
+    w.fired = true;
+    cancelled = true;
+    epoll_ctl(epfd(), EPOLL_CTL_DEL, fd, nullptr);
+    auto& loop = event_loop::current();
+    if (timer) loop.cancel_timer(timer);
+    loop.schedule(w.h);
   }
   void await_resume() {
+    resumed = true;
+    stop.reset();
     if (timer && !timed_out) event_loop::current().cancel_timer(timer);
+    if (cancelled) throw cbot::cancelled{};
     if (timed_out) throw net_error("socket", std::make_error_code(std::errc::timed_out));
   }
 };

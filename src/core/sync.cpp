@@ -8,24 +8,50 @@ struct event::awaiter {
   waiter w;
   std::chrono::milliseconds timeout{-1};
   bool timed_out = false;
-  // a frame destroyed while suspended here must not leave a dangling waiter or timer behind
+  bool cancelled = false;
+  bool resumed = false;
+  detail::stop_registration<awaiter> stop;
+
+  // a frame destroyed while suspended here must not leave a waiter, a timer or a queued resume behind
   ~awaiter() {
-    if (!w.h || w.fired || timed_out) return;
+    if (!w.h || resumed) return;
+    auto& loop = event_loop::current();
+    if (w.fired || cancelled) {
+      loop.unschedule(w.h);  // set() or a stop already queued the resume
+      return;
+    }
     std::erase(ev.waiters_, &w);
-    if (w.timer) event_loop::current().cancel_timer(w.timer);
+    if (w.timer) loop.cancel_timer(w.timer);
   }
   bool await_ready() const noexcept { return ev.set_; }
-  void await_suspend(std::coroutine_handle<> h) {
+  template <class P>
+  void await_suspend(std::coroutine_handle<P> h) {
     w.h = h;
     ev.waiters_.push_back(&w);
-    if (timeout.count() < 0) return;
-    w.timer = event_loop::current().add_timer(event_loop::current().now() + timeout, [this] {
-      std::erase(ev.waiters_, &w);
-      timed_out = true;
-      w.h.resume();
-    });
+    if (timeout.count() >= 0) {
+      auto& loop = event_loop::current();
+      w.timer = loop.add_timer(loop.now() + timeout, [this] {
+        std::erase(ev.waiters_, &w);
+        timed_out = true;
+        w.h.resume();
+      });
+    }
+    if (auto tok = detail::token_of(h); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<awaiter>{this});
   }
-  bool await_resume() const noexcept { return ev.set_ || w.fired; }
+  void on_stop() noexcept {
+    if (w.fired || timed_out || cancelled) return;
+    auto& loop = event_loop::current();
+    std::erase(ev.waiters_, &w);
+    if (w.timer) loop.cancel_timer(w.timer);
+    cancelled = true;
+    loop.schedule(w.h);
+  }
+  bool await_resume() {
+    resumed = true;
+    stop.reset();
+    if (cancelled) throw cbot::cancelled{};
+    return ev.set_ || w.fired;
+  }
 };
 
 void event::set() {
@@ -48,9 +74,10 @@ void async_mutex::unlock() {
     return;
   }
   // ownership passes straight to the next waiter
-  auto h = waiters_.front();
+  auto* w = waiters_.front();
   waiters_.pop_front();
-  event_loop::current().schedule(h);
+  w->granted = true;
+  event_loop::current().schedule(w->h);
 }
 
 }  // namespace cbot
