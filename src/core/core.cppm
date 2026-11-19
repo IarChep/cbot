@@ -4,3 +4,4 @@ export import cbot.core.task;
 export import cbot.core.loop;
 export import cbot.core.sync;
 export import cbot.core.scope;
+export import cbot.core.gen;
