@@ -10,7 +10,9 @@ function(_cbot_tls_schannel)
 endfunction()
 
 function(_cbot_tls_openssl)
-  set(OPENSSL_USE_STATIC_LIBS TRUE)
+  if(WIN32)
+    set(OPENSSL_USE_STATIC_LIBS TRUE)  # MinGW: static archives; Linux: the distro's shared libssl
+  endif()
   find_package(OpenSSL REQUIRED)
   cbot_add(cbot_tls_deps LIBS OpenSSL::SSL OpenSSL::Crypto)
   cbot_add(cbot_tls_deps WHEN windows LIBS crypt32 ws2_32 bcrypt)

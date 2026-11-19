@@ -74,8 +74,16 @@ net::task<void> sql_suite(storage::sql_database& db) {
 
 int run(const std::string& cmd) { return std::system(cmd.c_str()); }
 
+#ifdef _WIN32
+constexpr std::string_view null_dev = "NUL";
+constexpr bool own_socket_dir = false;
+#else
+constexpr std::string_view null_dev = "/dev/null";
+constexpr bool own_socket_dir = true;  // the distro's /run/postgresql belongs to the system server
+#endif
+
 int main() {
-  if (run("initdb --version > NUL 2>&1") != 0 && run("initdb --version > /dev/null 2>&1") != 0) {
+  if (run(std::format("initdb --version > {} 2>&1", null_dev)) != 0) {
     std::println("initdb not found: skipping");
     return 0;
   }
@@ -83,8 +91,9 @@ int main() {
   std::filesystem::remove_all(dir);
   auto log = dir + ".log";
   expect(run(std::format("initdb -D \"{}\" -U postgres --auth=trust -E UTF8 > \"{}\" 2>&1", dir, log)) == 0, "initdb");
-  expect(run(std::format("pg_ctl -D \"{}\" -o \"-p 54329 -c listen_addresses=127.0.0.1\" -l \"{}\" -w start > NUL 2>&1",
-                         dir, log)) == 0,
+  auto socket_opt = own_socket_dir ? std::format(" -k {}", dir) : std::string();
+  expect(run(std::format("pg_ctl -D \"{}\" -o \"-p 54329 -c listen_addresses=127.0.0.1{}\" -l \"{}\" -w start > {} 2>&1",
+                         dir, socket_opt, log, null_dev)) == 0,
          "pg_ctl start");
 
   {
@@ -104,7 +113,7 @@ int main() {
                                  "connection failure -> storage_error");
   }
 
-  run(std::format("pg_ctl -D \"{}\" -m fast -w stop > NUL 2>&1", dir));
+  run(std::format("pg_ctl -D \"{}\" -m fast -w stop > {} 2>&1", dir, null_dev));
   std::filesystem::remove_all(dir);
   return finish();
 }

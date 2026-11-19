@@ -96,9 +96,15 @@ cbot_add(cbot_lib WHEN sqlite
   LIBS    ${SQLITE3_LIB}
   DEFINES CBOT_WITH_SQLITE)
 
-# PostgreSQL through libpq, linked statically with its private dependencies (see libpq.pc). libpq needs the _shlib variants;
-# the plain ones after them supply palloc/pfree (fe_memutils) that _shlib objects reference.
-foreach(_pg_dep pq pgcommon_shlib pgport_shlib pgcommon pgport ssl crypto z zstd lz4 intl iconv)
+# PostgreSQL through libpq. Windows: linked statically with its private dependencies (see libpq.pc). libpq needs the _shlib
+# variants; the plain ones after them supply palloc/pfree (fe_memutils) that _shlib objects reference.
+# Linux: the distro's shared libpq.so, which brings its own dependencies.
+set(_pg_deps pq)
+cbot_has(_pg_static postgres windows)
+if(_pg_static)
+  list(APPEND _pg_deps pgcommon_shlib pgport_shlib pgcommon pgport ssl crypto z zstd lz4 intl iconv)
+endif()
+foreach(_pg_dep IN LISTS _pg_deps)
   string(TOUPPER ${_pg_dep} _pg_var)
   cbot_find(PG_${_pg_var}_LIB WHEN postgres NAMES lib${_pg_dep}.a ${_pg_dep})
   list(APPEND _pg_libs ${PG_${_pg_var}_LIB})
