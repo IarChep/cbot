@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.0)
+project(cm CXX)
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+add_compile_options(-fcontracts -fcontract-evaluation-semantic=observe)
+add_executable(cm main.cpp)
+target_sources(cm PRIVATE FILE_SET CXX_MODULES FILES lim.cppm)
