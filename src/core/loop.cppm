@@ -44,6 +44,14 @@ class event_loop {
 
   static event_loop& current();
 
+  // Time for timers: steady_clock, or the manual clock after use_manual_time().
+  clock::time_point now() const noexcept { return manual_ ? *manual_ : clock::now(); }
+  // Tests: freeze time on this loop; from now on it only moves with advance().
+  void use_manual_time() { manual_ = clock::now(); }
+  // Tests: move manual time forward by `d`, stopping at each timer's due time in order, and run
+  // due timers and ready coroutines until nothing is left to do (I/O is polled, never waited for).
+  void advance(std::chrono::nanoseconds d);
+
   // Thread pool for blocking work (DNS, DB drivers, file IO).
   void submit_blocking(std::move_only_function<void()> job);
 
@@ -56,6 +64,8 @@ class event_loop {
   };
 
   void run_once();
+  void turn(std::chrono::milliseconds wait);  // one iteration: I/O, posted, timers, ready coroutines
+  bool busy() const;                          // ready coroutines, posted work or due timers
   void wait_platform(std::chrono::milliseconds timeout);  // platform specific
   void wake_platform();                                   // platform specific
   void open_platform();                                   // platform specific
@@ -68,6 +78,7 @@ class event_loop {
   void* native_ = nullptr;
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
   bool stopped_ = false;
+  std::optional<clock::time_point> manual_;  // set by use_manual_time()
   std::atomic<bool> interrupted_{false};
   std::move_only_function<void()> interrupt_handler_;
   std::deque<std::coroutine_handle<>> ready_;
@@ -83,6 +94,9 @@ class event_loop {
   std::deque<std::move_only_function<void()>> pool_jobs_;
   std::vector<std::jthread> pool_;  // last member: joined first on destruction
 };
+
+// Time on the calling thread's loop (manual in tests); steady_clock::now() if the thread has no loop.
+clock::time_point now() noexcept;
 
 // Fire-and-forget: starts on the next loop turn; exceptions are logged, the loop keeps running.
 void spawn(task<void> t);

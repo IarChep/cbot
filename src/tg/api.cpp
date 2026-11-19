@@ -22,7 +22,7 @@ std::optional<clock::time_point> api::reserve(std::string_view method, const cha
   bool sends = method.starts_with("send") || method.starts_with("copy") || method.starts_with("forward") ||
                method.starts_with("edit");
   if (!sends) return std::nullopt;
-  auto now = clock::now();
+  auto now = cbot::now();
   if (now - last_sweep_ > std::max(limits.chat_interval, limits.group_interval)) {
     std::erase_if(chat_next_, [&](const auto& kv) { return kv.second <= now; });  // their next slot is free anyway
     last_sweep_ = now;

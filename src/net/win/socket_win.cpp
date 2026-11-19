@@ -79,7 +79,7 @@ struct overlapped_op {
     }
     pending = true;
     if (timeout.count() > 0)
-      timer = event_loop::current().add_timer(clock::now() + timeout, [this] {
+      timer = event_loop::current().add_timer(event_loop::current().now() + timeout, [this] {
         timed_out = true;
         CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
       });

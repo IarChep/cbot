@@ -128,7 +128,7 @@ constexpr int max_retries = 3;
 template <class R>
 task<R> api::perform(std::string method, http::request req, std::optional<clock::time_point> not_before) {
   if (not_before) {
-    auto wait = std::chrono::ceil<std::chrono::milliseconds>(*not_before - clock::now());
+    auto wait = std::chrono::ceil<std::chrono::milliseconds>(*not_before - cbot::now());
     if (wait.count() > 0) co_await sleep(wait);
   }
   for (int attempt = 0;; ++attempt) {

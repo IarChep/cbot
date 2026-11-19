@@ -59,7 +59,7 @@ struct readiness {
         throw net_error("epoll_ctl", sys_error(errno));
     }
     if (timeout.count() > 0)
-      timer = event_loop::current().add_timer(clock::now() + timeout, [this] {
+      timer = event_loop::current().add_timer(event_loop::current().now() + timeout, [this] {
         if (w.fired) return;
         w.fired = true;
         timed_out = true;

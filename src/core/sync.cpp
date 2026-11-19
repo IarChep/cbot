@@ -19,7 +19,7 @@ struct event::awaiter {
     w.h = h;
     ev.waiters_.push_back(&w);
     if (timeout.count() < 0) return;
-    w.timer = event_loop::current().add_timer(clock::now() + timeout, [this] {
+    w.timer = event_loop::current().add_timer(event_loop::current().now() + timeout, [this] {
       std::erase(ev.waiters_, &w);
       timed_out = true;
       w.h.resume();

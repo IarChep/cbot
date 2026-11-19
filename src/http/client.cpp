@@ -55,7 +55,7 @@ task<std::unique_ptr<client::connection>> client::acquire(const origin& o, bool&
     while (!p.idle.empty()) {
       auto c = std::move(p.idle.back());
       p.idle.pop_back();
-      bool fresh = clock::now() - c->idle_since < idle_timeout;
+      bool fresh = cbot::now() - c->idle_since < idle_timeout;
       if (fresh && std::visit([](auto& s) { return s.idle_alive(); }, c->stream)) {
         reused = true;
         co_return c;
@@ -92,7 +92,7 @@ task<std::unique_ptr<client::connection>> client::acquire(const origin& o, bool&
 void client::release(const origin& o, std::unique_ptr<connection> c, bool keep) {
   auto& p = pools_[o];
   if (keep && c) {
-    c->idle_since = clock::now();
+    c->idle_since = cbot::now();
     p.idle.push_back(std::move(c));
   } else
     --p.open;

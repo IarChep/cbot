@@ -51,9 +51,9 @@ sql_store::lease::~lease() {
 }
 
 task<sql_store::lease> sql_store::acquire() {
-  auto deadline = clock::now() + busy_timeout;
+  auto deadline = cbot::now() + busy_timeout;
   while (busy_) {
-    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
+    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - cbot::now());
     if (left.count() <= 0 || !co_await free_.wait(left))
       throw storage_error(std::format(
           "database busy for {}: a transaction is still open; inside db.tx use the `tx` argument, not c.db()",
@@ -113,7 +113,7 @@ task<sql_result> sql_store::query(std::string sql, std::vector<sql_value> params
 
 task<void> sql_store::transaction(std::move_only_function<task<void>(sql_database&)> body) {
   auto l = co_await acquire();
-  auto started = clock::now();
+  auto started = cbot::now();
   co_await run("BEGIN", {});
   tx_view tx(*this);
   std::exception_ptr failure;
@@ -123,7 +123,7 @@ task<void> sql_store::transaction(std::move_only_function<task<void>(sql_databas
     failure = std::current_exception();
   }
   co_await run(failure ? "ROLLBACK" : "COMMIT", {});
-  auto held = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - started);
+  auto held = std::chrono::duration_cast<std::chrono::milliseconds>(cbot::now() - started);
   if (held > slow_tx_warning)
     log::warn("a transaction held the database for {}; every other query waited (no network calls inside db.tx)", held);
   if (failure) std::rethrow_exception(failure);

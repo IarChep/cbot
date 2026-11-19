@@ -236,7 +236,7 @@ class context {
     throw cbot::error(std::format("context has no {} (set it in a middleware with c.set(...))", typeid(T).name()));
   }
 
-  clock::time_point received = clock::now();
+  clock::time_point received = cbot::now();
 
  private:
   friend class fsm;

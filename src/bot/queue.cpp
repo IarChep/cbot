@@ -46,9 +46,9 @@ task<void> update_queue::drain(std::int64_t key, job first) {
 }
 
 task<bool> update_queue::idle(std::chrono::milliseconds timeout) {
-  auto deadline = clock::now() + timeout;
+  auto deadline = cbot::now() + timeout;
   while (in_flight_ > 0) {
-    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
+    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - cbot::now());
     if (left.count() <= 0 || !co_await idle_.wait(left)) co_return false;
   }
   co_return true;

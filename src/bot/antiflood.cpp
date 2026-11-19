@@ -35,7 +35,7 @@ task<void> antiflood::operator()(context& c, next n) {
     co_await n();
     co_return;
   }
-  auto now = clock::now();
+  auto now = cbot::now();
   st_->sweep(now);
   auto [it, fresh] = st_->users.try_emplace(c.user().id, state::bucket{st_->burst, now});
   auto& b = it->second;

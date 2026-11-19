@@ -14,8 +14,8 @@ class memory_kv final : public kv_store {
     co_return e ? std::optional(e->value) : std::nullopt;
   }
   task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}) override {
-    if (++writes_ % 1024 == 0) std::erase_if(data_, [now = clock::now()](auto& kv) { return kv.second.expires <= now; });
-    auto expires = ttl.count() > 0 ? clock::now() + ttl : clock::time_point::max();
+    if (++writes_ % 1024 == 0) std::erase_if(data_, [now = cbot::now()](auto& kv) { return kv.second.expires <= now; });
+    auto expires = ttl.count() > 0 ? cbot::now() + ttl : clock::time_point::max();
     data_.insert_or_assign(std::move(key), entry{std::move(json), expires});
     co_return;
   }
@@ -26,7 +26,7 @@ class memory_kv final : public kv_store {
   }
   task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix) override {
     std::vector<std::pair<std::string, std::string>> out;
-    auto now = clock::now();
+    auto now = cbot::now();
     for (auto it = data_.lower_bound(prefix); it != data_.end() && it->first.starts_with(prefix); ++it)
       if (it->second.expires > now) out.emplace_back(it->first, it->second.value);
     co_return out;
@@ -54,7 +54,7 @@ class memory_kv final : public kv_store {
   entry* find(const std::string& key) {
     auto it = data_.find(key);
     if (it == data_.end()) return nullptr;
-    if (it->second.expires <= clock::now()) {
+    if (it->second.expires <= cbot::now()) {
       data_.erase(it);
       return nullptr;
     }

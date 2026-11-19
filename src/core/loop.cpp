@@ -66,13 +66,14 @@ timer_id event_loop::add_timer(clock::time_point when, std::move_only_function<v
 std::chrono::milliseconds event_loop::next_timeout() const {
   if (!ready_.empty()) return std::chrono::milliseconds(0);
   if (timers_.empty()) return std::chrono::milliseconds(-1);  // infinite
-  auto d = std::chrono::ceil<std::chrono::milliseconds>(timers_.top().when - clock::now());
+  if (manual_) return std::chrono::milliseconds(0);  // manual time never passes by itself: poll, do not sleep
+  auto d = std::chrono::ceil<std::chrono::milliseconds>(timers_.top().when - now());
   return std::max(d, std::chrono::milliseconds(0));
 }
 
 void event_loop::fire_timers() {
-  auto now = clock::now();
-  while (!timers_.empty() && timers_.top().when <= now) {
+  auto t = now();
+  while (!timers_.empty() && timers_.top().when <= t) {
     auto fn = std::move(timers_.top().fn);
     auto id = timers_.top().id;
     timers_.pop();
@@ -81,8 +82,30 @@ void event_loop::fire_timers() {
   }
 }
 
-void event_loop::run_once() {
-  wait_platform(next_timeout());
+clock::time_point now() noexcept { return t_current ? t_current->now() : clock::now(); }
+
+void event_loop::run_once() { turn(next_timeout()); }
+
+bool event_loop::busy() const {
+  if (!ready_.empty() || (!timers_.empty() && timers_.top().when <= now())) return true;
+  std::lock_guard lock(const_cast<std::mutex&>(posted_mtx_));
+  return !posted_.empty();
+}
+
+void event_loop::advance(std::chrono::nanoseconds d) {
+  if (!manual_) throw std::logic_error("event_loop::advance needs use_manual_time()");
+  auto target = *manual_ + std::chrono::duration_cast<clock::duration>(d);
+  for (;;) {
+    while (busy()) turn(std::chrono::milliseconds(0));
+    if (timers_.empty() || timers_.top().when > target) break;
+    *manual_ = std::max(*manual_, timers_.top().when);  // step to the next due timer, in order
+  }
+  *manual_ = target;
+  while (busy()) turn(std::chrono::milliseconds(0));
+}
+
+void event_loop::turn(std::chrono::milliseconds wait) {
+  wait_platform(wait);
   if (interrupted_.exchange(false)) {
     if (interrupt_handler_) {
       auto handler = std::exchange(interrupt_handler_, nullptr);  // one-shot: the next interrupt stops
@@ -131,7 +154,7 @@ void event_loop::submit_blocking(std::move_only_function<void()> job) {
 
 void spawn(task<void> t) {
   auto holder = std::make_shared<task<void>>(std::move(t));
-  event_loop::current().add_timer(clock::now(), [holder] { run_detached(std::move(*holder)); });
+  event_loop::current().add_timer(event_loop::current().now(), [holder] { run_detached(std::move(*holder)); });
 }
 
 task<void> sleep(std::chrono::milliseconds d) {
@@ -139,7 +162,7 @@ task<void> sleep(std::chrono::milliseconds d) {
     std::chrono::milliseconds d;
     bool await_ready() const noexcept { return d.count() <= 0; }
     void await_suspend(std::coroutine_handle<> h) {
-      event_loop::current().add_timer(clock::now() + d, [h] { h.resume(); });
+      event_loop::current().add_timer(event_loop::current().now() + d, [h] { h.resume(); });
     }
     void await_resume() noexcept {}
   };

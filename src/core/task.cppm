@@ -6,9 +6,20 @@ export namespace cbot {
 template <class T = void>
 class task;
 
+// Live task frames when built with CBOT_COUNT_FRAMES (debug presets), else -1.
+long live_frames() noexcept;
+
 namespace detail {
 
+// Frame allocation goes through these (core/task.cpp), so the live-frame counter is compiled into one
+// implementation unit only (a -D on module interfaces breaks the std BMI CRC on GCC 16).
+void* frame_alloc(std::size_t n);
+void frame_free(void* p, std::size_t n) noexcept;
+
 struct promise_base {
+  static void* operator new(std::size_t n) { return frame_alloc(n); }
+  static void operator delete(void* p, std::size_t n) noexcept { frame_free(p, n); }
+
   std::coroutine_handle<> continuation = std::noop_coroutine();
   std::exception_ptr exc;
 

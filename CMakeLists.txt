@@ -16,7 +16,7 @@ add_library(cbot_lib STATIC)
 target_link_libraries(cbot_lib PUBLIC cbot_std cbot_tls_deps yyjson)
 cbot_warnings(cbot_lib)
 if(CBOT_COUNT_FRAMES)  # see CbotToolchain.cmake: only on the implementation unit that counts frames
-  set_source_files_properties(src/core/loop.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_COUNT_FRAMES)
+  set_source_files_properties(src/core/task.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_COUNT_FRAMES)
 endif()
 
 cbot_add(cbot_lib
@@ -63,7 +63,8 @@ cbot_add(cbot_lib
           src/app/config.cppm
           src/app/bot.cppm
           src/cbot.cppm
-  SOURCES src/core/loop.cpp
+  SOURCES src/core/task.cpp
+          src/core/loop.cpp
           src/core/sync.cpp
           src/http/message.cpp
           src/http/multipart.cpp
@@ -151,6 +152,7 @@ if(CBOT_BUILD_TESTS)
   enable_testing()
   cbot_test(test_core)
   cbot_test(test_async)
+  cbot_test(test_core_time)
   cbot_test(test_socket)
   cbot_test(test_http_message)
   cbot_test(test_multipart)
