@@ -24,6 +24,84 @@ task<std::size_t> report(std::size_t i, seen& s) {
 
 task<std::thread::id> thread_of() { co_return std::this_thread::get_id(); }
 
+// ---- on_shard / post_to_shard ----
+
+struct ok_struct {
+  std::string name;
+  std::optional<int> age;
+};
+struct view_struct {
+  std::string_view name;
+};
+struct [[=shard_local{}]] local_struct {
+  int x;
+};
+static_assert(!shard_transferable<std::string_view>);
+static_assert(!shard_transferable<int*>);
+static_assert(!shard_transferable<std::span<int>>);
+static_assert(!shard_transferable<std::shared_ptr<int>>);
+static_assert(!shard_transferable<local_struct>);
+static_assert(!shard_transferable<view_struct>);
+static_assert(shard_transferable<std::vector<std::string>>);
+static_assert(shard_transferable<ok_struct>);
+static_assert(shard_transferable<std::unique_ptr<ok_struct>>);
+
+std::atomic<int> remote_finished{0};
+std::atomic<int> posted_ran{0};
+
+task<void> remote_sleep_caller(bool& cancelled_seen) {
+  try {
+    co_await on_shard(1, []() -> task<void> {
+      co_await sleep(std::chrono::milliseconds(50));
+      ++remote_finished;
+    });
+  } catch (const cancelled&) {
+    cancelled_seen = true;
+  }
+}
+
+task<long> stress(std::size_t i, int calls) {
+  long sum = 0;
+  std::uint64_t r = i * 7919 + 1;
+  for (int k = 0; k < calls; ++k) {
+    r = r * 6364136223846793005ull + 1442695040888963407ull;
+    auto to = std::size_t(r >> 33) % shard_count();
+    auto v = co_await on_shard(to, [](int x) -> task<int> { co_return x + 1; }, k);
+    sum += v;
+  }
+  co_return sum;
+}
+
+struct calls_result {
+  int doubled = 0;
+  bool back_home = false;
+  bool threw = false;
+  bool cancelled = false;
+  int plain = 0;
+};
+
+task<long> on_shard_suite(std::size_t i, calls_result& out, std::array<long, 4>& sums, int calls) {
+  if (i == 0) {
+    out.doubled = co_await on_shard(2, [](int x) -> task<int> { co_return x * 2 + int(shard_id()); }, 20);
+    out.back_home = shard_id() == 0;
+    out.plain = co_await on_shard(3, [](std::string s) { return int(s.size() + shard_id()); }, std::string("abc"));
+    try {
+      co_await on_shard(1, []() -> task<int> { throw std::runtime_error("remote"); });
+    } catch (const std::runtime_error&) {
+      out.threw = true;
+    }
+    scope s(scope::errors::log);
+    s.spawn(remote_sleep_caller(out.cancelled));
+    co_await sleep(std::chrono::milliseconds(5));
+    s.request_stop();
+    co_await s.join();
+    co_await sleep(std::chrono::milliseconds(60));  // the remote sleep (50 ms) runs to its end
+    post_to_shard(3, []() { ++posted_ran; });
+  }
+  sums[i] = co_await stress(i, calls);
+  co_return sums[i];
+}
+
 }  // namespace
 
 int main() {
@@ -42,6 +120,26 @@ int main() {
     shards s({.threads = 1});
     auto id = s.run<std::thread::id>([](std::size_t) { return thread_of(); });
     expect(id == std::this_thread::get_id(), "shards: threads = 1 runs on the caller");
+  }
+  {  // on_shard: result, exceptions, cancellation, post, stress across 4 shards
+    shards s({.threads = 4});
+    calls_result out;
+    std::array<long, 4> sums{};
+    constexpr int calls = 25'000;
+    s.run<long>([&](std::size_t i) { return on_shard_suite(i, out, sums, calls); });
+    expect(out.doubled == 42 && out.back_home, "on_shard: 20 * 2 + shard 2, resumed on shard 0");
+    expect(out.plain == 6, "on_shard: plain function result (3 + shard 3)");
+    expect(out.threw, "on_shard: remote exception reaches the caller");
+    expect(out.cancelled, "on_shard: cancelled caller gets cancelled");
+    expect(remote_finished == 1, "on_shard: the remote call still finished");
+    expect(posted_ran == 1, "post_to_shard: ran");
+    long want = long(calls) * (calls + 1) / 2;
+    expect(std::ranges::all_of(sums, [&](long v) { return v == want; }), "on_shard: stress sums");
+  }
+  {  // on_shard outside shards / with one shard: direct call
+    event_loop loop;
+    auto v = loop.run(on_shard(0, [](int x) -> task<int> { co_return x + 1; }, 1));
+    expect(v == 2, "on_shard: direct call without shards");
   }
   {  // shard_of spreads consecutive ids evenly
     std::array<int, 4> per{};

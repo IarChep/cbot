@@ -21,6 +21,9 @@ constexpr std::size_t shard_of(std::int64_t key, std::size_t n) noexcept {
 std::size_t shard_id() noexcept;
 std::size_t shard_count() noexcept;
 
+// Annotation for types whose values must stay on their shard: [[=cbot::shard_local{}]].
+struct shard_local {};
+
 struct shard_options {
   std::size_t threads = 0;  // 0: std::thread::hardware_concurrency()
   bool pin = false;         // pin shard i to CPU i
@@ -97,6 +100,263 @@ T shards::run(std::function<task<T>(std::size_t)> f) {
     if (!out) throw cancelled{};  // stopped before shard 0 produced its result
     return std::move(*out);
   }
+}
+
+}  // namespace cbot
+
+// ---- moving work between shards ---------------------------------------------------------------
+
+namespace cbot::detail {
+
+// Why a value of type `t` may not move to another shard ("" if it may). Standard owning wrappers
+// are judged by their type arguments, other classes field by field (bases too, private included).
+consteval std::string shard_offender(std::meta::info t, std::vector<std::meta::info>& seen) {
+  using namespace std::meta;
+  t = dealias(remove_cv(t));
+  auto name = [&] { return std::string(display_string_of(t)); };
+  if (is_reference_type(t)) return name() + " is a reference";
+  if (is_pointer_type(t) || is_member_pointer_type(t)) return name() + " is a pointer";
+  if (is_arithmetic_type(t) || is_enum_type(t)) return "";
+  if (is_array_type(t)) return shard_offender(remove_all_extents(t), seen);
+  if (!is_class_type(t) && !is_union_type(t)) return name() + " is not a value type";
+  for (auto s : seen)
+    if (s == t) return "";  // recursive type (node with unique_ptr<node>): judged where it started
+  if (!is_complete_type(t)) return name() + " is incomplete";
+  if (!annotations_of_with_type(t, ^^cbot::shard_local).empty()) return name() + " is [[=cbot::shard_local]]";
+  // ^^ cannot name templates the std module re-exports with using-declarations: take each one
+  // from a sample specialization instead.
+  static constexpr auto not_owning = std::array{
+      template_of(dealias(^^std::string_view)), template_of(dealias(^^std::span<int>)),
+      template_of(dealias(^^std::reference_wrapper<int>)), template_of(dealias(^^std::shared_ptr<int>)),
+      template_of(dealias(^^std::weak_ptr<int>))};
+  static constexpr auto by_arguments = std::array{
+      template_of(dealias(^^std::string)),
+      template_of(dealias(^^std::vector<int>)),
+      template_of(dealias(^^std::deque<int>)),
+      template_of(dealias(^^std::list<int>)),
+      template_of(dealias(^^std::array<int, 1>)),
+      template_of(dealias(^^std::optional<int>)),
+      template_of(dealias(^^std::variant<int>)),
+      template_of(dealias(^^std::tuple<int>)),
+      template_of(dealias(^^std::pair<int, int>)),
+      template_of(dealias(^^std::map<int, int>)),
+      template_of(dealias(^^std::multimap<int, int>)),
+      template_of(dealias(^^std::set<int>)),
+      template_of(dealias(^^std::multiset<int>)),
+      template_of(dealias(^^std::unordered_map<int, int>)),
+      template_of(dealias(^^std::unordered_multimap<int, int>)),
+      template_of(dealias(^^std::unordered_set<int>)),
+      template_of(dealias(^^std::unordered_multiset<int>)),
+      template_of(dealias(^^std::unique_ptr<int>)),
+      template_of(dealias(^^std::chrono::seconds)),
+      template_of(dealias(^^std::chrono::steady_clock::time_point))};
+  if (has_template_arguments(t))
+    for (auto w : not_owning)
+      if (template_of(t) == w) return name() + " does not own its data";
+  seen.push_back(t);
+  if (has_template_arguments(t))
+    for (auto w : by_arguments)
+      if (template_of(t) == w) {
+        for (auto a : template_arguments_of(t))
+          if (is_type(a))
+            if (auto e = shard_offender(a, seen); !e.empty()) return e;
+        return "";
+      }
+  auto ctx = access_context::unchecked();
+  for (auto b : bases_of(t, ctx))
+    if (auto e = shard_offender(type_of(b), seen); !e.empty()) return e;
+  for (auto m : nonstatic_data_members_of(t, ctx))
+    if (auto e = shard_offender(type_of(m), seen); !e.empty())
+      return name() + "::" + std::string(identifier_of(m)) + ": " + e;
+  return "";
+}
+
+consteval std::string shard_offender(std::meta::info t) {
+  std::vector<std::meta::info> seen;
+  return shard_offender(t, seen);
+}
+
+}  // namespace cbot::detail
+
+export namespace cbot {
+
+// A value that may move to another shard: no pointers, references, views, shared ownership or
+// [[=cbot::shard_local]] types anywhere inside it.
+template <class T>
+concept shard_transferable = detail::shard_offender(^^T).empty();
+
+}  // namespace cbot
+
+namespace cbot::detail {
+
+template <class T>
+consteval std::string_view transfer_error(std::string_view what) {
+  return std::define_static_string(std::string(what) + " type '" + std::string(std::meta::display_string_of(^^T)) +
+                                   "' is not shard_transferable: " + shard_offender(^^T) + " (pass an owning type)");
+}
+
+template <class T>
+constexpr void require_argument() {
+  static_assert(shard_transferable<T>, transfer_error<T>("on_shard/post_to_shard: argument"));
+}
+
+template <class R>
+struct unwrap_task {
+  using type = R;
+  static constexpr bool is_task = false;
+};
+template <class T>
+struct unwrap_task<task<T>> {
+  using type = T;
+  static constexpr bool is_task = true;
+};
+
+template <class F, class... A>
+using shard_call = unwrap_task<std::invoke_result_t<F&, A...>>;
+
+// One on_shard() call. The remote shard fills value/exc before sending the reply; the flags and
+// the handle belong to the caller's shard only.
+template <class R>
+struct call_state {
+  std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> value{};
+  std::exception_ptr exc;
+  std::coroutine_handle<> h;
+  bool done = false;
+  bool cancelled = false;  // the caller was cancelled: it already resumed with cancelled
+  bool abandoned = false;  // the caller's frame is gone
+
+  void complete() {  // the reply, on the caller's shard
+    if (abandoned || cancelled) return;
+    done = true;
+    h.resume();
+  }
+};
+
+template <class R>
+struct call_awaiter {
+  std::shared_ptr<call_state<R>> st;
+  bool resumed = false;
+  stop_registration<call_awaiter> stop;
+
+  explicit call_awaiter(std::shared_ptr<call_state<R>> s) noexcept : st(std::move(s)) {}
+  call_awaiter(const call_awaiter&) = delete;
+  ~call_awaiter() {
+    if (!st->h || resumed) return;  // a frame destroyed while waiting for the reply
+    if (st->cancelled)
+      event_loop::current().unschedule(st->h);
+    else
+      st->abandoned = true;  // the reply will be dropped
+  }
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  void await_suspend(std::coroutine_handle<P> h) {
+    st->h = h;
+    if (auto tok = token_of(h); tok.stop_possible()) stop.emplace(tok, stop_hook<call_awaiter>{this});
+  }
+  void on_stop() noexcept {
+    if (st->done || st->cancelled) return;
+    st->cancelled = true;
+    event_loop::current().schedule(st->h);
+  }
+  void await_resume() {
+    resumed = true;
+    stop.reset();
+    if (st->cancelled) throw cbot::cancelled{};
+  }
+};
+
+// The remote half of on_shard(): runs F on this shard and sends the reply home.
+template <class R, class F, class... A>
+task<void> serve_call(std::shared_ptr<call_state<R>> st, std::size_t origin, A... args) {
+  try {
+    if constexpr (shard_call<F, A...>::is_task) {
+      if constexpr (std::is_void_v<R>) {
+        co_await F{}(std::move(args)...);
+        st->value = true;
+      } else {
+        st->value.emplace(co_await F{}(std::move(args)...));
+      }
+    } else {
+      if constexpr (std::is_void_v<R>) {
+        F{}(std::move(args)...);
+        st->value = true;
+      } else {
+        st->value.emplace(F{}(std::move(args)...));
+      }
+    }
+  } catch (...) {
+    st->exc = std::current_exception();
+  }
+  shards::current()->send(origin, [st] { st->complete(); });
+}
+
+template <class F, class... A>
+task<void> run_posted(A... args) {
+  if constexpr (shard_call<F, A...>::is_task)
+    co_await F{}(std::move(args)...);
+  else
+    F{}(std::move(args)...);
+}
+
+template <class F>
+constexpr void require_no_captures() {
+  static_assert(std::is_empty_v<F> && std::is_default_constructible_v<F>,
+                "on_shard/post_to_shard: the function must not capture anything; pass data as arguments");
+}
+
+inline bool runs_here(shards* s, std::size_t n) {
+  if (!s || s->size() == 1 || n == shard_id()) {
+    if (n >= (s ? s->size() : 1)) throw std::out_of_range(std::format("on_shard: no shard {}", n));
+    return true;
+  }
+  return false;
+}
+
+}  // namespace cbot::detail
+
+export namespace cbot {
+
+// Runs f(args...) on shard `n` and resumes the caller on its own shard with the result (f may
+// return R or task<R>). f must not capture; args and R must be shard_transferable and are moved.
+// Exceptions travel back. A cancelled caller resumes at once with cancelled; the remote call
+// still runs to its end and its reply is dropped. Same shard, or one shard: a direct call.
+template <class F, class... A>
+task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A... args) {
+  using R = typename detail::shard_call<F, A...>::type;
+  detail::require_no_captures<F>();
+  (detail::require_argument<A>(), ...);
+  if constexpr (!std::is_void_v<R>)
+    static_assert(shard_transferable<R>, detail::transfer_error<R>("on_shard: result"));
+
+  auto* s = shards::current();
+  if (detail::runs_here(s, n)) {
+    if constexpr (detail::shard_call<F, A...>::is_task)
+      co_return co_await f(std::move(args)...);
+    else
+      co_return f(std::move(args)...);
+  }
+  auto st = std::make_shared<detail::call_state<R>>();
+  auto origin = shard_id();
+  s->send(n, [st, origin, ... args = std::move(args)]() mutable {
+    spawn(detail::serve_call<R, F>(st, origin, std::move(args)...));
+  });
+  detail::call_awaiter<R> reply(st);
+  co_await reply;
+  if (st->exc) std::rethrow_exception(st->exc);
+  if constexpr (!std::is_void_v<R>) co_return std::move(*st->value);
+}
+
+// Runs f(args...) on shard `n` without waiting; its failures are logged there.
+template <class F, class... A>
+void post_to_shard(std::size_t n, F, A... args) {
+  detail::require_no_captures<F>();
+  (detail::require_argument<A>(), ...);
+  auto* s = shards::current();
+  if (detail::runs_here(s, n)) {
+    spawn(detail::run_posted<F>(std::move(args)...));
+    return;
+  }
+  s->send(n, [... args = std::move(args)]() mutable { spawn(detail::run_posted<F>(std::move(args)...)); });
 }
 
 }  // namespace cbot
