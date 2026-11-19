@@ -73,13 +73,24 @@ void async_mutex::unlock() {
     locked_ = false;
     return;
   }
-  // ownership passes straight to the next waiter
+  auto* w = waiters_.front();  // ownership passes straight to the next waiter
+  waiters_.pop_front();
+  w->finish(lock_awaiter::outcome::granted, true);
+}
+
+void semaphore::release() {
+  if (waiters_.empty()) {
+    ++count_;
+    return;
+  }
   auto* w = waiters_.front();
   waiters_.pop_front();
-  w->granted = true;
-  auto& loop = event_loop::current();
-  if (w->timer) loop.cancel_timer(w->timer);
-  loop.schedule(w->h);
+  w->finish(acquire_awaiter::outcome::granted, true);
+}
+
+void semaphore::close() {
+  closed_ = true;
+  for (auto* w : std::exchange(waiters_, {})) w->finish(acquire_awaiter::outcome::closed, true);
 }
 
 }  // namespace cbot

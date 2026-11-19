@@ -29,78 +29,100 @@ class event {
   std::vector<waiter*> waiters_;
 };
 
+namespace detail {
+
+// One waiter of a FIFO hand-off primitive (async_mutex, semaphore): the releasing side gives the
+// resource straight to the first waiter, so a release wakes exactly one coroutine. The wait is
+// cancellable (throws cancelled), may time out, and ends early when the owner is closed.
+// Owner: bool try_take() noexcept; void give_back(); std::deque<grant_awaiter*> waiters_;
+// optionally bool closed_.
+template <class Owner>
+struct grant_awaiter {
+  enum class outcome : std::uint8_t { waiting, granted, cancelled, timed_out, closed };
+
+  Owner& owner;
+  std::chrono::milliseconds timeout{-1};  // < 0: wait forever
+  std::coroutine_handle<> h;
+  timer_id timer = 0;
+  outcome out = outcome::waiting;  // stays `waiting` when await_ready took the resource at once
+  bool resumed = false;
+  stop_registration<grant_awaiter> stop;
+
+  explicit grant_awaiter(Owner& o, std::chrono::milliseconds t = std::chrono::milliseconds(-1)) noexcept
+      : owner(o), timeout(t) {}
+  grant_awaiter(const grant_awaiter&) = delete;
+  grant_awaiter& operator=(const grant_awaiter&) = delete;
+  ~grant_awaiter() {
+    if (!h || resumed) return;  // a frame destroyed while waiting here
+    auto& loop = event_loop::current();
+    if (out == outcome::waiting) {
+      std::erase(owner.waiters_, this);
+      if (timer) loop.cancel_timer(timer);
+      return;
+    }
+    loop.unschedule(h);
+    if (out == outcome::granted) owner.give_back();  // it was ours: pass it on
+  }
+
+  bool await_ready() noexcept {
+    if (owner.try_take()) return true;
+    if constexpr (requires { owner.closed_; })
+      if (owner.closed_) {
+        out = outcome::closed;
+        return true;
+      }
+    return false;
+  }
+  template <class P>
+  void await_suspend(std::coroutine_handle<P> hh) {
+    h = hh;
+    owner.waiters_.push_back(this);
+    if (timeout.count() >= 0) {
+      auto& loop = event_loop::current();
+      timer = loop.add_timer(loop.now() + timeout, [this] { finish(outcome::timed_out, false); });
+    }
+    if (auto tok = token_of(hh); tok.stop_possible()) stop.emplace(tok, stop_hook<grant_awaiter>{this});
+  }
+  // The owner calls this with the waiter already popped (granted, closed); a timeout or a stop
+  // request calls it while the waiter is still queued.
+  void finish(outcome o, bool popped) noexcept {
+    if (out != outcome::waiting) return;
+    out = o;
+    if (!popped) std::erase(owner.waiters_, this);
+    auto& loop = event_loop::current();
+    if (timer && o != outcome::timed_out) loop.cancel_timer(timer);
+    loop.schedule(h);
+  }
+  void on_stop() noexcept { finish(outcome::cancelled, false); }
+  void await_resume() {
+    resumed = true;
+    stop.reset();
+    if (out == outcome::cancelled) throw cbot::cancelled{};
+  }
+  // After the await: the resource is ours (not timed out, not closed).
+  bool acquired() const noexcept { return out == outcome::waiting || out == outcome::granted; }
+};
+
+// grant_awaiter whose co_await yields acquired().
+template <class Owner>
+struct try_grant_awaiter : grant_awaiter<Owner> {
+  using grant_awaiter<Owner>::grant_awaiter;
+  bool await_resume() {
+    grant_awaiter<Owner>::await_resume();
+    return this->acquired();
+  }
+};
+
+}  // namespace detail
+
 // FIFO async mutex for coroutines on one loop: unlock() hands the mutex to exactly one waiter.
 // A waiting lock() is cancellable (throws cancelled); lock_for() also gives up after a timeout.
 class async_mutex {
  public:
-  struct lock_awaiter {
-    async_mutex& m;
-    std::coroutine_handle<> h;
-    bool granted = false;    // unlock() handed us the mutex
-    bool cancelled = false;  // a stop request took us out of the queue
-    bool timed_out = false;  // the timeout took us out of the queue
-    bool resumed = false;
-    std::chrono::milliseconds timeout{-1};  // < 0: wait forever
-    timer_id timer = 0;
-    detail::stop_registration<lock_awaiter> stop;
+  using lock_awaiter = detail::grant_awaiter<async_mutex>;
+  using timed_awaiter = detail::try_grant_awaiter<async_mutex>;
 
-    explicit lock_awaiter(async_mutex& mm, std::chrono::milliseconds t = std::chrono::milliseconds(-1)) noexcept
-        : m(mm), timeout(t) {}
-    lock_awaiter(const lock_awaiter&) = delete;
-    ~lock_awaiter() {
-      if (!h || resumed) return;  // frame destroyed while waiting here
-      auto& loop = event_loop::current();
-      if (granted) {
-        loop.unschedule(h);
-        m.unlock();  // the mutex was ours: pass it on
-      } else if (cancelled || timed_out) {
-        loop.unschedule(h);
-      } else {
-        std::erase(m.waiters_, this);
-        if (timer) loop.cancel_timer(timer);
-      }
-    }
-    bool await_ready() noexcept {
-      if (m.locked_) return false;
-      m.locked_ = true;
-      return true;
-    }
-    template <class P>
-    void await_suspend(std::coroutine_handle<P> hh) {
-      h = hh;
-      m.waiters_.push_back(this);
-      if (timeout.count() >= 0) {
-        auto& loop = event_loop::current();
-        timer = loop.add_timer(loop.now() + timeout, [this] {
-          std::erase(m.waiters_, this);
-          timed_out = true;
-          event_loop::current().schedule(h);
-        });
-      }
-      if (auto tok = detail::token_of(hh); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<lock_awaiter>{this});
-    }
-    void on_stop() noexcept {
-      if (granted || cancelled || timed_out) return;
-      std::erase(m.waiters_, this);
-      cancelled = true;
-      auto& loop = event_loop::current();
-      if (timer) loop.cancel_timer(timer);
-      loop.schedule(h);
-    }
-    void await_resume() {
-      resumed = true;
-      stop.reset();
-      if (cancelled) throw cbot::cancelled{};
-    }
-  };
   lock_awaiter lock() noexcept { return lock_awaiter{*this}; }
-  struct timed_awaiter : lock_awaiter {
-    using lock_awaiter::lock_awaiter;
-    bool await_resume() {  // false: timed out, the mutex is not ours
-      lock_awaiter::await_resume();
-      return !timed_out;
-    }
-  };
   // if (co_await m.lock_for(30s)) { ...; m.unlock(); }
   timed_awaiter lock_for(std::chrono::milliseconds timeout) noexcept { return timed_awaiter{*this, timeout}; }
   void unlock();
@@ -119,10 +141,10 @@ class async_mutex {
     async_mutex* m_;
   };
   struct scoped_awaiter : lock_awaiter {
-    using lock_awaiter::lock_awaiter;
+    using lock_awaiter::grant_awaiter;
     guard await_resume() {
       lock_awaiter::await_resume();
-      return guard(m);
+      return guard(owner);
     }
   };
   // auto g = co_await m.scoped();
@@ -130,8 +152,94 @@ class async_mutex {
   bool locked() const noexcept { return locked_; }
 
  private:
+  friend lock_awaiter;
+  bool try_take() noexcept {
+    if (locked_) return false;
+    locked_ = true;
+    return true;
+  }
+  void give_back() { unlock(); }
+
   bool locked_ = false;
   std::deque<lock_awaiter*> waiters_;
 };
+
+// Counting semaphore for coroutines on one loop (one shard), FIFO: release() hands the unit
+// straight to the first waiter. A waiting acquire() is cancellable (throws cancelled).
+class semaphore {
+ public:
+  using acquire_awaiter = detail::grant_awaiter<semaphore>;
+
+  explicit semaphore(std::size_t n) noexcept : count_(n) {}
+  semaphore(const semaphore&) = delete;
+  semaphore& operator=(const semaphore&) = delete;
+
+  acquire_awaiter acquire() noexcept { return acquire_awaiter{*this}; }
+  void release();
+  std::size_t available() const noexcept { return count_; }
+
+ private:
+  friend acquire_awaiter;
+  template <class>
+  friend class channel;
+  bool try_take() noexcept {
+    if (count_ == 0) return false;
+    --count_;
+    return true;
+  }
+  void give_back() { release(); }
+  // channel: co_await yields false once closed and empty
+  detail::try_grant_awaiter<semaphore> take() noexcept { return detail::try_grant_awaiter<semaphore>{*this}; }
+  void close();  // waiters wake with nothing; later waits return at once with nothing
+
+  std::size_t count_;
+  bool closed_ = false;
+  std::deque<acquire_awaiter*> waiters_;
+};
+
+// Bounded FIFO channel between coroutines of one loop (one shard). send() waits while it is full,
+// recv() while it is empty; both waits are cancellable. After close(), recv() drains what is left
+// and then yields nullopt; send() throws std::logic_error.
+template <class T>
+class channel {
+ public:
+  explicit channel(std::size_t capacity) : slots_(capacity), items_(0) {
+    if (capacity == 0) throw std::invalid_argument("channel: capacity must be at least 1");
+  }
+  channel(const channel&) = delete;
+  channel& operator=(const channel&) = delete;
+
+  task<void> send(T v);
+  task<std::optional<T>> recv();
+  void close() {
+    closed_ = true;
+    slots_.close();
+    items_.close();
+  }
+  bool closed() const noexcept { return closed_; }
+  std::size_t size() const noexcept { return buf_.size(); }
+
+ private:
+  semaphore slots_;  // free places in buf_
+  semaphore items_;  // values in buf_
+  std::deque<T> buf_;
+  bool closed_ = false;
+};
+
+template <class T>
+task<void> channel<T>::send(T v) {
+  if (closed_ || !co_await slots_.take()) throw std::logic_error("channel: send after close");
+  buf_.push_back(std::move(v));
+  items_.release();
+}
+
+template <class T>
+task<std::optional<T>> channel<T>::recv() {
+  if (!co_await items_.take()) co_return std::nullopt;  // closed and drained
+  std::optional<T> v(std::move(buf_.front()));
+  buf_.pop_front();
+  slots_.release();
+  co_return v;
+}
 
 }  // namespace cbot
