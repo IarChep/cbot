@@ -18,6 +18,9 @@ constexpr unsigned oid_float4 = 700, oid_float8 = 701, oid_numeric = 1700;
 struct result_free {
   void operator()(PGresult* r) const noexcept { PQclear(r); }
 };
+struct conn_free {
+  void operator()(PGconn* c) const noexcept { PQfinish(c); }
+};
 
 std::string trimmed_error(const char* msg) {
   std::string s = msg ? msg : "unknown error";
@@ -109,30 +112,25 @@ std::string to_dollar_params(std::string_view sql) {
 
 class postgres_backend final : public sql_backend {
  public:
-  explicit postgres_backend(PGconn* c) : conn_(c) {}
-  ~postgres_backend() override { PQfinish(conn_); }
+  explicit postgres_backend(std::unique_ptr<PGconn, conn_free> c) : conn_(std::move(c)) {}
   sql_result exec(const std::string& sql, const std::vector<sql_value>& params) override {
-    return storage::exec(conn_, sql, params);
+    return storage::exec(conn_.get(), sql, params);
   }
   bool is_postgres() const noexcept override { return true; }
 
  private:
-  PGconn* conn_;
+  std::unique_ptr<PGconn, conn_free> conn_;
 };
 
 net::task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo) {
   auto conn = co_await net::run_blocking([conninfo = std::move(conninfo)] {
-    PGconn* c = PQconnectdb(conninfo.c_str());
-    if (PQstatus(c) != CONNECTION_OK) {
-      auto msg = trimmed_error(PQerrorMessage(c));
-      PQfinish(c);
-      throw storage_error("postgres connect: " + msg);
-    }
+    std::unique_ptr<PGconn, conn_free> c(PQconnectdb(conninfo.c_str()));  // owned from the first line
+    if (PQstatus(c.get()) != CONNECTION_OK) throw storage_error("postgres connect: " + trimmed_error(PQerrorMessage(c.get())));
     // server NOTICEs go to our log at debug, not to stderr
-    PQsetNoticeProcessor(c, [](void*, const char* m) { log::debug("postgres: {}", trimmed_error(m)); }, nullptr);
+    PQsetNoticeProcessor(c.get(), [](void*, const char* m) { log::debug("postgres: {}", trimmed_error(m)); }, nullptr);
     return c;
   });
-  auto s = std::make_shared<sql_store>(std::make_unique<postgres_backend>(conn));
+  auto s = std::make_shared<sql_store>(std::make_unique<postgres_backend>(std::move(conn)));
   co_await s->init();
   co_return s;
 }

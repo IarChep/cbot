@@ -112,8 +112,8 @@ class openssl_engine {
 
   std::unique_ptr<SSL_CTX, ctx_free> ctx_;
   std::unique_ptr<SSL, ssl_free> ssl_;
-  BIO* rbio_ = nullptr;
-  BIO* wbio_ = nullptr;
+  BIO* rbio_ = nullptr;  // ownership: SSL_set_bio hands both BIOs to ssl_, which frees them
+  BIO* wbio_ = nullptr;  // ownership: see rbio_
   std::string pending_;
 };
 
