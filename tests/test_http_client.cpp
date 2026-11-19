@@ -96,9 +96,9 @@ task<std::vector<response>> get_then_post(client& c, origin o) {
 task<int> concurrent(client& c, origin o, int n) {
   int done = 0;
   for (int i = 0; i < n; ++i)
-    spawn([](client& c, origin o, int& done) -> task<void> {
-      auto r = co_await c.send(o, request{"GET", "/", {}, ""});
-      if (r.body == "slow") ++done;
+    spawn([](client& cl, origin org, int& count) -> task<void> {
+      auto r = co_await cl.send(org, request{"GET", "/", {}, ""});
+      if (r.body == "slow") ++count;
     }(c, o, done));
   while (done < n) co_await sleep(10ms);
   co_return done;

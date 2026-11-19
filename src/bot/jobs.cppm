@@ -66,8 +66,8 @@ class jobs_t {
   using typed_handler = std::move_only_function<net::task<void>(std::any& owner, std::string payload)>;
   net::task<std::string> schedule(std::string type, std::string payload, std::int64_t run_at);
   net::task<void> load(storage::database& db);
-  void arm(std::string id, std::int64_t run_at);
-  net::task<void> fire(std::string id, std::int64_t run_at);
+  void arm(std::string job_id, std::int64_t run_at);
+  net::task<void> fire(std::string job_id, std::int64_t run_at);
 
   std::unordered_map<std::string, typed_handler> typed_;  // qualified type name -> handler
   std::any owner_;

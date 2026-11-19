@@ -47,20 +47,25 @@ void fill(update_info& out, const X& x) {
   if (!out.from && out.message) out.from = as_ptr<tg::user>(out.message->from);
 }
 
+// GCC 16: -Wshadow fires on the loop variable of an expansion statement in a non-template function
+// (each expanded iteration re-declares it); a false positive, silenced for this function only.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
 update_info inspect(const tg::update& u) {
   update_info out;
-  template for (constexpr auto m : std::define_static_array(
+  template for (constexpr auto field : std::define_static_array(
                     std::meta::nonstatic_data_members_of(^^tg::update, std::meta::access_context::unprivileged()))) {
-    using F = [:std::meta::type_of(m):];
+    using F = [:std::meta::type_of(field):];
     if constexpr (is_opt<F>) {
-      if (out.kind.empty() && u.[:m:]) {
-        out.kind = std::meta::identifier_of(m);
-        fill(out, *u.[:m:]);
+      if (out.kind.empty() && u.[:field:]) {
+        out.kind = std::meta::identifier_of(field);
+        fill(out, *u.[:field:]);
       }
     }
   }
   return out;
 }
+#pragma GCC diagnostic pop
 
 std::optional<std::int64_t> ordering_key(const update_info& i) {
   if (i.chat) return i.chat->id;

@@ -107,11 +107,11 @@ bool jobs_t::cancel(id job_id) {
 // ---- persistent jobs ----
 
 net::task<std::string> jobs_t::schedule(std::string type, std::string payload, std::int64_t run_at) {
-  auto id = random_id();
+  auto job_id = random_id();
   job_record r{std::move(type), json::raw_json{std::move(payload)}, run_at};
-  co_await db_->set("job:" + id, r);
-  arm(id, run_at);
-  co_return id;
+  co_await db_->set("job:" + job_id, r);
+  arm(job_id, run_at);
+  co_return job_id;
 }
 
 net::task<bool> jobs_t::cancel(std::string job_id) {
@@ -128,14 +128,14 @@ net::task<void> jobs_t::load(storage::database& db) {
   }
 }
 
-void jobs_t::arm(std::string id, std::int64_t run_at) {
-  net::spawn(fire(std::move(id), run_at));
+void jobs_t::arm(std::string job_id, std::int64_t run_at) {
+  net::spawn(fire(std::move(job_id), run_at));
 }
 
-net::task<void> jobs_t::fire(std::string id, std::int64_t run_at) {
+net::task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {
   auto wait = std::chrono::seconds(run_at - unix_now());
   if (wait.count() > 0) co_await net::sleep(wait);
-  auto key = "job:" + id;
+  auto key = "job:" + job_id;
   try {
     auto r = co_await db_->get<job_record>(key);
     if (!r) co_return;  // cancelled

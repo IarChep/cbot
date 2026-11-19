@@ -11,6 +11,31 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-freflection>)
 # GCC only does that with sibling-call optimisation, which -O0 lacks
 add_compile_options($<$<CONFIG:Debug>:-Og> -foptimize-sibling-calls)
 
+# --- safety knobs (spec phase 4, parts H and I.7); presets only toggle these cache variables ---
+# Contracts: pre/post/contract_assert. Same flags for every C++ target, std module included, so BMIs match.
+set(CBOT_CONTRACTS enforce CACHE STRING "Contract evaluation semantic: enforce | observe | ignore | off")
+set_property(CACHE CBOT_CONTRACTS PROPERTY STRINGS enforce observe ignore off)
+if(NOT CBOT_CONTRACTS STREQUAL "off")
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fcontracts>
+                      $<$<COMPILE_LANGUAGE:CXX>:-fcontract-evaluation-semantic=${CBOT_CONTRACTS}>)
+endif()
+# Live coroutine frame counter (cbot::live_frames); off in release builds. Applied to the one
+# implementation file that counts (lib/CMakeLists.txt), never globally: a -D on module interfaces or on
+# the std module makes GCC 16 reject the std BMI ("import std has CRC mismatch", seen 2026-11-19).
+option(CBOT_COUNT_FRAMES "Count live coroutine frames (debug aid, see cbot::live_frames)" ON)
+# Warnings for cbot's own targets only (not deps/, not the std module): cbot_warnings(<target>).
+option(CBOT_WERROR "Treat warnings in cbot's own code as errors" OFF)
+# -Wno-missing-field-initializers: designated initializers that leave optional fields at their defaults
+# ({.chat_id = id, .text = t} on Bot API types with dozens of fields) are the codebase's idiom; GCC 16
+# flags each one (466 hits at 54 sites, 2026-11-19), and spelling every field out would hurt readability.
+set(CBOT_WARNING_FLAGS -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align
+                       -Woverloaded-virtual -Wnull-dereference -Wformat=2 -Wimplicit-fallthrough
+                       -Wno-missing-field-initializers)
+function(cbot_warnings target)
+  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${CBOT_WARNING_FLAGS}>
+                                           $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${CBOT_WERROR}>>:-Werror>)
+endfunction()
+
 cbot_has(_cbot_mingw mingw)
 if(_cbot_mingw)
   # static runtime: several foreign libstdc++-6.dll copies live on PATH here (0xc0000139 otherwise)

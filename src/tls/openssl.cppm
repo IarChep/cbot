@@ -49,9 +49,10 @@ class openssl_engine {
     ssl_.reset(SSL_new(ctx_.get()));
     if (!ssl_) throw tls_error(openssl_errors("SSL_new"));
     std::string h(host);
-    SSL_set_tlsext_host_name(ssl_.get(), h.c_str());  // SNI
-    if (SSL_set1_host(ssl_.get(), h.c_str()) != 1)    // name check during verification
-      throw tls_error(openssl_errors("SSL_set1_host"));
+    // SNI; SSL_set_tlsext_host_name is a macro with a C cast, so call what it expands to
+    SSL_ctrl(ssl_.get(), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, const_cast<char*>(h.c_str()));
+    if (SSL_set1_dnsname(ssl_.get(), h.c_str()) != 1)  // name check during verification (OpenSSL >= 4)
+      throw tls_error(openssl_errors("SSL_set1_dnsname"));
     rbio_ = BIO_new(BIO_s_mem());
     wbio_ = BIO_new(BIO_s_mem());
     SSL_set_bio(ssl_.get(), rbio_, wbio_);  // SSL owns both BIOs now

@@ -82,8 +82,8 @@ task<void> session(tcp_socket s, fake_redis& r) {
       r.expire(a[1]);
       long long n = 0;
       auto& v = r.data[a[1]];
-      auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
-      if (!v.empty() && (ec != std::errc() || p != v.data() + v.size())) {
+      auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
+      if (!v.empty() && (ec != std::errc() || end != v.data() + v.size())) {
         out = "-ERR value is not an integer or out of range\r\n";
       } else {
         n += std::stoll(a[2]);

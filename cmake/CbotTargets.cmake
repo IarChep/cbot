@@ -41,16 +41,27 @@ function(cbot_add target)
   endif()
 endfunction()
 
+# SHARDS: also registers <name>_n4, the same binary with CBOT_TEST_THREADS=4 (label "shards").
+# ENV: extra environment for the test, e.g. ENV CBOT_TEST_DEEP=2000.
 function(cbot_test name)
-  cmake_parse_arguments(T "" "" "WHEN;LABELS;LIBS" ${ARGN})
+  cmake_parse_arguments(T "SHARDS" "" "WHEN;LABELS;LIBS;ENV" ${ARGN})
   cbot_has(ok ${T_WHEN})
   if(NOT ok)
     return()
   endif()
   add_executable(${name} tests/${name}.cpp)
   target_link_libraries(${name} PRIVATE cbot_testing ${T_LIBS})
+  cbot_warnings(${name})
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" LABELS "${T_LABELS}")
+  if(T_ENV)
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "${T_ENV}")
+  endif()
+  if(T_SHARDS)
+    add_test(NAME ${name}_n4 COMMAND ${name})
+    set_tests_properties(${name}_n4 PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                         LABELS "${T_LABELS};shards" ENVIRONMENT "CBOT_TEST_THREADS=4;${T_ENV}")
+  endif()
 endfunction()
 
 # cbot_find(<var> WHEN <tags>... NAMES <names>...): find_library(REQUIRED) only when the tags hold.

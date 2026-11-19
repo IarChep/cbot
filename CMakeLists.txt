@@ -14,6 +14,10 @@ option(CBOT_BUILD_TESTS "Build the library's tests" ${PROJECT_IS_TOP_LEVEL})
 # --- library ---
 add_library(cbot_lib STATIC)
 target_link_libraries(cbot_lib PUBLIC cbot_std cbot_tls_deps yyjson)
+cbot_warnings(cbot_lib)
+if(CBOT_COUNT_FRAMES)  # see CbotToolchain.cmake: only on the implementation unit that counts frames
+  set_source_files_properties(src/net/loop.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_COUNT_FRAMES)
+endif()
 
 cbot_add(cbot_lib
   MODULES src/core/error.cppm
@@ -137,6 +141,7 @@ cbot_add(cbot_lib WHEN tls:wolfssl  MODULES src/tls/wolfssl.cppm)
 add_library(cbot_testing STATIC EXCLUDE_FROM_ALL)
 cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/kv_checks.cppm
                       SOURCES tests/kv_checks.cpp LIBS cbot_lib)
+cbot_warnings(cbot_testing)
 
 # --- tests ---
 if(CBOT_BUILD_TESTS)
@@ -170,5 +175,6 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_update_info)
   cbot_test(test_tls LABELS network)
   cbot_test(test_http_client_net LABELS network)
+  add_subdirectory(bench)
   add_test(NAME cmake_cbot_has COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/cbot_has_test.cmake")
 endif()

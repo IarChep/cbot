@@ -91,7 +91,7 @@ void context::parse_command(std::string_view bot_username) {
     auto mention = head.substr(at + 1);
     name = head.substr(0, at);
     auto same = std::ranges::equal(mention, bot_username, [](char a, char b) {
-      return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+      return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
     });
     if (!bot_username.empty() && !same) return;  // addressed to another bot
   }

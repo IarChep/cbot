@@ -231,7 +231,7 @@ void read_variant(yyjson_val* v, std::variant<A...>& out, std::string& path) {
 
 // Public bases first, then own members, all in the same JSON object.
 template <class T>
-void read_fields(yyjson_val* v, T& out, std::string& path) {
+void read_fields([[maybe_unused]] yyjson_val* v, T& out, std::string& path) {
   template for (constexpr auto b : bases_of<T>()) {
     using B = [:std::meta::type_of(b):];
     read_fields(v, static_cast<B&>(out), path);
@@ -320,7 +320,7 @@ template <class T>
 yyjson_mut_val* write(yyjson_mut_doc* d, const T& v);
 
 template <class T>
-void write_fields(yyjson_mut_doc* d, yyjson_mut_val* obj, const T& v) {
+void write_fields([[maybe_unused]] yyjson_mut_doc* d, [[maybe_unused]] yyjson_mut_val* obj, const T& v) {
   template for (constexpr auto b : bases_of<T>()) {
     using B = [:std::meta::type_of(b):];
     write_fields(d, obj, static_cast<const B&>(v));

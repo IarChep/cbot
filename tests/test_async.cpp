@@ -43,7 +43,10 @@ int main() {
   expect_throws<cbot::net_error>([&] { loop.run(throwing_task()); }, "exception_propagates");
 
   // deep_recursion: symmetric transfer keeps the stack flat
-  expect(loop.run(nested(100000)) == 100000, "deep_recursion");
+  // ASan/TSan disable the tail calls symmetric transfer relies on: their presets set CBOT_TEST_DEEP=2000
+  const char* deep_env = std::getenv("CBOT_TEST_DEEP");
+  const int deep = deep_env ? std::atoi(deep_env) : 100000;
+  expect(loop.run(nested(deep)) == deep, "deep_recursion");
 
   // sleep_orders_wakeups
   {

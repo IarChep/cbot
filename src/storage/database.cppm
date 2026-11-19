@@ -128,7 +128,7 @@ R row_to(const sql_result& r, std::size_t i) {
 }
 
 bool valid_table_name(std::string_view t) {
-  return !t.empty() && std::ranges::all_of(t, [](char c) { return std::isalnum((unsigned char)c) || c == '_' || c == '.'; });
+  return !t.empty() && std::ranges::all_of(t, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.'; });
 }
 
 }  // namespace cbot::storage::detail

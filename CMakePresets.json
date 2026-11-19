@@ -13,21 +13,173 @@
         "CBOT_WITH_POSTGRES": "ON"
       }
     },
-    { "name": "schannel", "inherits": "base", "cacheVariables": { "CBOT_TLS": "schannel" } },
-    { "name": "openssl",  "inherits": "base", "cacheVariables": { "CBOT_TLS": "openssl" } },
-    { "name": "mbedtls",  "inherits": "base", "cacheVariables": { "CBOT_TLS": "mbedtls" } },
-    { "name": "wolfssl",  "inherits": "base", "cacheVariables": { "CBOT_TLS": "wolfssl" } }
+    {
+      "name": "schannel",
+      "inherits": "base",
+      "cacheVariables": {
+        "CBOT_TLS": "schannel"
+      }
+    },
+    {
+      "name": "openssl",
+      "inherits": "base",
+      "cacheVariables": {
+        "CBOT_TLS": "openssl"
+      }
+    },
+    {
+      "name": "mbedtls",
+      "inherits": "base",
+      "cacheVariables": {
+        "CBOT_TLS": "mbedtls"
+      }
+    },
+    {
+      "name": "wolfssl",
+      "inherits": "base",
+      "cacheVariables": {
+        "CBOT_TLS": "wolfssl"
+      }
+    },
+    {
+      "name": "openssl-asan",
+      "inherits": "openssl",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CBOT_WERROR": "ON"
+      }
+    },
+    {
+      "name": "openssl-tsan",
+      "inherits": "openssl",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "CMAKE_C_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "CBOT_WERROR": "ON"
+      }
+    },
+    {
+      "name": "openssl-hardened",
+      "inherits": "openssl",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fhardened",
+        "CMAKE_C_FLAGS": "-fhardened"
+      }
+    },
+    {
+      "name": "openssl-release",
+      "inherits": "openssl",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_FLAGS": "-O2 -fhardened",
+        "CMAKE_C_FLAGS": "-O2 -fhardened",
+        "CBOT_CONTRACTS": "observe",
+        "CBOT_COUNT_FRAMES": "OFF"
+      }
+    }
   ],
   "buildPresets": [
-    { "name": "schannel", "configurePreset": "schannel" },
-    { "name": "openssl",  "configurePreset": "openssl" },
-    { "name": "mbedtls",  "configurePreset": "mbedtls" },
-    { "name": "wolfssl",  "configurePreset": "wolfssl" }
+    {
+      "name": "schannel",
+      "configurePreset": "schannel"
+    },
+    {
+      "name": "openssl",
+      "configurePreset": "openssl"
+    },
+    {
+      "name": "mbedtls",
+      "configurePreset": "mbedtls"
+    },
+    {
+      "name": "wolfssl",
+      "configurePreset": "wolfssl"
+    },
+    {
+      "name": "openssl-asan",
+      "configurePreset": "openssl-asan"
+    },
+    {
+      "name": "openssl-tsan",
+      "configurePreset": "openssl-tsan"
+    },
+    {
+      "name": "openssl-hardened",
+      "configurePreset": "openssl-hardened"
+    },
+    {
+      "name": "openssl-release",
+      "configurePreset": "openssl-release"
+    }
   ],
   "testPresets": [
-    { "name": "schannel", "configurePreset": "schannel", "output": { "outputOnFailure": true } },
-    { "name": "openssl",  "configurePreset": "openssl",  "output": { "outputOnFailure": true } },
-    { "name": "mbedtls",  "configurePreset": "mbedtls",  "output": { "outputOnFailure": true } },
-    { "name": "wolfssl",  "configurePreset": "wolfssl",  "output": { "outputOnFailure": true } }
+    {
+      "name": "schannel",
+      "configurePreset": "schannel",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "openssl",
+      "configurePreset": "openssl",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "mbedtls",
+      "configurePreset": "mbedtls",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "wolfssl",
+      "configurePreset": "wolfssl",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "openssl-asan",
+      "configurePreset": "openssl-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1:detect_stack_use_after_return=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1",
+        "CBOT_TEST_DEEP": "2000"
+      }
+    },
+    {
+      "name": "openssl-tsan",
+      "configurePreset": "openssl-tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1",
+        "CBOT_TEST_DEEP": "2000"
+      }
+    },
+    {
+      "name": "openssl-hardened",
+      "configurePreset": "openssl-hardened",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "openssl-release",
+      "configurePreset": "openssl-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }
