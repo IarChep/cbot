@@ -307,7 +307,7 @@ void event_loop::drain_inbox() {
 
 bool event_loop::busy() const {
   if (!ready_.empty() || (!timers_.empty() && timers_.front().when <= now()) || inbox_pending()) return true;
-  std::lock_guard lock(const_cast<std::mutex&>(posted_mtx_));
+  std::lock_guard lock(posted_mtx_);
   return !posted_.empty();
 }
 

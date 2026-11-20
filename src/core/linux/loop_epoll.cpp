@@ -1,4 +1,3 @@
-// shortcut: не собиралось и не тестировалось (нет Linux/WSL на машине разработки), проверить на Linux перед использованием
 module;
 #include <pthread.h>
 #include <sched.h>

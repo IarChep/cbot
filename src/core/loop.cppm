@@ -207,7 +207,7 @@ class event_loop {
   std::unordered_set<timer_id> active_timers_;  // ids not fired and not cancelled
   timer_id next_timer_ = 1;
 
-  std::mutex posted_mtx_;
+  mutable std::mutex posted_mtx_;
   std::vector<std::move_only_function<void()>> posted_;
 
   blocking_pool* pool_ = nullptr;
