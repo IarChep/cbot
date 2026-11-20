@@ -51,6 +51,23 @@ task<void> ping_pong(long n) {
   co_await s.join();
 }
 
+// the same hand-off through semaphore::acquire(), an awaiter: no coroutine frame per wait
+task<void> sem_ping(semaphore& mine, semaphore& theirs, long n) {
+  for (long i = 0; i < n; ++i) {
+    co_await mine.acquire();
+    theirs.release();
+  }
+}
+
+task<void> sem_ping_pong(long n) {
+  semaphore a(0), b(0);
+  scope s(scope::errors::log);
+  s.spawn(sem_ping(a, b, n));
+  s.spawn(sem_ping(b, a, n));
+  a.release();
+  co_await s.join();
+}
+
 task<void> produce(channel<long>& ch, long n) {
   for (long i = 0; i < n; ++i) co_await ch.send(i);
   ch.close();
@@ -138,6 +155,7 @@ int main(int argc, char** argv) {
   timed("spawn: 1e6 alive at once", 1'000'000 * scale, spawn_wide);
   timed("spawn: batches of 64", 1'000'000 * scale, spawn_batches);
   timed("event ping-pong (per hand-off)", 1'000'000 * scale, [](long n) { return ping_pong(n / 2); });
+  timed("semaphore ping-pong (no frame)", 1'000'000 * scale, [](long n) { return sem_ping_pong(n / 2); });
   timed("channel<long>(64) send+recv", 1'000'000 * scale, channel_flow);
   timed("timer: sleep + cancel", 200'000 * scale, timers);
   timed("timer: sleep 1 ms, fires", 200'000 * scale, timers_fire);
