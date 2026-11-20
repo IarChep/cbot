@@ -547,6 +547,42 @@ void io_not_starved_by_busy_queue() {
   expect(ms < 100, std::format("io_not_starved_by_busy_queue: read after {} ms", ms));
 }
 
+// ---- stopped plan, task 0: I/O is polled per resumptions, not per loop turn ----
+
+task<void> write_and_mark(net::tcp_socket& c, std::uint64_t& written_at) {
+  co_await sleep(1ms);
+  co_await c.write_all("x");  // loopback: the byte is readable as soon as this returns
+  written_at = event_loop::current().resumed();
+}
+
+task<void> read_and_mark(net::tcp_socket& s, bool& stop, std::uint64_t& read_at) {
+  std::array<char, 4> buf{};
+  (void)co_await s.read(buf);
+  read_at = event_loop::current().resumed();
+  stop = true;
+}
+
+// A wide batch (10^4 coroutines ready on every turn): the socket must be served within a couple of
+// batches. Polling once per 61 turns would let ~61 batches (6*10^5 resumptions) pass first.
+// Counted in resumptions, not milliseconds, so sanitizer builds give the same answer.
+void io_not_starved_by_wide_batch() {
+  constexpr int width = 10'000;
+  event_loop loop;
+  auto listener = net::tcp_listener::bind("127.0.0.1", 0);
+  auto client = loop.run(net::tcp_socket::connect("127.0.0.1", listener.port()));
+  auto server = loop.run(listener.accept());
+  bool stop = false;
+  std::uint64_t written_at = 0, read_at = 0;
+  scope s(scope::errors::log);
+  for (int i = 0; i < width; ++i) s.spawn(spin(stop));
+  s.spawn(read_and_mark(server, stop, read_at));
+  s.spawn(write_and_mark(client, written_at));
+  loop.run(s.join());
+  auto waited = read_at - written_at;
+  expect(written_at > 0 && read_at > written_at && waited < 3 * width,
+         std::format("io_not_starved_by_wide_batch: read {} resumptions after the write (want < {})", waited, 3 * width));
+}
+
 // ---- task 7: timeout() on its fast path ----
 
 task<int> five() { co_return 5; }
@@ -587,6 +623,7 @@ int main() {
   lifetime();
   structured();
   io_not_starved_by_busy_queue();
+  io_not_starved_by_wide_batch();
   timeout_fast_value_leaves_no_timer();
   return finish();
 }

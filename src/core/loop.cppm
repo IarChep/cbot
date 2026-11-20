@@ -225,10 +225,12 @@ class event_loop {
   std::chrono::microseconds idle_poll_{0};
   std::atomic<bool> sleeping_{false};
   std::uint64_t resumed_ = 0;
-  // While coroutines are ready, I/O is polled every io_poll_interval-th turn only: a poll is a
-  // system call that costs more than a resumption (61: Tokio's event_interval, from Go).
-  static constexpr unsigned io_poll_interval = 61;
-  unsigned busy_turns_ = 0;
+  // While coroutines are ready, I/O is polled once io_poll_interval coroutines have been resumed
+  // since the last poll: a poll is a system call that costs more than a resumption. Counted in
+  // resumptions, not turns, since one turn runs the whole ready batch (61: Tokio's event_interval,
+  // one tick per task poll, from Go).
+  static constexpr std::uint64_t io_poll_interval = 61;
+  std::uint64_t polled_at_ = 0;  // resumed_ at the last I/O poll
   std::optional<clock::time_point> manual_;  // set by use_manual_time()
   std::atomic<bool> interrupted_{false};
   std::move_only_function<void()> interrupt_handler_;
