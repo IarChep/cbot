@@ -194,7 +194,8 @@ class event_loop {
     clock::time_point when;
     timer_id id;
     std::move_only_function<void()> fn;
-    bool operator>(const timer& o) const { return when > o.when; }
+    // ids grow with every add_timer: equal deadlines fire in the order they were armed
+    bool operator>(const timer& o) const { return when > o.when || (when == o.when && id > o.id); }
   };
   void compact_timers();  // drop cancelled entries once they outnumber live ones
 
