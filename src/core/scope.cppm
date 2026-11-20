@@ -31,7 +31,7 @@ class scope {
   task<void> join();
   // Asks every child to stop: their waits stop them. Loop thread only.
   void request_stop() noexcept { set_.request_stop(); }
-  std::stop_token token() const noexcept { return set_.token(); }
+  stop_token token() noexcept { return set_.token(); }
   std::size_t active() const noexcept { return set_.active(); }
 
   // Runs f(scope&) and joins the scope. A stopped caller or body stops the scope, waits for the
@@ -66,7 +66,7 @@ template <class F>
 task<void> scope::run(F f) {
   scope s;
   auto outer = co_await this_stop_token();
-  std::optional<std::stop_callback<detail::scope_link>> link;
+  std::optional<stop_callback<detail::scope_link>> link;
   if (outer.stop_possible()) link.emplace(outer, detail::scope_link{&s});
   std::exception_ptr body_error;
   bool body_stopped = false;

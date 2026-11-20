@@ -7,8 +7,8 @@ export namespace cbot {
 
 //   auto g = every(1min);
 //   while (auto tick = co_await g.next()) { ... }
-// Lazy: the body runs only inside next(), with the stop token of the coroutine that first awaits
-// it. Destroying the generator destroys a suspended body.
+// Lazy: the body runs only inside next(), with the stop token of the coroutine awaiting that
+// next(). Destroying the generator destroys a suspended body.
 template <class T>
 class [[nodiscard]] async_generator {
  public:
@@ -46,8 +46,9 @@ class [[nodiscard]] async_generator {
       auto& p = h.promise();
       p.continuation = consumer;
       p.parent = detail::base_of(consumer);  // a stop in the body goes up the consumer's chain
-      if constexpr (requires { consumer.promise().stop; })
-        if (!p.stop.stop_possible()) p.stop = consumer.promise().stop;
+      // the current consumer's token, every time: a token must not outlive its source, and the
+      // generator may outlive the scope of an earlier consumer
+      if constexpr (requires { consumer.promise().stop; }) p.stop = consumer.promise().stop;
       return h;
     }
     std::optional<T> await_resume() {

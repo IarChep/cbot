@@ -17,6 +17,102 @@ struct cancelled : std::exception {
   const char* what() const noexcept override { return "cancelled"; }
 };
 
+// Stop tokens of coroutines: like std::stop_source/stop_token/stop_callback, but for one loop
+// thread only (every stop request in cbot is made there; shards::stop posts to each loop). No
+// shared state, no reference count, no atomics: a token is a pointer to its source, a callback is
+// a node in the source's intrusive list (stdexec's inplace_stop_token, without the thread safety;
+// libstdc++ 16 has no inplace_stop_source). A token must not outlive its source: scopes and loops
+// own the sources and outlive every coroutine that holds their tokens.
+class stop_source;
+
+namespace detail {
+struct stop_callback_base {
+  stop_callback_base* prev = nullptr;
+  stop_callback_base* next = nullptr;
+  stop_source* source = nullptr;  // null once fired or detached
+  void (*fire)(stop_callback_base*) noexcept = nullptr;
+};
+}  // namespace detail
+
+class stop_token {
+ public:
+  // `inline` on purpose: a member function defined in a class of a named module is not implicitly
+  // inline (P1779), and these run on every await
+  stop_token() noexcept = default;
+  inline bool stop_requested() const noexcept;
+  inline bool stop_possible() const noexcept { return s_ != nullptr; }
+  friend bool operator==(stop_token, stop_token) noexcept = default;
+
+ private:
+  friend class stop_source;
+  template <class F>
+  friend class stop_callback;
+  inline explicit stop_token(stop_source* s) noexcept : s_(s) {}
+  stop_source* s_ = nullptr;
+};
+
+class stop_source {
+ public:
+  stop_source() noexcept = default;
+  stop_source(const stop_source&) = delete;
+  stop_source& operator=(const stop_source&) = delete;
+  inline ~stop_source() {
+    for (auto* c = head_; c; c = c->next) c->source = nullptr;  // their destructors then do nothing
+  }
+  inline stop_token get_token() noexcept { return stop_token(this); }
+  inline bool stop_requested() const noexcept { return stopped_; }
+  // Runs every callback once, in registration order reversed; a callback may register or remove
+  // others. Loop thread only.
+  bool request_stop() noexcept {
+    if (stopped_) return false;
+    stopped_ = true;
+    while (auto* c = head_) {
+      head_ = c->next;
+      if (head_) head_->prev = nullptr;
+      c->source = nullptr;
+      c->fire(c);
+    }
+    return true;
+  }
+
+ private:
+  template <class F>
+  friend class stop_callback;
+  bool stopped_ = false;
+  detail::stop_callback_base* head_ = nullptr;
+};
+
+inline bool stop_token::stop_requested() const noexcept { return s_ && s_->stop_requested(); }
+
+// Calls `f` once when the token's source is asked to stop; at once if it already was.
+template <class F>
+class stop_callback : detail::stop_callback_base {
+ public:
+  stop_callback(stop_token t, F f) noexcept(std::is_nothrow_move_constructible_v<F>) : f_(std::move(f)) {
+    fire = [](detail::stop_callback_base* b) noexcept { static_cast<stop_callback*>(b)->f_(); };
+    auto* s = t.s_;
+    if (!s) return;
+    if (s->stopped_) {
+      f_();
+      return;
+    }
+    source = s;
+    next = s->head_;
+    if (next) next->prev = this;
+    s->head_ = this;
+  }
+  stop_callback(const stop_callback&) = delete;
+  stop_callback& operator=(const stop_callback&) = delete;
+  ~stop_callback() {
+    if (!source) return;
+    (prev ? prev->next : source->head_) = next;
+    if (next) next->prev = prev;
+  }
+
+ private:
+  F f_;
+};
+
 // Whether `e` holds cancelled (no rethrow: a cancellation passes many levels on shutdown).
 inline bool is_cancelled(const std::exception_ptr& e) noexcept { return std::exception_ptr_cast<cancelled>(e) != nullptr; }
 
@@ -38,7 +134,7 @@ struct promise_base {
 
   std::coroutine_handle<> continuation = std::noop_coroutine();
   std::exception_ptr exc;
-  std::stop_token stop;  // the scope's; inherited from the awaiting coroutine when not set
+  stop_token stop;  // the scope's; inherited from the awaiting coroutine when not set
   promise_base* parent = nullptr;  // the awaiting coroutine (a cbot one), while awaited
   // An interception point awaits this coroutine: a stop of the chain below lands here, `stopped`
   // is set and `continuation` (the interception point) is resumed instead of this coroutine.
@@ -123,7 +219,7 @@ class [[nodiscard]] task {
     return h_;
   }
   // Scopes give their children the scope's token before starting them.
-  void set_stop_token(std::stop_token t) noexcept { h_.promise().stop = std::move(t); }
+  void set_stop_token(stop_token t) noexcept { h_.promise().stop = t; }
   T await_resume() { return h_.promise().result(); }
 
   handle_type handle() const noexcept { return h_; }
@@ -187,7 +283,7 @@ struct just_stopped_awaiter {
 
 // The stop token of the coroutine behind `h` (empty for foreign coroutine types).
 template <class P>
-std::stop_token token_of(std::coroutine_handle<P> h) noexcept {
+stop_token token_of(std::coroutine_handle<P> h) noexcept {
   if constexpr (requires { h.promise().stop; })
     return h.promise().stop;
   else
@@ -203,7 +299,7 @@ bool stop_requested(std::coroutine_handle<P> h) noexcept {
     return false;
 }
 
-// std::stop_callback target that calls self->on_stop(). Stop requests are made on the loop thread
+// stop_callback target that calls self->on_stop(). Stop requests are made on the loop thread
 // (scope::request_stop), so on_stop runs there too and may touch loop state.
 template <class Self>
 struct stop_hook {
@@ -211,17 +307,17 @@ struct stop_hook {
   void operator()() noexcept { self->on_stop(); }
 };
 template <class Self>
-using stop_registration = std::optional<std::stop_callback<stop_hook<Self>>>;
+using stop_registration = std::optional<stop_callback<stop_hook<Self>>>;
 
 struct stop_token_awaiter {
-  std::stop_token tok;
+  stop_token tok;
   bool await_ready() const noexcept { return false; }
   template <class P>
   bool await_suspend(std::coroutine_handle<P> h) noexcept {
     tok = token_of(h);
     return false;  // never actually suspends
   }
-  std::stop_token await_resume() noexcept { return std::move(tok); }
+  stop_token await_resume() noexcept { return tok; }
 };
 
 }  // namespace detail

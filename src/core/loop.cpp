@@ -29,7 +29,7 @@ struct child {
   struct promise_type : detail::task_node {
     detail::task_set* owner = nullptr;
     std::exception_ptr exc;
-    std::stop_token stop;  // the set's; task::await_suspend hands it down to the awaited task
+    stop_token stop;  // the set's; task::await_suspend hands it down to the awaited task
     child get_return_object() noexcept { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
     std::suspend_always initial_suspend() noexcept { return {}; }
     struct final_awaiter {

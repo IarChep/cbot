@@ -35,7 +35,7 @@ class task_set {
   void spawn(task<void> t);  // starts on the next loop turn
   std::size_t active() const noexcept { return count_; }
   void request_stop() noexcept { src_.request_stop(); }
-  std::stop_token token() const noexcept { return src_.get_token(); }
+  stop_token token() noexcept { return src_.get_token(); }
   bool stop_requested() const noexcept { return src_.stop_requested(); }
   void destroy_all() noexcept;
 
@@ -46,7 +46,7 @@ class task_set {
 
  private:
   friend class cbot::event_loop;
-  std::stop_source src_;
+  stop_source src_;
   void link(task_node* n) noexcept {
     n->prev = nullptr;
     n->next = first_;
