@@ -35,6 +35,14 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts o = {}) override;
   task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) override;
 
+  // A transaction in steps, for a body that runs on another shard (cbot.storage.shard_sql). The
+  // caller picks `id` (unique per store). end_tx() for an id whose begin_tx() has not finished
+  // makes that begin_tx() roll back at once: a rollback sent by a cancelled caller may arrive
+  // while BEGIN still waits for the connection.
+  task<void> begin_tx(std::uint64_t id);
+  task<sql_result> tx_query(std::uint64_t id, std::string sql, std::vector<sql_value> params);
+  task<void> end_tx(std::uint64_t id, bool commit);
+
  private:
   // shortcut: a pool of one connection; a real pool (postgres ?pool=N) replaces acquire() only.
   class lease {
@@ -62,6 +70,8 @@ class sql_store final : public sql_database, public kv_store, public std::enable
 
   std::unique_ptr<sql_backend> backend_;
   async_mutex conn_;  // FIFO: a released lease goes to exactly one waiter
+  std::unordered_map<std::uint64_t, lease> open_tx_;  // begin_tx .. end_tx: each holds the lease
+  std::unordered_set<std::uint64_t> ended_early_;     // end_tx came before its begin_tx finished
 };
 
 }  // namespace cbot::storage

@@ -65,8 +65,11 @@ redis_config parse_redis_url(std::string_view url) {
 task<database> open_storage(std::string url) {
   if (url == "memory") {
 #ifdef CBOT_WITH_SQLITE
+    // KV in the in-process store (a partition per shard), SQL in SQLite :memory:. The same at every
+    // shard count; other shards reach the SQL with storage::shard_view. KV inside db.tx is not
+    // part of the SQL transaction.
     auto s = co_await open_sqlite(":memory:");
-    co_return database(s, s);
+    co_return database(make_memory_kv(), s);
 #else
     co_return database(make_memory_kv());
 #endif

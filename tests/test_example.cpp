@@ -30,7 +30,7 @@ void setup(router& b) {
 int main() {
   testing::fake_bot b;
   setup(b.routes());
-  b.loop().run(b.db().exec("CREATE TABLE users(id INTEGER, name TEXT, age INTEGER)"));
+  b.run(b.db().exec("CREATE TABLE users(id INTEGER, name TEXT, age INTEGER)"));
   auto last = [](const std::vector<testing::sent>& out) {
     return out.empty() ? std::string() : json::extract(out.back().json, "text");
   };
@@ -38,7 +38,7 @@ int main() {
   b.text("/signup");
   b.text("Ann");
   expect(last(b.text("30")) == "\"Готово: Ann, 30\"", "signup dialog");
-  expect(b.loop().run(b.db().one<std::string>("SELECT name FROM users WHERE age = ?", 30)) == "Ann", "row stored");
+  expect(b.run(b.db().one<std::string>("SELECT name FROM users WHERE age = ?", 30)) == "Ann", "row stored");
   expect(last(b.text("echo me")) == "\"echo me\"", "echo");
   return finish();
 }

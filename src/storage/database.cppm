@@ -215,6 +215,9 @@ class database {
 
   bool has_sql() const noexcept { return sql_ != nullptr; }
   kv_store& kv() { return *kv_; }
+  // The stores themselves (shard_view builds another shard's database from them).
+  std::shared_ptr<kv_store> kv_shared() const noexcept { return kv_; }
+  std::shared_ptr<sql_database> sql_shared() const noexcept { return sql_; }
   sql_database& sql() {
     if (!sql_) throw storage_error("SQL needs sqlite or postgres storage");
     return *sql_;

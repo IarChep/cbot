@@ -14,7 +14,7 @@ import cbot.bot.router;
 import cbot.bot.dispatcher;
 import cbot.bot.dedup;
 import cbot.storage;
-import cbot.storage.memory;
+import cbot.storage.shard_sql;
 
 namespace cbot {
 
@@ -27,7 +27,7 @@ struct bot::impl {
 
   // While running. A per-shard slot is touched only by its own shard's thread.
   std::size_t n = 1;
-  std::shared_ptr<storage::kv_store> memory;  // storage "memory" with threads > 1: one store for all
+  std::optional<storage::database> memory;  // storage "memory" with threads > 1: shard 0's, kept until every shard stopped
   std::vector<event*> signal;                 // shard j: shard 0 says "go", later "stop"
   std::vector<int> signalled;                 // shard j: signals sent before its event existed
   std::size_t acks = 0;                       // shard 0: shards that reported
@@ -196,9 +196,13 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   api.default_parse_mode = cfg.parse_mode;
   api_[i] = &api;
 
-  if (cfg.storage == "memory" && p.n > 1) {
-    if (i == 0) p.memory = storage::make_memory_kv();  // a partition per shard
-    s.db.emplace(p.memory);                             // KV only: SQL needs sqlite:<file>
+  if (cfg.storage == "memory" && p.n > 1) {  // one store for all shards: KV partitions, SQL on shard 0
+    if (i == 0) {
+      p.memory.emplace(co_await storage::open_storage(cfg.storage));
+      s.db.emplace(*p.memory);
+    } else {
+      s.db.emplace(storage::shard_view(*p.memory));
+    }
   } else {
     s.db.emplace(co_await storage::open_storage(cfg.storage));
   }

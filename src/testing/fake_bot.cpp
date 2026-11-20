@@ -6,7 +6,7 @@ import cbot.http.message;
 import cbot.tg.api;
 import cbot.storage;
 import cbot.storage.database;
-import cbot.storage.memory;
+import cbot.storage.shard_sql;
 import cbot.storage.open;
 import cbot.bot.context;
 import cbot.bot.router;
@@ -82,7 +82,8 @@ struct fake_bot::impl {
   std::unique_ptr<shard_state> single;
 
   // threads > 1
-  std::shared_ptr<storage::kv_store> memory;
+  std::optional<storage::database> memory;  // shard 0's "memory" storage, as in cbot::bot; outlives every shard
+  std::latch memory_open{1};
   std::vector<shard_state*> states;
   std::vector<event_loop*> loops;
   std::latch started;
@@ -96,7 +97,6 @@ struct fake_bot::impl {
       single = std::make_unique<shard_state>(transport(), loop->run(storage::open_storage("memory")), &texts, &routes);
       return;
     }
-    memory = storage::make_memory_kv(n);
     states.assign(n, nullptr);
     loops.assign(n, nullptr);
     rt.emplace(shard_options{.threads = n});
@@ -121,7 +121,13 @@ struct fake_bot::impl {
   }
 
   task<void> shard_main(std::size_t i) {
-    shard_state st(transport(), storage::database(memory), &texts, nullptr);
+    if (i == 0) {
+      memory.emplace(co_await storage::open_storage("memory"));
+      memory_open.count_down();
+    } else {
+      memory_open.wait();  // test harness: a short block while shard 0 opens SQLite
+    }
+    shard_state st(transport(), i == 0 ? *memory : storage::shard_view(*memory), &texts, nullptr);
     st.routes = routes.clone();
     t_state = &st;
     states[i] = &st;

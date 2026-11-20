@@ -51,6 +51,7 @@ cbot_add(cbot_lib
           src/storage/database.cppm
           src/storage/open.cppm
           src/storage/memory.cppm
+          src/storage/shard_sql.cppm
           src/storage/redis.cppm
           src/bot/context.cppm
           src/bot/handler.cppm
@@ -83,6 +84,7 @@ cbot_add(cbot_lib
           src/storage/redis.cpp
           src/storage/sql_store.cpp
           src/storage/memory.cpp
+          src/storage/shard_sql.cpp
           src/storage/open.cpp
           src/storage/database.cpp
           src/bot/context.cpp
@@ -186,7 +188,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_bot SHARDS)
   cbot_test(test_dialog SHARDS)
   cbot_test(test_config)
-  cbot_test(test_example WHEN sqlite)
+  cbot_test(test_example WHEN sqlite SHARDS)
   cbot_test(test_bot_api SHARDS)
   cbot_test(test_queue)
   cbot_test(test_tools)

@@ -6,6 +6,8 @@ import cbot.storage.database;
 import cbot.storage.memory;
 #ifdef CBOT_WITH_SQLITE
 import cbot.storage.sqlite;
+import cbot.storage.open;
+import cbot.storage.shard_sql;
 #endif
 import cbot.testing;
 import cbot.testing.kv;
@@ -120,8 +122,82 @@ void sharded_memory_tests() {
   g_kv = nullptr;
 }
 
+#ifdef CBOT_WITH_SQLITE
+// ---- "memory" with 4 shards: KV in memory, SQL in SQLite on shard 0, reached from every shard ----
+
+std::optional<storage::database> g_db0;  // shard 0's "memory" database
+
+std::int64_t rows_since(std::chrono::steady_clock::time_point t0, std::int64_t n, bool& fast) {
+  fast = std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1);
+  return n;
+}
+
+cbot::task<void> memory_sql_suite(std::size_t i) {
+  if (i != 0) co_return;
+  co_await on_shard(2, []() -> cbot::task<void> {
+    auto db = storage::shard_view(*g_db0);
+    co_await db.exec("CREATE TABLE t(x INTEGER)");
+    co_await db.exec("INSERT INTO t VALUES(?)", 1);
+  });
+  auto n = co_await on_shard(3, []() -> cbot::task<std::int64_t> {
+    auto db = storage::shard_view(*g_db0);
+    co_return (co_await db.one<std::int64_t>("SELECT count(*) FROM t")).value_or(-1);
+  });
+  expect(n == 1, std::format("memory SQL: a row inserted on shard 2 is seen on shard 3 ({})", n));
+
+  bool threw = co_await on_shard(1, []() -> cbot::task<bool> {
+    auto db = storage::shard_view(*g_db0);
+    try {
+      co_await db.tx([](storage::database& t) -> cbot::task<void> {
+        co_await t.exec("INSERT INTO t VALUES(2)");
+        throw std::runtime_error("no");
+      });
+    } catch (const std::runtime_error&) {
+      co_return true;
+    }
+    co_return false;
+  });
+  auto t0 = std::chrono::steady_clock::now();
+  bool fast = false;
+  auto after = rows_since(t0, (co_await g_db0->one<std::int64_t>("SELECT count(*) FROM t")).value_or(-1), fast);
+  expect(threw && after == 1 && fast, std::format("memory SQL: a failed tx on shard 1 rolls back ({} rows) and frees the connection", after));
+
+  co_await on_shard(1, []() -> cbot::task<void> {
+    auto db = storage::shard_view(*g_db0);
+    scope s(scope::errors::log);
+    s.spawn(db.tx([](storage::database& t) -> cbot::task<void> {
+      co_await t.exec("INSERT INTO t VALUES(3)");
+      co_await sleep(std::chrono::hours(1));
+    }));
+    co_await sleep(std::chrono::milliseconds(50));
+    s.request_stop();
+    co_await s.join();
+  });
+  t0 = std::chrono::steady_clock::now();
+  after = rows_since(t0, (co_await g_db0->one<std::int64_t>("SELECT count(*) FROM t")).value_or(-1), fast);
+  expect(after == 1 && fast, std::format("memory SQL: a cancelled tx on shard 1 rolls back ({} rows) and frees the connection", after));
+  expect(co_await g_db0->incr("k") == 1 && co_await on_shard(2, []() -> cbot::task<std::int64_t> {
+           auto db = storage::shard_view(*g_db0);
+           co_return co_await db.incr("k");
+         }) == 2,
+         "memory SQL: KV is the shared memory store");
+}
+
+void memory_sql_tests() {
+  shards s({.threads = 4});
+  s.run<void>([](std::size_t i) -> cbot::task<void> {
+    if (i == 0) g_db0 = co_await storage::open_storage("memory");
+    co_await memory_sql_suite(i);
+  });
+  g_db0.reset();
+}
+#endif
+
 int main() {
   sharded_memory_tests();  // before this thread gets its own loop
+#ifdef CBOT_WITH_SQLITE
+  memory_sql_tests();
+#endif
   cbot::event_loop loop;
   auto mem = storage::make_memory_kv();
   loop.run(kv_suite(*mem, "memory"));

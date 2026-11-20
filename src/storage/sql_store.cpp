@@ -123,6 +123,42 @@ task<void> sql_store::transaction(std::move_only_function<task<void>(sql_databas
   if (failure) std::rethrow_exception(failure);
 }
 
+task<void> sql_store::begin_tx(std::uint64_t id) {
+  auto l = co_await acquire();
+  co_await run("BEGIN", {});
+  if (ended_early_.erase(id)) {  // its caller gave up while BEGIN waited
+    co_await run("ROLLBACK", {});
+    co_return;
+  }
+  open_tx_.emplace(id, std::move(l));
+}
+
+task<sql_result> sql_store::tx_query(std::uint64_t id, std::string sql, std::vector<sql_value> params) {
+  if (!open_tx_.contains(id)) throw storage_error("the transaction is not open (it failed or was rolled back)");
+  co_return co_await run(std::move(sql), std::move(params));
+}
+
+task<void> sql_store::end_tx(std::uint64_t id, bool commit) {
+  auto it = open_tx_.find(id);
+  if (it == open_tx_.end()) {
+    ended_early_.insert(id);
+    co_return;
+  }
+  auto l = std::move(it->second);  // released when this returns
+  open_tx_.erase(it);
+  std::exception_ptr failure;
+  if (commit) {
+    try {
+      co_await run("COMMIT", {});
+      co_return;
+    } catch (...) {
+      failure = std::current_exception();
+    }
+  }
+  co_await run("ROLLBACK", {});
+  if (failure) std::rethrow_exception(failure);
+}
+
 task<std::optional<std::string>> sql_store::get(std::string key, kv_opts) {
   auto l = co_await acquire();
   co_return co_await kv_get(std::move(key));
