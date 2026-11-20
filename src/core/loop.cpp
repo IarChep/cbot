@@ -6,6 +6,21 @@ namespace cbot {
 
 thread_local event_loop* t_current = nullptr;
 
+#ifdef CBOT_CHAOS
+// Test builds: CBOT_TEST_SHUFFLE=<seed> runs each turn's ready coroutines in a random order (Trio
+// shuffles its run batches the same way), to catch code that depends on an order cbot does not
+// promise. Compiled into debug builds only (lib/CMakeLists.txt), never into release.
+std::optional<std::mt19937_64>& chaos_rng() {
+  thread_local std::optional<std::mt19937_64> rng = [] -> std::optional<std::mt19937_64> {
+    auto* seed = std::getenv("CBOT_TEST_SHUFFLE");
+    if (!seed || !*seed) return std::nullopt;
+    auto thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    return std::mt19937_64(std::strtoull(seed, nullptr, 10) ^ thread);
+  }();
+  return rng;
+}
+#endif
+
 namespace {
 
 // A task_set child: awaits one task, then reports to its set, which destroys it.
@@ -362,6 +377,9 @@ void event_loop::turn(std::chrono::milliseconds wait) {
   drain_inbox();
   fire_timers();
   // only what is ready now; anything scheduled while running waits for the next turn
+#ifdef CBOT_CHAOS
+  if (auto& rng = chaos_rng(); rng && ready_.size() > 1) std::shuffle(ready_.begin(), ready_.end(), *rng);
+#endif
   for (auto n = ready_.size(); n > 0 && !ready_.empty(); --n) {
     auto h = ready_.front();
     ready_.pop_front();

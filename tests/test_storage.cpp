@@ -203,7 +203,9 @@ int main() {
   loop.run(kv_suite(*mem, "memory"));
   loop.run(check_kv(*mem, "memory"));
 #ifdef CBOT_WITH_SQLITE
-  auto path = std::filesystem::temp_directory_path() / "cbot_test.db";
+  // one file per test variant: test_storage and its _chaos twins run in parallel
+  auto* variant = std::getenv("CBOT_TEST_SHUFFLE");
+  auto path = std::filesystem::temp_directory_path() / std::format("cbot_test{}.db", variant ? variant : "");
   auto remove_db = [&] {
     for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(path.string() + ext);
   };

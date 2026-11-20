@@ -42,9 +42,11 @@ function(cbot_add target)
 endfunction()
 
 # SHARDS: also registers <name>_n4, the same binary with CBOT_TEST_THREADS=4 (label "shards").
+# CHAOS: also registers <name>_chaos1..3 with CBOT_TEST_SHUFFLE=1..3 (label "chaos"): each loop turn
+#   runs its ready coroutines in a seeded random order. Debug builds only (CBOT_COUNT_FRAMES).
 # ENV: extra environment for the test, e.g. ENV CBOT_TEST_DEEP=2000.
 function(cbot_test name)
-  cmake_parse_arguments(T "SHARDS" "" "WHEN;LABELS;LIBS;ENV" ${ARGN})
+  cmake_parse_arguments(T "SHARDS;CHAOS" "" "WHEN;LABELS;LIBS;ENV" ${ARGN})
   cbot_has(ok ${T_WHEN})
   if(NOT ok)
     return()
@@ -61,6 +63,13 @@ function(cbot_test name)
     add_test(NAME ${name}_n4 COMMAND ${name})
     set_tests_properties(${name}_n4 PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                          LABELS "${T_LABELS};shards" ENVIRONMENT "CBOT_TEST_THREADS=4;${T_ENV}")
+  endif()
+  if(T_CHAOS AND CBOT_COUNT_FRAMES)
+    foreach(seed 1 2 3)
+      add_test(NAME ${name}_chaos${seed} COMMAND ${name})
+      set_tests_properties(${name}_chaos${seed} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                           LABELS "${T_LABELS};chaos" ENVIRONMENT "CBOT_TEST_SHUFFLE=${seed};${T_ENV}")
+    endforeach()
   endif()
 endfunction()
 

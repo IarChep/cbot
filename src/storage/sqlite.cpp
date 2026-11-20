@@ -26,10 +26,11 @@ class sqlite_backend final : public sql_backend {
                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
     if (rc != SQLITE_OK)
       throw storage_error(std::format("sqlite open '{}': {}", file, db_ ? sqlite3_errmsg(db_.get()) : sqlite3_errstr(rc)));
+    // first: switching to WAL takes the file's lock and must wait for another connection (a shard)
+    exec(std::format("PRAGMA busy_timeout={}", default_busy_timeout.count()), {});
     // without WAL every KV/FSM write is a separate fsync
     exec("PRAGMA journal_mode=WAL", {});
     exec("PRAGMA synchronous=NORMAL", {});
-    exec(std::format("PRAGMA busy_timeout={}", default_busy_timeout.count()), {});
   }
 
   bool is_postgres() const noexcept override { return false; }
