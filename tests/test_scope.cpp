@@ -81,6 +81,15 @@ bool within(std::chrono::milliseconds limit, F f) {
   return std::chrono::steady_clock::now() - t0 < limit;
 }
 
+// Reads its own frame from a pool job (as sql_store::run does with its parameters).
+task<void> offload_reading_frame(std::atomic<bool>& done) {
+  std::string local(64, 'x');
+  co_await run_blocking([&] {
+    std::this_thread::sleep_for(100ms);
+    if (local.size() == 64) done = true;
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -230,6 +239,18 @@ int main() {
       loop.run(sleep(1ms));
     }
     if (before >= 0) expect(live_frames() == before, "offload_abandoned_at_teardown: frames freed");
+  }
+  {  // offload_waits_for_job_on_frame_destruction: ~scope must not free a frame its pool job still reads
+    std::atomic<bool> done{false};
+    {
+      event_loop loop;
+      {
+        scope s(scope::errors::log);
+        s.spawn(offload_reading_frame(done));
+        loop.run(sleep(20ms));
+      }
+      expect(done.load(), "offload_waits_for_job_on_frame_destruction: the job finished before ~scope returned");
+    }
   }
   return finish();
 }

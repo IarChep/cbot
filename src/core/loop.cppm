@@ -245,14 +245,16 @@ task<void> drive(task<T> t, std::shared_ptr<run_state<T>> st) {
   st->done = true;
 }
 
-// offload: the pool job owns this, so the job may outlive the frame that waited for it.
+// offload: shared by the waiting frame and the pool job. `f` may capture the frame by reference,
+// so a frame destroyed mid-job waits for `finished` first (see the awaiter's destructor).
 template <class F, class R>
 struct offload_state {
   F f;
   std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
   std::exception_ptr exc;
   std::coroutine_handle<> h;
-  bool abandoned = false;  // the waiting frame was destroyed: do not resume it (loop thread)
+  bool abandoned = false;             // the waiting frame was destroyed: do not resume it (loop thread)
+  std::atomic<bool> finished{false};  // the job is done with `f` and with the loop (set after post)
 };
 
 }  // namespace cbot::detail
@@ -273,7 +275,8 @@ T event_loop::run(task<T> t) {
   }
 }
 
-// Not cancellable: the job runs to completion on the pool and the caller resumes after it.
+// Not cancellable: the job runs to completion on the pool and the caller resumes after it. A frame
+// destroyed while its job runs waits for the job (the job may use the frame's locals).
 template <class F>
 task<std::invoke_result_t<F>> offload(F f) {
   using R = std::invoke_result_t<F>;
@@ -282,7 +285,11 @@ task<std::invoke_result_t<F>> offload(F f) {
     std::shared_ptr<state> st;
     bool resumed = false;
     ~awaiter() {
-      if (st->h && !resumed) st->abandoned = true;  // frame destroyed while the job runs
+      if (!st->h || resumed) return;
+      // The frame is being destroyed while the job runs (scope or loop teardown): the job may read
+      // this frame, so block until it is done. Rare and only on shutdown paths.
+      st->abandoned = true;
+      st->finished.wait(false, std::memory_order_acquire);
     }
     bool await_ready() const noexcept { return false; }
     void await_suspend(std::coroutine_handle<> h) {
@@ -300,6 +307,9 @@ task<std::invoke_result_t<F>> offload(F f) {
         loop->post([st] {
           if (!st->abandoned) st->h.resume();
         });
+        // the last touch of the loop and of `f`'s captures: a destroyed frame may go now
+        st->finished.store(true, std::memory_order_release);
+        st->finished.notify_one();
       });
     }
     R await_resume() {
