@@ -11,6 +11,14 @@ class event_loop;
 
 namespace detail {
 
+// A task_set child's links; the node lives in the child's promise, so a spawn allocates nothing
+// beyond the child's frame.
+struct task_node {
+  task_node* prev = nullptr;
+  task_node* next = nullptr;
+  void* frame = nullptr;
+};
+
 // Detached child coroutines owned by a set: each child gets the set's stop token, failures go to
 // on_error, on_empty fires when the last one finishes, and destroy_all() destroys whatever is still
 // suspended (their awaiters unregister themselves). Loop thread only. Used by event_loop (spawn)
@@ -25,7 +33,7 @@ class task_set {
   ~task_set();
 
   void spawn(task<void> t);  // starts on the next loop turn
-  std::size_t active() const noexcept { return live_.size(); }
+  std::size_t active() const noexcept { return count_; }
   void request_stop() noexcept { src_.request_stop(); }
   std::stop_token token() const noexcept { return src_.get_token(); }
   bool stop_requested() const noexcept { return src_.stop_requested(); }
@@ -34,12 +42,25 @@ class task_set {
   std::move_only_function<void(std::exception_ptr)> on_error;  // a child threw (cancelled included)
   std::move_only_function<void()> on_empty;                    // the last child finished
 
-  void finished(void* frame, std::exception_ptr e) noexcept;  // called by a child's final suspend
+  void finished(task_node* n, std::exception_ptr e) noexcept;  // called by a child's final suspend
 
  private:
   friend class cbot::event_loop;
   std::stop_source src_;
-  std::unordered_set<void*> live_;  // frame addresses of the children
+  void link(task_node* n) noexcept {
+    n->prev = nullptr;
+    n->next = first_;
+    if (first_) first_->prev = n;
+    first_ = n;
+    ++count_;
+  }
+  void unlink(task_node* n) noexcept {
+    (n->prev ? n->prev->next : first_) = n->next;
+    if (n->next) n->next->prev = n->prev;
+    --count_;
+  }
+  task_node* first_ = nullptr;  // the children (intrusive list)
+  std::size_t count_ = 0;
   event_loop* loop_ = nullptr;      // the loop this set is registered with (its own, for a root)
 };
 

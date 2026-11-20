@@ -10,7 +10,7 @@ namespace {
 
 // A task_set child: awaits one task, then reports to its set, which destroys it.
 struct child {
-  struct promise_type {
+  struct promise_type : detail::task_node {
     detail::task_set* owner = nullptr;
     std::exception_ptr exc;
     std::stop_token stop;  // the set's; task::await_suspend hands it down to the awaited task
@@ -19,7 +19,7 @@ struct child {
     struct final_awaiter {
       bool await_ready() noexcept { return false; }
       void await_suspend(std::coroutine_handle<promise_type> h) noexcept {
-        h.promise().owner->finished(h.address(), h.promise().exc);  // destroys this frame
+        h.promise().owner->finished(&h.promise(), h.promise().exc);  // destroys this frame
       }
       void await_resume() noexcept {}
     };
@@ -101,24 +101,27 @@ void task_set::spawn(task<void> t) {
   auto c = drive_child(std::move(t));
   c.h.promise().owner = this;
   c.h.promise().stop = src_.get_token();
-  live_.insert(c.h.address());
+  c.h.promise().frame = c.h.address();
+  link(&c.h.promise());
   event_loop::current().schedule(c.h);
 }
 
-void task_set::finished(void* frame, std::exception_ptr e) noexcept {
-  live_.erase(frame);
-  std::coroutine_handle<>::from_address(frame).destroy();
+void task_set::finished(task_node* n, std::exception_ptr e) noexcept {
+  unlink(n);
+  std::coroutine_handle<>::from_address(n->frame).destroy();  // n goes with the frame
   try {
     if (e && on_error) on_error(e);
-    if (live_.empty() && on_empty) on_empty();
+    if (count_ == 0 && on_empty) on_empty();
   } catch (...) {
     log::exception(std::current_exception());
   }
 }
 
 void task_set::destroy_all() noexcept {
-  for (void* f : std::exchange(live_, {})) {
-    auto h = std::coroutine_handle<>::from_address(f);
+  while (first_) {
+    auto* n = first_;
+    unlink(n);
+    auto h = std::coroutine_handle<>::from_address(n->frame);
     if (t_current) t_current->unschedule(h);  // a child that never started is still queued
     h.destroy();                               // awaiters in the chain unregister in their destructors
   }
