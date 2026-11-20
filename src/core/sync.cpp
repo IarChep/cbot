@@ -34,9 +34,5 @@ void semaphore::release() {
   w->finish(acquire_awaiter::outcome::granted, true);
 }
 
-void semaphore::close() {
-  closed_ = true;
-  for (auto* w : std::exchange(waiters_, {})) w->finish(acquire_awaiter::outcome::closed, true);
-}
 
 }  // namespace cbot

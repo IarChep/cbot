@@ -38,6 +38,15 @@ task<void> hold(semaphore& sem, int& inside, int& peak) {
   sem.release();
 }
 
+task<void> send_marked(channel<int>& ch, int v, std::vector<int>& waited) {
+  waited.push_back(v);  // the send below waits right after this, in this order
+  co_await ch.send(v);
+}
+
+task<void> recv_store(channel<int>& ch, int& out) {
+  if (auto v = co_await ch.recv()) out = *v;
+}
+
 }  // namespace
 
 int main() {
@@ -78,6 +87,51 @@ int main() {
     expect(seen, "channel: blocked send cancelled");
     auto v = loop.run(ch.recv());
     expect(v == 1, "channel: buffered value survives the cancelled send");
+  }
+  {  // channel_handoff_order: senders waiting on a full channel are taken in the order they waited
+    event_loop loop;
+    channel<int> ch(1);
+    std::vector<int> waited, got;
+    loop.run([&]() -> task<> {
+      co_await ch.send(0);
+      scope s(scope::errors::log);
+      for (int v : {1, 2, 3}) s.spawn(send_marked(ch, v, waited));
+      co_await sleep(1ms);  // all three wait now
+      for (int i = 0; i < 4; ++i) got.push_back(*co_await ch.recv());
+      co_await s.join();
+    }());
+    std::vector<int> want{0};
+    want.insert(want.end(), waited.begin(), waited.end());
+    expect(waited.size() == 3 && got == want, "channel_handoff_order");
+  }
+  {  // channel_stop_during_handoff: a value handed to a waiting receiver that is stopped in the same turn
+    event_loop loop;
+    channel<int> ch(1);
+    int got = -1;
+    loop.run([&]() -> task<> {
+      scope s(scope::errors::log);
+      s.spawn(recv_store(ch, got));
+      co_await sleep(1ms);  // the receiver waits
+      co_await ch.send(7);  // handed to it; it is queued
+      s.request_stop();     // and stopped in the same turn
+      co_await s.join();
+    }());
+    bool kept = (got == 7 && ch.size() == 0) || (got == -1 && ch.size() == 1 && loop.run(ch.recv()) == 7);
+    expect(kept, std::format("channel_stop_during_handoff: the value is not lost (receiver got {}, {} left)", got, ch.size()));
+  }
+  {  // channel_destroy_during_handoff: the receiver's frame goes before it resumed: the value goes back
+    event_loop loop;
+    channel<int> ch(1);
+    int got = -1;
+    loop.run([&]() -> task<> {
+      {
+        scope s(scope::errors::log);
+        s.spawn(recv_store(ch, got));
+        co_await sleep(1ms);
+        co_await ch.send(7);
+      }  // ~scope destroys the receiver before its turn
+    }());
+    expect(got == -1 && ch.size() == 1 && loop.run(ch.recv()) == 7, "channel_destroy_during_handoff: the value is back");
   }
   {  // semaphore(2) admits at most two at a time
     event_loop loop;

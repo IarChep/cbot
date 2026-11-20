@@ -288,66 +288,250 @@ class semaphore {
 
  private:
   friend acquire_awaiter;
-  template <class>
-  friend class channel;
   bool try_take() noexcept {
     if (count_ == 0) return false;
     --count_;
     return true;
   }
   void give_back() { release(); }
-  // channel: co_await yields false once closed and empty
-  detail::try_grant_awaiter<semaphore> take() noexcept { return detail::try_grant_awaiter<semaphore>{*this}; }
-  void close();  // waiters wake with nothing; later waits return at once with nothing
 
   std::size_t count_;
-  bool closed_ = false;
   std::deque<acquire_awaiter*> waiters_;
 };
 
-// Bounded FIFO channel between coroutines of one loop (one shard). send() waits while it is full,
-// recv() while it is empty; both waits are cancellable. After close(), recv() drains what is left
-// and then yields nullopt; send() throws std::logic_error.
+namespace detail {
+
+// Intrusive FIFO of waiting awaiters (the links live in the awaiter): no allocation per wait.
+template <class A>
+struct wait_list {
+  A* head = nullptr;
+  A* tail = nullptr;
+  bool empty() const noexcept { return head == nullptr; }
+  void push_back(A* a) noexcept {
+    a->prev = tail;
+    a->next = nullptr;
+    (tail ? tail->next : head) = a;
+    tail = a;
+  }
+  A* pop_front() noexcept {
+    A* a = head;
+    erase(a);
+    return a;
+  }
+  void erase(A* a) noexcept {
+    (a->prev ? a->prev->next : head) = a->next;
+    (a->next ? a->next->prev : tail) = a->prev;
+    a->prev = a->next = nullptr;
+  }
+};
+
+}  // namespace detail
+
+// Bounded FIFO channel between coroutines of one loop (one shard), as Go's: send() waits while it
+// is full, recv() while it is empty, and both are awaiters (no coroutine frame). A value sent to a
+// waiting receiver goes straight to it; a receiver that takes from a full buffer moves the first
+// waiting sender's value in behind. Both waits are cancellation points, also when ready. After
+// close(), recv() drains what is left and then yields nullopt; send() throws std::logic_error.
+// A receiver handed a value keeps it even if a stop comes before it runs (completion first); if
+// its frame is destroyed before it runs, the value goes back to the front of the channel.
 template <class T>
 class channel {
  public:
-  explicit channel(std::size_t capacity) : slots_(capacity), items_(0) {
+  class send_awaiter;
+  class recv_awaiter;
+
+  explicit channel(std::size_t capacity) : cap_(capacity) {
     if (capacity == 0) throw std::invalid_argument("channel: capacity must be at least 1");
   }
   channel(const channel&) = delete;
   channel& operator=(const channel&) = delete;
 
-  task<void> send(T v);
-  task<std::optional<T>> recv();
-  void close() {
-    closed_ = true;
-    slots_.close();
-    items_.close();
-  }
+  send_awaiter send(T v) { return send_awaiter(*this, std::move(v)); }
+  recv_awaiter recv() noexcept { return recv_awaiter(*this); }
+  void close();
   bool closed() const noexcept { return closed_; }
   std::size_t size() const noexcept { return buf_.size(); }
 
  private:
-  semaphore slots_;  // free places in buf_
-  semaphore items_;  // values in buf_
-  std::deque<T> buf_;
+  enum class state : std::uint8_t { idle, waiting, done, closed, stopped };
+  void hand_to(recv_awaiter* r, T v);
+  void give_back(T v);  // a value whose receiver never ran: to the next receiver, else the front
+
+  std::size_t cap_;
+  std::deque<T> buf_;  // not a fixed ring: a value given back may go past the capacity
+  detail::wait_list<send_awaiter> senders_;    // waiting only while buf_ is full
+  detail::wait_list<recv_awaiter> receivers_;  // waiting only while buf_ is empty
   bool closed_ = false;
 };
 
 template <class T>
-task<void> channel<T>::send(T v) {
-  if (closed_ || !co_await slots_.take()) throw std::logic_error("channel: send after close");
-  buf_.push_back(std::move(v));
-  items_.release();
+class [[nodiscard]] channel<T>::send_awaiter {
+ public:
+  send_awaiter(channel& c, T v) noexcept(std::is_nothrow_move_constructible_v<T>) : ch_(&c), value_(std::move(v)) {}
+  send_awaiter(send_awaiter&& o) noexcept(std::is_nothrow_move_constructible_v<T>)  // before the await only
+      : ch_(o.ch_), value_(std::move(o.value_)) {}
+  send_awaiter& operator=(send_awaiter&&) = delete;
+  ~send_awaiter() {
+    if (!h_ || resumed_ || st_ == state::stopped) return;
+    if (st_ == state::waiting)
+      ch_->senders_.erase(this);
+    else if (st_ == state::done || st_ == state::closed)
+      event_loop::current().unschedule(h_);  // taken (or closed) while waiting: its resume was queued
+  }
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> hh) {
+    if (detail::stop_requested(hh)) {
+      h_ = hh;
+      st_ = state::stopped;
+      detail::schedule_stopped(detail::base_of(hh));
+      return true;
+    }
+    auto& c = *ch_;
+    if (c.closed_) {
+      st_ = state::closed;
+      return false;
+    }
+    if (!c.receivers_.empty()) {
+      c.hand_to(c.receivers_.pop_front(), std::move(value_));
+      return false;
+    }
+    if (c.buf_.size() < c.cap_) {
+      c.buf_.push_back(std::move(value_));
+      return false;
+    }
+    h_ = hh;
+    p_ = detail::base_of(hh);
+    st_ = state::waiting;
+    c.senders_.push_back(this);
+    if (auto tok = detail::token_of(hh); tok.stop_possible()) stop_.emplace(tok, detail::stop_hook<send_awaiter>{this});
+    return true;
+  }
+  void on_stop() noexcept {
+    if (st_ != state::waiting) return;
+    ch_->senders_.erase(this);
+    st_ = state::stopped;
+    detail::schedule_stopped(p_);
+  }
+  void await_resume() {
+    resumed_ = true;
+    stop_.reset();
+    if (st_ == state::closed) throw std::logic_error("channel: send after close");
+  }
+
+ private:
+  friend class channel;
+  friend struct detail::wait_list<send_awaiter>;
+  channel* ch_;
+  T value_;
+  std::coroutine_handle<> h_;
+  detail::promise_base* p_ = nullptr;
+  send_awaiter* prev = nullptr;
+  send_awaiter* next = nullptr;
+  state st_ = state::idle;
+  bool resumed_ = false;
+  detail::stop_registration<send_awaiter> stop_;
+};
+
+template <class T>
+class [[nodiscard]] channel<T>::recv_awaiter {
+ public:
+  explicit recv_awaiter(channel& c) noexcept : ch_(&c) {}
+  recv_awaiter(recv_awaiter&& o) noexcept : ch_(o.ch_) {}  // before the await only
+  recv_awaiter& operator=(recv_awaiter&&) = delete;
+  ~recv_awaiter() {
+    if (!h_ || resumed_ || st_ == state::stopped) return;
+    if (st_ == state::waiting) {
+      ch_->receivers_.erase(this);
+      return;
+    }
+    event_loop::current().unschedule(h_);  // handed a value (or closed) while waiting
+    if (value_) ch_->give_back(std::move(*value_));
+  }
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> hh) {
+    if (detail::stop_requested(hh)) {
+      h_ = hh;
+      st_ = state::stopped;
+      detail::schedule_stopped(detail::base_of(hh));
+      return true;
+    }
+    auto& c = *ch_;
+    if (!c.buf_.empty()) {
+      value_.emplace(std::move(c.buf_.front()));
+      c.buf_.pop_front();
+      if (!c.senders_.empty()) {  // a place is free: the first waiting sender's value moves in
+        auto* s = c.senders_.pop_front();
+        c.buf_.push_back(std::move(s->value_));
+        s->st_ = state::done;
+        event_loop::current().schedule(s->h_);
+      }
+      return false;
+    }
+    if (c.closed_) return false;  // closed and drained: nullopt
+    h_ = hh;
+    p_ = detail::base_of(hh);
+    st_ = state::waiting;
+    c.receivers_.push_back(this);
+    if (auto tok = detail::token_of(hh); tok.stop_possible()) stop_.emplace(tok, detail::stop_hook<recv_awaiter>{this});
+    return true;
+  }
+  void on_stop() noexcept {
+    if (st_ != state::waiting) return;  // handed a value already: it keeps it
+    ch_->receivers_.erase(this);
+    st_ = state::stopped;
+    detail::schedule_stopped(p_);
+  }
+  std::optional<T> await_resume() noexcept(std::is_nothrow_move_constructible_v<T>) {
+    resumed_ = true;
+    stop_.reset();
+    return std::move(value_);
+  }
+
+ private:
+  friend class channel;
+  friend struct detail::wait_list<recv_awaiter>;
+  channel* ch_;
+  std::optional<T> value_;
+  std::coroutine_handle<> h_;
+  detail::promise_base* p_ = nullptr;
+  recv_awaiter* prev = nullptr;
+  recv_awaiter* next = nullptr;
+  state st_ = state::idle;
+  bool resumed_ = false;
+  detail::stop_registration<recv_awaiter> stop_;
+};
+
+template <class T>
+void channel<T>::hand_to(recv_awaiter* r, T v) {
+  r->value_.emplace(std::move(v));
+  r->st_ = state::done;
+  event_loop::current().schedule(r->h_);
 }
 
 template <class T>
-task<std::optional<T>> channel<T>::recv() {
-  if (!co_await items_.take()) co_return std::nullopt;  // closed and drained
-  std::optional<T> v(std::move(buf_.front()));
-  buf_.pop_front();
-  slots_.release();
-  co_return v;
+void channel<T>::give_back(T v) {
+  if (!receivers_.empty())
+    hand_to(receivers_.pop_front(), std::move(v));
+  else
+    buf_.push_front(std::move(v));
+}
+
+template <class T>
+void channel<T>::close() {
+  closed_ = true;
+  auto& loop = event_loop::current();
+  while (!receivers_.empty()) {  // nothing is buffered while receivers wait: they get nullopt
+    auto* r = receivers_.pop_front();
+    r->st_ = state::closed;
+    loop.schedule(r->h_);
+  }
+  while (!senders_.empty()) {  // their values are dropped; each send throws
+    auto* s = senders_.pop_front();
+    s->st_ = state::closed;
+    loop.schedule(s->h_);
+  }
 }
 
 }  // namespace cbot
