@@ -118,6 +118,11 @@ class event_loop {
   event_loop(const event_loop&) = delete;
   event_loop& operator=(const event_loop&) = delete;
 
+  // run(sleep(1ms)), run(ev.wait()): an awaiter, run as a task.
+  template <awaitable A>
+  await_result_t<A> run(A a) {
+    return run(detail::as_task(std::move(a)));
+  }
   // Runs until `t` completes (returns its result / rethrows) or stop() is called.
   // Stopped early: void tasks just return, value tasks throw std::runtime_error. A stopped `t`
   // (cancelled, see cbot::cancelled) throws cancelled.
@@ -263,6 +268,13 @@ task<void> call_owned(F f) {  // `f` lives in this frame, so its captures outliv
 }  // namespace detail
 
 // spawn([captures]() -> task<> { ... }): the callable is kept alive until its coroutine finishes.
+// spawn(sleep(1h)): an awaiter, as a task.
+template <awaitable A>
+  requires std::is_void_v<await_result_t<A>>
+void spawn(A a) {
+  spawn(detail::as_task(std::move(a)));
+}
+
 template <class F>
   requires std::invocable<F&> && std::same_as<std::invoke_result_t<F&>, task<void>>
 void spawn(F f) {
@@ -278,16 +290,18 @@ inline void schedule_stopped(promise_base* p) {
 }
 
 // yield(): back of the ready queue; a stop request stops the coroutine instead.
+// The awaiters in this module are not templates: their members are `inline` on purpose (a member
+// defined in a non-template class of a named module is not implicitly inline, P1779).
 struct yield_awaiter {
   std::coroutine_handle<> h;
   bool stopped = false;
   bool resumed = false;
-  yield_awaiter() = default;
-  yield_awaiter(const yield_awaiter&) = delete;
-  ~yield_awaiter() {
+  inline yield_awaiter() noexcept = default;
+  inline yield_awaiter(yield_awaiter&&) noexcept {}  // before the await only
+  inline ~yield_awaiter() {
     if (h && !resumed && !stopped) event_loop::current().unschedule(h);  // a frame destroyed while queued
   }
-  bool await_ready() const noexcept { return false; }
+  inline bool await_ready() const noexcept { return false; }
   template <class P>
   bool await_suspend(std::coroutine_handle<P> hh) {
     h = hh;
@@ -299,7 +313,62 @@ struct yield_awaiter {
     event_loop::current().schedule(hh);
     return true;
   }
-  void await_resume() noexcept { resumed = true; }
+  inline void await_resume() noexcept { resumed = true; }
+};
+
+// sleep(d): a timer or a stop request, whichever comes first; d <= 0 is a yield().
+struct [[nodiscard]] sleep_awaiter {
+  std::chrono::milliseconds d;
+  std::coroutine_handle<> h;
+  promise_base* p = nullptr;
+  timer_id timer = 0;
+  bool fired = false;    // the timer ran
+  bool stopped = false;  // a stop came first: the coroutine is never resumed
+  bool resumed = false;
+  stop_registration<sleep_awaiter> stop;
+
+  inline explicit sleep_awaiter(std::chrono::milliseconds dd) noexcept : d(dd) {}
+  inline sleep_awaiter(sleep_awaiter&& o) noexcept : d(o.d) {}  // before the await only
+  sleep_awaiter& operator=(sleep_awaiter&&) = delete;
+  inline ~sleep_awaiter() {
+    if (!h || resumed || stopped) return;  // a frame destroyed while suspended here
+    auto& loop = event_loop::current();
+    if (d.count() <= 0)
+      loop.unschedule(h);
+    else
+      loop.cancel_timer(timer);
+  }
+  inline bool await_ready() const noexcept { return false; }
+  template <class P>
+  void await_suspend(std::coroutine_handle<P> hh) {
+    h = hh;
+    if (stop_requested(hh)) {
+      stopped = true;
+      schedule_stopped(base_of(hh));
+      return;
+    }
+    auto& loop = event_loop::current();
+    if (d.count() <= 0) {
+      loop.schedule(hh);
+      return;
+    }
+    p = base_of(hh);
+    timer = loop.add_timer(loop.now() + d, [this] {
+      fired = true;
+      h.resume();
+    });
+    if (auto tok = token_of(hh); tok.stop_possible()) stop.emplace(tok, stop_hook<sleep_awaiter>{this});
+  }
+  inline void on_stop() noexcept {
+    if (fired) return;
+    fired = stopped = true;
+    event_loop::current().cancel_timer(timer);
+    schedule_stopped(p);
+  }
+  inline void await_resume() noexcept {
+    resumed = true;
+    stop.reset();
+  }
 };
 
 // stopped_as_optional(t): awaits `t`, which is an interception point for its stops.
@@ -349,14 +418,18 @@ template <class T>
 detail::stopped_optional_awaiter<T> stopped_as_optional(task<T> t) noexcept {
   return detail::stopped_optional_awaiter<T>(std::move(t));
 }
+template <awaitable A>
+auto stopped_as_optional(A a) {
+  return stopped_as_optional(detail::as_task(std::move(a)));
+}
 
 // A scheduling and cancellation point (Trio's checkpoint, asyncio.sleep(0)): lets every other ready
 // coroutine, due timer and posted job of this loop run first; a requested stop stops the caller
 // here. A loop over waits that are always ready should call it now and then.
 [[nodiscard]] inline detail::yield_awaiter yield() noexcept { return {}; }
 
-// Awaitable sleep; d <= 0 is yield().
-task<void> sleep(std::chrono::milliseconds d);
+// co_await sleep(d): resumes after `d` (an awaiter, no coroutine frame); d <= 0 is yield().
+[[nodiscard]] inline detail::sleep_awaiter sleep(std::chrono::milliseconds d) noexcept { return detail::sleep_awaiter(d); }
 
 // Runs `f` on the thread pool and resumes on the loop thread with its result (or exception).
 template <class F>

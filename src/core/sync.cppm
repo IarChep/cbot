@@ -5,6 +5,52 @@ export import cbot.core.loop;
 
 export namespace cbot {
 
+class event;
+
+namespace detail {
+
+struct event_waiter {
+  std::coroutine_handle<> h;
+  timer_id timer = 0;
+  bool fired = false;
+};
+
+// co_await ev.wait(): an awaiter, no coroutine frame. The members are `inline` on purpose (a
+// member defined in a non-template class of a named module is not implicitly inline, P1779).
+struct [[nodiscard]] event_wait {
+  event& ev;
+  event_waiter w;
+  std::chrono::milliseconds timeout{-1};
+  promise_base* p = nullptr;
+  bool timed_out = false;
+  bool stopped = false;  // never resumed: the chain is destroyed by its interception point
+  bool resumed = false;
+  stop_registration<event_wait> stop;
+
+  inline explicit event_wait(event& e, std::chrono::milliseconds t = std::chrono::milliseconds(-1)) noexcept
+      : ev(e), timeout(t) {}
+  inline event_wait(event_wait&& o) noexcept : ev(o.ev), timeout(o.timeout) {}  // before the await only
+  event_wait& operator=(event_wait&&) = delete;
+  // a frame destroyed while suspended here must not leave a waiter, a timer or a queued resume behind
+  inline ~event_wait();
+  inline bool await_ready() const noexcept { return false; }  // a set event still checks the stop token
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> h);
+  inline void on_stop() noexcept;
+  inline void await_resume() noexcept {
+    resumed = true;
+    stop.reset();
+  }
+};
+
+// co_await ev.wait(timeout): false = timed out.
+struct [[nodiscard]] timed_event_wait : event_wait {
+  using event_wait::event_wait;
+  inline bool await_resume() noexcept;
+};
+
+}  // namespace detail
+
 // Manual-reset event: set() wakes every waiter and stays set until reset(). Loop thread only.
 class event {
  public:
@@ -13,21 +59,72 @@ class event {
   event& operator=(const event&) = delete;
 
   void set();
-  void reset() noexcept { set_ = false; }
-  bool is_set() const noexcept { return set_; }
-  task<void> wait();
-  task<bool> wait(std::chrono::milliseconds timeout);  // false = timed out
+  inline void reset() noexcept { set_ = false; }
+  inline bool is_set() const noexcept { return set_; }
+  inline detail::event_wait wait() noexcept { return detail::event_wait(*this); }
+  inline detail::timed_event_wait wait(std::chrono::milliseconds timeout) noexcept {  // false = timed out
+    return detail::timed_event_wait(*this, timeout);
+  }
 
  private:
-  struct waiter {
-    std::coroutine_handle<> h;
-    timer_id timer = 0;
-    bool fired = false;
-  };
-  struct awaiter;
+  friend detail::event_wait;
+  friend detail::timed_event_wait;
   bool set_ = false;
-  std::vector<waiter*> waiters_;
+  std::vector<detail::event_waiter*> waiters_;
 };
+
+namespace detail {
+
+inline event_wait::~event_wait() {
+  if (!w.h || resumed || stopped) return;
+  auto& loop = event_loop::current();
+  if (w.fired) {
+    loop.unschedule(w.h);  // set() already queued the resume
+    return;
+  }
+  std::erase(ev.waiters_, &w);
+  if (w.timer) loop.cancel_timer(w.timer);
+}
+
+template <class P>
+bool event_wait::await_suspend(std::coroutine_handle<P> h) {
+  if (stop_requested(h)) {
+    w.h = h;
+    stopped = true;
+    schedule_stopped(base_of(h));
+    return true;
+  }
+  if (ev.set_) return false;
+  w.h = h;
+  p = base_of(h);
+  ev.waiters_.push_back(&w);
+  if (timeout.count() >= 0) {
+    auto& loop = event_loop::current();
+    w.timer = loop.add_timer(loop.now() + timeout, [this] {
+      std::erase(ev.waiters_, &w);
+      timed_out = true;
+      w.h.resume();
+    });
+  }
+  if (auto tok = token_of(h); tok.stop_possible()) stop.emplace(tok, stop_hook<event_wait>{this});
+  return true;
+}
+
+inline void event_wait::on_stop() noexcept {
+  if (w.fired || timed_out || stopped) return;
+  auto& loop = event_loop::current();
+  std::erase(ev.waiters_, &w);
+  if (w.timer) loop.cancel_timer(w.timer);
+  stopped = true;
+  schedule_stopped(p);
+}
+
+inline bool timed_event_wait::await_resume() noexcept {
+  event_wait::await_resume();
+  return ev.set_ || w.fired;
+}
+
+}  // namespace detail
 
 namespace detail {
 

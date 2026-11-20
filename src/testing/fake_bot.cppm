@@ -51,6 +51,11 @@ class fake_bot {
   // Runs `t` on shard 0 and returns its result.
   template <class T>
   T run(task<T> t);
+  // bot.run(cbot::sleep(5ms)): an awaiter, as a task.
+  template <cbot::awaitable A>
+  cbot::await_result_t<A> run(A a) {
+    return run(cbot::detail::as_task(std::move(a)));
+  }
   std::size_t in_flight();  // updates queued or being handled, all shards
   void shutdown();          // every shard's dispatcher: no more updates, parked dialogs cancelled
   std::uint64_t dropped_updates() const noexcept;  // repeated update ids dropped, as cbot::bot does

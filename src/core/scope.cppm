@@ -25,6 +25,12 @@ class scope {
 
   // Starts `t` on the next loop turn with this scope's stop token.
   void spawn(task<void> t);
+  // s.spawn(sleep(1h)): an awaiter, as a task.
+  template <awaitable A>
+    requires std::is_void_v<await_result_t<A>>
+  void spawn(A a) {
+    spawn(detail::as_task(std::move(a)));
+  }
   // Waits until every child finished. If the joining coroutine is stopped, the children are
   // stopped too and join() still waits for them, then stops the joiner. A stopped child is not a
   // failure. join() starts even when the joiner is already stopped (it is shielded).
@@ -249,6 +255,22 @@ task<T> timeout(std::chrono::milliseconds d, task<T> t) {
     co_await just_stopped();  // `t` stopped itself
   }
   if constexpr (!std::is_void_v<T>) co_return std::move(*out);
+}
+
+// The combinators take awaiters (sleep(), event::wait()) as well as tasks: when_any(t, sleep(d)).
+template <class... A>
+  requires((awaitable<A> || detail::is_task_v<A>) && ...) && (awaitable<A> || ...)
+auto when_all(A... as) {
+  return when_all(detail::to_task(std::move(as))...);
+}
+template <class... A>
+  requires((awaitable<A> || detail::is_task_v<A>) && ...) && (awaitable<A> || ...)
+auto when_any(A... as) {
+  return when_any(detail::to_task(std::move(as))...);
+}
+template <awaitable A>
+auto timeout(std::chrono::milliseconds d, A a) {
+  return timeout(d, detail::as_task(std::move(a)));
 }
 
 // Phase-3 name of when_all, kept for the public API.

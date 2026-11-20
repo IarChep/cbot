@@ -62,45 +62,6 @@ struct take_outcome {
 
 child drive_child(task<void> t) { co_await take_outcome{t}; }
 
-// sleep(): a timer, or a stop request, whichever comes first.
-struct sleep_awaiter {
-  std::chrono::milliseconds d;
-  std::coroutine_handle<> h;
-  detail::promise_base* p = nullptr;
-  timer_id timer = 0;
-  bool fired = false;    // the timer ran or a stop was requested
-  bool stopped = false;  // ...and it was the stop: the coroutine is never resumed
-  bool resumed = false;
-  detail::stop_registration<sleep_awaiter> stop;
-  sleep_awaiter(std::chrono::milliseconds dd) : d(dd) {}
-  ~sleep_awaiter() {
-    if (!h || resumed || stopped) return;  // frame destroyed while suspended here
-    event_loop::current().cancel_timer(timer);
-  }
-  bool await_ready() const noexcept { return d.count() <= 0; }
-  template <class P>
-  void await_suspend(std::coroutine_handle<P> hh) {
-    h = hh;
-    p = detail::base_of(hh);
-    auto& loop = event_loop::current();
-    timer = loop.add_timer(loop.now() + d, [this] {
-      fired = true;
-      h.resume();
-    });
-    if (auto tok = detail::token_of(hh); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<sleep_awaiter>{this});
-  }
-  void on_stop() noexcept {
-    if (fired) return;
-    fired = stopped = true;
-    event_loop::current().cancel_timer(timer);
-    detail::schedule_stopped(p);
-  }
-  void await_resume() noexcept {
-    resumed = true;
-    stop.reset();
-  }
-};
-
 void log_unless_cancelled(std::exception_ptr e) {
   if (!is_cancelled(e)) log::exception(e);
 }
@@ -429,11 +390,5 @@ void event_loop::submit_blocking(std::move_only_function<void()> job) {
 
 void spawn(task<void> t) { event_loop::current().root().spawn(std::move(t)); }
 
-task<void> sleep(std::chrono::milliseconds d) {
-  if (d.count() <= 0)
-    co_await yield();
-  else
-    co_await sleep_awaiter{d};
-}
 
 }  // namespace cbot

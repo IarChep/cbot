@@ -58,6 +58,11 @@ cbot::task<T> stop_seen(cbot::task<T> t, bool& seen) {
   if constexpr (!std::is_void_v<T>) co_return std::move(*r);
 }
 
+export template <cbot::awaitable A>
+auto stop_seen(A a, bool& seen) {
+  return stop_seen(cbot::detail::as_task(std::move(a)), seen);
+}
+
 export int finish() {
   std::println(std::cerr, "{} checks, {} failed", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

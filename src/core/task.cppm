@@ -257,6 +257,45 @@ inline task<void> promise<void>::get_return_object() noexcept {
 }
 }  // namespace detail
 
+// ---- awaitables that are not tasks --------------------------------------------------------
+
+namespace detail {
+template <class>
+inline constexpr bool is_task_v = false;
+template <class T>
+inline constexpr bool is_task_v<task<T>> = true;
+}  // namespace detail
+
+// Something co_await accepts directly (an awaiter: sleep(), event::wait(), ...) that is not a
+// task. APIs that take a task take these too, through detail::as_task.
+template <class A>
+concept awaitable = !detail::is_task_v<A> && std::move_constructible<A> && requires(A& a) {
+  { a.await_ready() } -> std::convertible_to<bool>;
+  a.await_resume();
+};
+
+template <awaitable A>
+using await_result_t = decltype(std::declval<A&>().await_resume());
+
+namespace detail {
+// The awaiter as a task: one coroutine frame, only where a task is needed (spawn, run, combinators).
+template <class A>
+task<await_result_t<A>> as_task(A a) {
+  if constexpr (std::is_void_v<await_result_t<A>>)
+    co_await std::move(a);
+  else
+    co_return co_await std::move(a);
+}
+
+template <class A>
+auto to_task(A a) {
+  if constexpr (is_task_v<A>)
+    return a;
+  else
+    return as_task(std::move(a));
+}
+}  // namespace detail
+
 // ---- cancellation helpers for awaiters ------------------------------------------------------
 
 namespace detail {
