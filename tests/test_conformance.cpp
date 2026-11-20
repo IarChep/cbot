@@ -511,6 +511,42 @@ void structured() {
   }
 }
 
+// ---- task 5: I/O is served while the ready queue never empties ----
+
+task<void> spin(const bool& stop) {
+  while (!stop) co_await yield();
+}
+
+task<void> read_one(net::tcp_socket& s, bool& stop, std::chrono::steady_clock::time_point& got) {
+  std::array<char, 4> buf{};
+  (void)co_await s.read(buf);
+  got = std::chrono::steady_clock::now();
+  stop = true;
+}
+
+task<void> write_later(net::tcp_socket& c) {
+  co_await sleep(1ms);
+  co_await c.write_all("x");
+}
+
+void io_not_starved_by_busy_queue() {
+  event_loop loop;
+  auto listener = net::tcp_listener::bind("127.0.0.1", 0);
+  auto client = loop.run(net::tcp_socket::connect("127.0.0.1", listener.port()));
+  auto server = loop.run(listener.accept());
+  bool stop = false;
+  auto t0 = std::chrono::steady_clock::now();
+  auto got = t0;
+  scope s(scope::errors::log);
+  s.spawn(spin(stop));
+  s.spawn(spin(stop));
+  s.spawn(read_one(server, stop, got));
+  s.spawn(write_later(client));
+  loop.run(s.join());
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(got - t0).count();
+  expect(ms < 100, std::format("io_not_starved_by_busy_queue: read after {} ms", ms));
+}
+
 }  // namespace
 
 int main() {
@@ -533,5 +569,6 @@ int main() {
   complete_and_cancel_same_turn();
   lifetime();
   structured();
+  io_not_starved_by_busy_queue();
   return finish();
 }

@@ -221,6 +221,10 @@ class event_loop {
   std::vector<detail::spsc_queue*> inbox_;  // owned by cbot::shards
   std::atomic<bool> sleeping_{false};
   std::uint64_t resumed_ = 0;
+  // While coroutines are ready, I/O is polled every io_poll_interval-th turn only: a poll is a
+  // system call that costs more than a resumption (61: Tokio's event_interval, from Go).
+  static constexpr unsigned io_poll_interval = 61;
+  unsigned busy_turns_ = 0;
   std::optional<clock::time_point> manual_;  // set by use_manual_time()
   std::atomic<bool> interrupted_{false};
   std::move_only_function<void()> interrupt_handler_;

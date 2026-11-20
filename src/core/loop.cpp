@@ -332,7 +332,10 @@ void event_loop::turn(std::chrono::milliseconds wait) {
     sleeping_.store(true, std::memory_order_seq_cst);
     if (inbox_pending()) wait = std::chrono::milliseconds(0);
   }
-  wait_platform(wait);
+  if (wait.count() != 0 || ready_.empty() || ++busy_turns_ >= io_poll_interval) {
+    busy_turns_ = 0;
+    wait_platform(wait);
+  }
   sleeping_.store(false, std::memory_order_relaxed);
   if (interrupted_.exchange(false)) {
     if (interrupt_handler_) {
