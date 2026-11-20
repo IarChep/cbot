@@ -258,7 +258,41 @@ void spawn(F f) {
   spawn(detail::call_owned(std::move(f)));
 }
 
-// Awaitable sleep.
+namespace detail {
+// yield(): back of the ready queue; a stop request throws cancelled instead of switching.
+struct yield_awaiter {
+  std::coroutine_handle<> h;
+  bool stopped = false;
+  bool resumed = false;
+  yield_awaiter() = default;
+  yield_awaiter(const yield_awaiter&) = delete;
+  ~yield_awaiter() {
+    if (h && !resumed) event_loop::current().unschedule(h);  // a frame destroyed while queued
+  }
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> hh) {
+    if (stop_requested(hh)) {
+      stopped = true;
+      return false;
+    }
+    h = hh;
+    event_loop::current().schedule(hh);
+    return true;
+  }
+  void await_resume() {
+    resumed = true;
+    if (stopped) throw cancelled{};
+  }
+};
+}  // namespace detail
+
+// A scheduling and cancellation point (Trio's checkpoint, asyncio.sleep(0)): lets every other ready
+// coroutine, due timer and posted job of this loop run first; throws cancelled if a stop was
+// requested. A loop over waits that are always ready should call it now and then.
+[[nodiscard]] inline detail::yield_awaiter yield() noexcept { return {}; }
+
+// Awaitable sleep; d <= 0 is yield().
 task<void> sleep(std::chrono::milliseconds d);
 
 // Runs `f` on the thread pool and resumes on the loop thread with its result (or exception).

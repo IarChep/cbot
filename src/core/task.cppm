@@ -131,6 +131,15 @@ std::stop_token token_of(std::coroutine_handle<P> h) noexcept {
     return {};
 }
 
+// Whether the coroutine behind `h` was asked to stop (no token copy: one atomic load).
+template <class P>
+bool stop_requested(std::coroutine_handle<P> h) noexcept {
+  if constexpr (requires { h.promise().stop; })
+    return h.promise().stop.stop_requested();
+  else
+    return false;
+}
+
 // std::stop_callback target that calls self->on_stop(). Stop requests are made on the loop thread
 // (scope::request_stop), so on_stop runs there too and may touch loop state.
 template <class Self>

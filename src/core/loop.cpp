@@ -396,6 +396,11 @@ void event_loop::submit_blocking(std::move_only_function<void()> job) {
 
 void spawn(task<void> t) { event_loop::current().root().spawn(std::move(t)); }
 
-task<void> sleep(std::chrono::milliseconds d) { co_await sleep_awaiter{d}; }
+task<void> sleep(std::chrono::milliseconds d) {
+  if (d.count() <= 0)
+    co_await yield();
+  else
+    co_await sleep_awaiter{d};
+}
 
 }  // namespace cbot

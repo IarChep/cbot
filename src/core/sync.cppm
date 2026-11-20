@@ -33,7 +33,8 @@ namespace detail {
 
 // One waiter of a FIFO hand-off primitive (async_mutex, semaphore): the releasing side gives the
 // resource straight to the first waiter, so a release wakes exactly one coroutine. The wait is
-// cancellable (throws cancelled), may time out, and ends early when the owner is closed.
+// cancellable (throws cancelled), may time out, and ends early when the owner is closed. It is a
+// cancellation point even when the resource is free: a stop request throws before taking it.
 // Owner: bool try_take() noexcept; void give_back(); std::deque<grant_awaiter*> waiters_;
 // optionally bool closed_.
 template <class Owner>
@@ -44,7 +45,7 @@ struct grant_awaiter {
   std::chrono::milliseconds timeout{-1};  // < 0: wait forever
   std::coroutine_handle<> h;
   timer_id timer = 0;
-  outcome out = outcome::waiting;  // stays `waiting` when await_ready took the resource at once
+  outcome out = outcome::waiting;  // stays `waiting` when await_suspend took the resource at once
   bool resumed = false;
   stop_registration<grant_awaiter> stop;
 
@@ -64,17 +65,19 @@ struct grant_awaiter {
     if (out == outcome::granted) owner.give_back();  // it was ours: pass it on
   }
 
-  bool await_ready() noexcept {
-    if (owner.try_take()) return true;
+  bool await_ready() const noexcept { return false; }  // the fast path is in await_suspend: it sees the token
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> hh) {
+    if (stop_requested(hh)) {
+      out = outcome::cancelled;
+      return false;
+    }
+    if (owner.try_take()) return false;  // `out` stays `waiting`: acquired
     if constexpr (requires { owner.closed_; })
       if (owner.closed_) {
         out = outcome::closed;
-        return true;
+        return false;
       }
-    return false;
-  }
-  template <class P>
-  void await_suspend(std::coroutine_handle<P> hh) {
     h = hh;
     owner.waiters_.push_back(this);
     if (timeout.count() >= 0) {
@@ -82,6 +85,7 @@ struct grant_awaiter {
       timer = loop.add_timer(loop.now() + timeout, [this] { finish(outcome::timed_out, false); });
     }
     if (auto tok = token_of(hh); tok.stop_possible()) stop.emplace(tok, stop_hook<grant_awaiter>{this});
+    return true;
   }
   // The owner calls this with the waiter already popped (granted, closed); a timeout or a stop
   // request calls it while the waiter is still queued.

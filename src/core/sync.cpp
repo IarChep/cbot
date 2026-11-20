@@ -23,9 +23,14 @@ struct event::awaiter {
     std::erase(ev.waiters_, &w);
     if (w.timer) loop.cancel_timer(w.timer);
   }
-  bool await_ready() const noexcept { return ev.set_; }
+  bool await_ready() const noexcept { return false; }  // a set event still checks the stop token
   template <class P>
-  void await_suspend(std::coroutine_handle<P> h) {
+  bool await_suspend(std::coroutine_handle<P> h) {
+    if (detail::stop_requested(h)) {
+      cancelled = true;
+      return false;
+    }
+    if (ev.set_) return false;
     w.h = h;
     ev.waiters_.push_back(&w);
     if (timeout.count() >= 0) {
@@ -37,6 +42,7 @@ struct event::awaiter {
       });
     }
     if (auto tok = detail::token_of(h); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<awaiter>{this});
+    return true;
   }
   void on_stop() noexcept {
     if (w.fired || timed_out || cancelled) return;
