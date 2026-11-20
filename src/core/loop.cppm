@@ -69,6 +69,26 @@ void pin_current_thread(std::size_t cpu) noexcept;
 
 }  // namespace detail
 
+// Threads for blocking work (DNS, DB drivers, file IO). Threads start on the first submit. The
+// destructor joins them; jobs already queued still run.
+class blocking_pool {
+ public:
+  explicit blocking_pool(std::size_t threads = 0);  // 0: max(2, hardware_concurrency)
+  ~blocking_pool();
+  blocking_pool(const blocking_pool&) = delete;
+  blocking_pool& operator=(const blocking_pool&) = delete;
+
+  void submit(std::move_only_function<void()> job);  // any thread
+  std::size_t size() const noexcept { return size_; }
+
+ private:
+  std::size_t size_;
+  std::mutex m_;
+  std::condition_variable_any cv_;
+  std::deque<std::move_only_function<void()>> jobs_;
+  std::vector<std::jthread> threads_;
+};
+
 // Single-threaded event loop: IOCP on Windows (win/loop_iocp.cpp), epoll on Linux (linux/loop_epoll.cpp).
 class event_loop {
  public:
@@ -142,8 +162,11 @@ class event_loop {
   // due timers and ready coroutines until nothing is left to do (I/O is polled, never waited for).
   void advance(std::chrono::nanoseconds d) pre(manual_.has_value());
 
-  // Thread pool for blocking work (DNS, DB drivers, file IO).
+  // Thread pool for blocking work (DNS, DB drivers, file IO): the one given to use_pool (shards
+  // share one), else the loop's own, started on first use.
   void submit_blocking(std::move_only_function<void()> job);
+  // Before the first offload. `p` must outlive this loop.
+  void use_pool(blocking_pool* p) noexcept { pool_ = p; }
 
  private:
   struct timer {
@@ -166,7 +189,6 @@ class event_loop {
   void drain_inbox();
   std::chrono::milliseconds next_timeout() const;
   void fire_timers();
-  void start_pool();
   friend class detail::task_set;
   void adopt(detail::task_set* s) { sets_.push_back(s); }
   void forget(detail::task_set* s) noexcept { std::erase(sets_, s); }
@@ -188,10 +210,8 @@ class event_loop {
   std::mutex posted_mtx_;
   std::vector<std::move_only_function<void()>> posted_;
 
-  std::mutex pool_mtx_;
-  std::condition_variable_any pool_cv_;
-  std::deque<std::move_only_function<void()>> pool_jobs_;
-  std::vector<std::jthread> pool_;
+  blocking_pool* pool_ = nullptr;
+  std::unique_ptr<blocking_pool> own_pool_;  // when no shared pool was given
   std::vector<detail::task_set*> sets_;  // registered sets (scopes), see task_set
   detail::task_set root_;  // drained and destroyed explicitly in ~event_loop, before the pool is joined
 };

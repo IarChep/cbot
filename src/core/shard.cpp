@@ -44,6 +44,7 @@ shards* shards::current() noexcept { return t_shards; }
 shards::shards(shard_options o)
     : n_(o.threads ? o.threads : std::max(1u, std::thread::hardware_concurrency())),
       pin_(o.pin),
+      pool_(o.blocking_threads),
       loops_(n_),
       finished_(n_) {
   q_.reserve(n_ * n_);
@@ -99,6 +100,7 @@ void shards::shard_main(std::size_t i, body_fn& body, std::exception_ptr& err, s
   event finished;
   try {
     loop.emplace();
+    loop->use_pool(&pool_);
     std::vector<detail::spsc_queue*> in;
     for (std::size_t from = 0; from < n_; ++from)
       if (from != i) in.push_back(q_[from * n_ + i].get());

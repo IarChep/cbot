@@ -60,6 +60,8 @@ int main() {
   expect(fails(R"({"parse_mode":"BBCode"})", token, "parse_mode"), "bad parse mode");
   expect(fails(R"({"dialog_timeout_s":-1})", token, "dialog_timeout_s"), "negative dialog timeout");
   expect(fails("not json", token, "config"), "not json");
+  expect(all_defaults.blocking_threads == 0, "blocking_threads: 0 (auto) by default");
+  expect(fails(R"({"blocking_threads":-1})", token, "blocking_threads"), "negative blocking_threads");
 
   expect(read_config_file("does-not-exist.json", token) == "{}", "missing file + CBOT_TOKEN -> defaults");
   expect_throws<config_error>([&] { read_config_file("does-not-exist.json", none); }, "missing file, no token");

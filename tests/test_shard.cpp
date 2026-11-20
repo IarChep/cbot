@@ -127,6 +127,16 @@ task<void> member_scope_body(std::size_t i, std::array<std::atomic<bool>, 4>& se
   co_await offload([] { std::this_thread::sleep_for(std::chrono::milliseconds(100)); });  // not cancellable
 }
 
+task<void> offload_threads(shared<std::set<std::thread::id>>& ids) {
+  for (int k = 0; k < 8; ++k) {
+    auto id = co_await offload([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      return std::this_thread::get_id();
+    });
+    ids.with([&](auto& s) { s.insert(id); });
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -184,6 +194,13 @@ int main() {
     std::array<std::atomic<bool>, 4> seen{};
     s.run<void>([&](std::size_t i) { return member_scope_body(i, seen); });
     expect(std::ranges::all_of(seen, [](auto& b) { return b.load(); }), "stop_cancels_member_scopes: every child cancelled");
+  }
+  {  // one_blocking_pool: every shard's offload goes to one pool of the configured size
+    shards s({.threads = 4, .blocking_threads = 2});
+    shared<std::set<std::thread::id>> ids;
+    s.run<void>([&](std::size_t) { return offload_threads(ids); });
+    auto n = ids.get().size();
+    expect(n >= 1 && n <= 2, std::format("one_blocking_pool: {} pool thread(s) for 4 shards (want <= 2)", n));
   }
   return finish();
 }

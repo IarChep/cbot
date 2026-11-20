@@ -19,6 +19,8 @@ void validate(const config& c) {
     throw config_error(std::format("config: threads \"{}\" (expected \"auto\" or a number 1..256)", *s));
   if (auto* n = std::get_if<std::int64_t>(&c.threads); n && (*n < 1 || *n > 256))
     throw config_error(std::format("config: threads {} (expected \"auto\" or a number 1..256)", *n));
+  if (c.blocking_threads < 0 || c.blocking_threads > 1024)
+    throw config_error(std::format("config: blocking_threads {} (expected 0 = auto, or 1..1024)", c.blocking_threads));
   if (thread_count(c) > 1 && (c.storage == "sqlite::memory:" || c.storage == "sqlite:"))
     throw config_error("config: storage sqlite::memory: is one connection's database; use threads 1 or a file");
 }

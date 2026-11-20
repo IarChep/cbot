@@ -216,7 +216,7 @@ event_loop::~event_loop() {
     s->loop_ = nullptr;
   }
   root_.destroy_all();
-  pool_.clear();  // workers may still post completions; abandoned waiters ignore them
+  own_pool_.reset();  // workers may still post completions; abandoned waiters ignore them
   {
     std::lock_guard lock(posted_mtx_);
     posted_.clear();
@@ -352,31 +352,43 @@ void event_loop::turn(std::chrono::milliseconds wait) {
   }
 }
 
-void event_loop::start_pool() {
-  unsigned n = std::max(2u, std::thread::hardware_concurrency());
-  for (unsigned i = 0; i < n; ++i) {
-    pool_.emplace_back([this](std::stop_token st) {
-      for (;;) {
-        std::move_only_function<void()> job;
-        {
-          std::unique_lock lock(pool_mtx_);
-          if (!pool_cv_.wait(lock, st, [&] { return !pool_jobs_.empty(); })) return;
-          job = std::move(pool_jobs_.front());
-          pool_jobs_.pop_front();
-        }
-        job();
-      }
-    });
+blocking_pool::blocking_pool(std::size_t threads)
+    : size_(threads ? threads : std::max<std::size_t>(2, std::thread::hardware_concurrency())) {}
+
+blocking_pool::~blocking_pool() {
+  for (auto& t : threads_) t.request_stop();
+  cv_.notify_all();
+  threads_.clear();  // joins; each worker empties the queue before it leaves
+}
+
+void blocking_pool::submit(std::move_only_function<void()> job) {
+  {
+    std::lock_guard lock(m_);
+    jobs_.push_back(std::move(job));
+    if (threads_.empty())
+      for (std::size_t i = 0; i < size_; ++i)
+        threads_.emplace_back([this](std::stop_token st) {
+          for (;;) {
+            std::move_only_function<void()> next;
+            {
+              std::unique_lock wait_lock(m_);
+              if (!cv_.wait(wait_lock, st, [&] { return !jobs_.empty(); })) return;
+              next = std::move(jobs_.front());
+              jobs_.pop_front();
+            }
+            next();
+          }
+        });
   }
+  cv_.notify_one();
 }
 
 void event_loop::submit_blocking(std::move_only_function<void()> job) {
-  if (pool_.empty()) start_pool();
-  {
-    std::lock_guard lock(pool_mtx_);
-    pool_jobs_.push_back(std::move(job));
+  if (!pool_) {
+    own_pool_ = std::make_unique<blocking_pool>();
+    pool_ = own_pool_.get();
   }
-  pool_cv_.notify_one();
+  pool_->submit(std::move(job));
 }
 
 void spawn(task<void> t) { event_loop::current().root().spawn(std::move(t)); }

@@ -22,6 +22,7 @@ struct config {
   // Shards (threads with a chat pinned to each): "auto" = one per CPU, or a number 1..256.
   std::variant<std::string, std::int64_t> threads = std::string("auto");
   bool pin_threads = false;                 // pin shard i to CPU i
+  int blocking_threads = 0;                 // one pool for blocking work (DB drivers, DNS) of all shards; 0 = auto
 };
 
 // config::threads as a number (validate() has checked it).
