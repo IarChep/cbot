@@ -7,18 +7,22 @@ export namespace cbot {
 using clock = std::chrono::steady_clock;
 using timer_id = std::uint64_t;
 
+class event_loop;
+
 namespace detail {
 
 // Detached child coroutines owned by a set: each child gets the set's stop token, failures go to
 // on_error, on_empty fires when the last one finishes, and destroy_all() destroys whatever is still
 // suspended (their awaiters unregister themselves). Loop thread only. Used by event_loop (spawn)
-// and by cbot::scope.
+// and by cbot::scope. A set registers with the loop of its first spawn: stopping that loop
+// (event_loop::cancel_all, shards::stop, ~event_loop) cancels the set too, and a loop never goes
+// away while one of its sets still has children.
 class task_set {
  public:
   task_set() = default;
   task_set(const task_set&) = delete;
   task_set& operator=(const task_set&) = delete;
-  ~task_set() { destroy_all(); }
+  ~task_set();
 
   void spawn(task<void> t);  // starts on the next loop turn
   std::size_t active() const noexcept { return live_.size(); }
@@ -33,8 +37,10 @@ class task_set {
   void finished(void* frame, std::exception_ptr e) noexcept;  // called by a child's final suspend
 
  private:
+  friend class cbot::event_loop;
   std::stop_source src_;
   std::unordered_set<void*> live_;  // frame addresses of the children
+  event_loop* loop_ = nullptr;      // the loop this set is registered with (its own, for a root)
 };
 
 // Unbounded single-producer single-consumer job queue between two shard threads. Blocks of 256
@@ -104,6 +110,10 @@ class event_loop {
 
   // The loop's own task set: cbot::spawn() puts tasks here; the destructor cancels and drains it.
   detail::task_set& root() noexcept { return root_; }
+  // Loop thread: asks the root and every task set registered here (scopes) to stop.
+  void cancel_all() noexcept;
+  // Children of the root and of every registered set that have not finished yet.
+  std::size_t live_tasks() const noexcept;
 
   // One iteration that waits at most `max_wait` for I/O or timers.
   void poll(std::chrono::milliseconds max_wait);
@@ -157,6 +167,9 @@ class event_loop {
   std::chrono::milliseconds next_timeout() const;
   void fire_timers();
   void start_pool();
+  friend class detail::task_set;
+  void adopt(detail::task_set* s) { sets_.push_back(s); }
+  void forget(detail::task_set* s) noexcept { std::erase(sets_, s); }
 
   void* native_ = nullptr;
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
@@ -179,6 +192,7 @@ class event_loop {
   std::condition_variable_any pool_cv_;
   std::deque<std::move_only_function<void()>> pool_jobs_;
   std::vector<std::jthread> pool_;
+  std::vector<detail::task_set*> sets_;  // registered sets (scopes), see task_set
   detail::task_set root_;  // drained and destroyed explicitly in ~event_loop, before the pool is joined
 };
 

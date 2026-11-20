@@ -107,6 +107,26 @@ task<int> bump(shared<int>& counter, int times) {
   co_return 0;
 }
 
+// A member scope that is never joined: only the stop of the runtime can cancel its child.
+task<void> sleep_flag(std::chrono::milliseconds d, std::atomic<bool>& seen) {
+  try {
+    co_await sleep(d);
+  } catch (const cancelled&) {
+    seen = true;
+    throw;
+  }
+}
+
+task<void> member_scope_body(std::size_t i, std::array<std::atomic<bool>, 4>& seen) {
+  scope s(scope::errors::log);
+  s.spawn(sleep_flag(std::chrono::hours(1), seen[i]));
+  if (i == 0) {
+    co_await sleep(std::chrono::milliseconds(10));
+    shards::current()->stop();
+  }
+  co_await offload([] { std::this_thread::sleep_for(std::chrono::milliseconds(100)); });  // not cancellable
+}
+
 }  // namespace
 
 int main() {
@@ -158,6 +178,12 @@ int main() {
     for (std::int64_t id = 1; id <= 100'000; ++id) ++per[shard_of(id, 4)];
     bool even = std::ranges::all_of(per, [](int c) { return std::abs(c - 25'000) < 1'250; });
     expect(even, std::format("shard_of: within 5% ({} {} {} {})", per[0], per[1], per[2], per[3]));
+  }
+  {  // stop_cancels_member_scopes: shards::stop() reaches tasks of scopes the bodies never join
+    shards s({.threads = 4});
+    std::array<std::atomic<bool>, 4> seen{};
+    s.run<void>([&](std::size_t i) { return member_scope_body(i, seen); });
+    expect(std::ranges::all_of(seen, [](auto& b) { return b.load(); }), "stop_cancels_member_scopes: every child cancelled");
   }
   return finish();
 }

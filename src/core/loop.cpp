@@ -86,7 +86,18 @@ void log_unless_cancelled(std::exception_ptr e) {
 
 namespace detail {
 
+task_set::~task_set() {
+  if (loop_) loop_->forget(this);  // the root is not in the list: a no-op
+  destroy_all();
+}
+
 void task_set::spawn(task<void> t) {
+  auto& loop = event_loop::current();
+  if (loop_ != &loop) {  // first spawn, or the set moved to a new loop (the old one is gone)
+    if (loop_) loop_->forget(this);
+    loop.adopt(this);
+    loop_ = &loop;
+  }
   auto c = drive_child(std::move(t));
   c.h.promise().owner = this;
   c.h.promise().stop = src_.get_token();
@@ -174,18 +185,35 @@ event_loop::event_loop() {
   if (t_current) throw std::logic_error("one event_loop per thread");
   open_platform();
   t_current = this;
+  root_.loop_ = this;  // the root is not registered: the loop handles it directly
   root_.on_error = log_unless_cancelled;
+}
+
+void event_loop::cancel_all() noexcept {
+  root_.request_stop();
+  for (auto* s : std::vector(sets_)) s->request_stop();  // a stop callback may create or end a scope
+}
+
+std::size_t event_loop::live_tasks() const noexcept {
+  std::size_t n = root_.active();
+  for (auto* s : sets_) n += s->active();
+  return n;
 }
 
 event_loop::~event_loop() {
   try {
-    // let every task unwind through its cancellation, bounded
-    root_.request_stop();
+    // let every task (root and scopes) unwind through its cancellation, bounded
+    cancel_all();
     auto deadline = clock::now() + std::chrono::seconds(5);
-    while (root_.active() > 0 && clock::now() < deadline) turn(std::chrono::milliseconds(10));
-    if (root_.active() > 0) log::warn("event loop closing with {} task(s) still running: destroying them", root_.active());
+    while (live_tasks() > 0 && clock::now() < deadline) turn(std::chrono::milliseconds(10));
+    if (live_tasks() > 0) log::warn("event loop closing with {} task(s) still running: destroying them", live_tasks());
   } catch (...) {
     log::exception(std::current_exception());
+  }
+  // while the loop still exists: their awaiters unregister from it
+  for (auto* s : std::exchange(sets_, {})) {
+    s->destroy_all();
+    s->loop_ = nullptr;
   }
   root_.destroy_all();
   pool_.clear();  // workers may still post completions; abandoned waiters ignore them

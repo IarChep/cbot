@@ -252,5 +252,15 @@ int main() {
       expect(done.load(), "offload_waits_for_job_on_frame_destruction: the job finished before ~scope returned");
     }
   }
+  {  // loop_teardown_cancels_member_scopes: a scope that outlives its loop is drained by the loop
+    bool seen = false;
+    scope outer(scope::errors::log);
+    {
+      event_loop loop;
+      outer.spawn(sleep_catching(1h, seen));
+      loop.run(sleep(1ms));
+    }
+    expect(seen && outer.active() == 0, "loop_teardown_cancels_member_scopes: child cancelled before the loop went");
+  }
   return finish();
 }

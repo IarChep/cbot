@@ -67,7 +67,8 @@ scope::scope(errors e) : policy_(e) {
 
 scope::~scope() {
   if (set_.active() > 0) {
-    log::warn("scope destroyed with {} running task(s): cancelling them (join() the scope first)", set_.active());
+    if (!set_.stop_requested())  // after request_stop(), destroying the children is the caller's choice
+      log::warn("scope destroyed with {} running task(s): cancelling them (join() the scope first)", set_.active());
     set_.request_stop();
     set_.destroy_all();
   }

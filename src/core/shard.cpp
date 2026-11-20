@@ -71,7 +71,7 @@ void shards::stop() noexcept {
   for (auto& a : loops_)
     if (auto* l = a.load()) {
       try {
-        l->post([l] { l->root().request_stop(); });
+        l->post([l] { l->cancel_all(); });
       } catch (...) {  // allocation failure: nothing better to do in a noexcept stop
       }
     }
@@ -113,7 +113,7 @@ void shards::shard_main(std::size_t i, body_fn& body, std::exception_ptr& err, s
   ready.arrive_and_wait();  // every loop exists (or one failed) before anyone sends
 
   if (loop && !failed_.load()) {
-    if (stop_requested_.load()) loop->root().request_stop();
+    if (stop_requested_.load()) loop->cancel_all();
     try {
       loop->run(runner(i, body, err, finished));
     } catch (...) {
@@ -121,9 +121,9 @@ void shards::shard_main(std::size_t i, body_fn& body, std::exception_ptr& err, s
     }
     // Cancel what is left on this shard while every shard keeps serving its inbox.
     try {
-      loop->root().request_stop();
+      loop->cancel_all();
       auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (loop->root().active() > 0 && std::chrono::steady_clock::now() < deadline)
+      while (loop->live_tasks() > 0 && std::chrono::steady_clock::now() < deadline)
         loop->poll(std::chrono::milliseconds(10));
       drained_.fetch_add(1);
       while (drained_.load() < n_) loop->poll(std::chrono::milliseconds(1));
