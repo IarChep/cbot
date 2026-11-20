@@ -2,6 +2,7 @@
 // and cancellation points, cancellation and destruction in every wait, lifetime rules.
 import std;
 import cbot.core;
+import cbot.net.socket;
 import cbot.testing;
 
 using namespace cbot;
@@ -127,6 +128,389 @@ void ready_awaits_are_cancellation_points() {
          "ready_awaits_are_cancellation_points: nothing taken by a cancelled wait");
 }
 
+// ---- task 4: the conformance matrix ----
+
+task<void> catch_cancelled(task<void> t, bool& seen) {
+  try {
+    co_await std::move(t);
+  } catch (const cancelled&) {
+    seen = true;
+  }
+}
+
+// One wait of each kind, suspended until something else happens.
+task<void> wait_sleep() { co_await sleep(1h); }
+task<void> hold(async_mutex& m) { co_await m.lock(); }
+task<void> wait_event(event& ev) { co_await ev.wait(); }
+task<void> wait_event_for(event& ev) { (void)co_await ev.wait(1h); }
+task<void> wait_lock(async_mutex& m) {
+  co_await m.lock();
+  m.unlock();
+}
+task<void> wait_lock_for(async_mutex& m) {
+  if (co_await m.lock_for(1h)) m.unlock();
+}
+task<void> wait_acquire(semaphore& sem) {
+  co_await sem.acquire();
+  sem.release();
+}
+task<void> wait_send(channel<int>& ch) { co_await ch.send(7); }
+task<void> wait_recv(channel<int>& ch) { (void)co_await ch.recv(); }
+task<void> wait_join(scope& inner) { co_await inner.join(); }
+async_generator<int> slow_numbers() {
+  co_await sleep(1h);
+  co_yield 1;
+}
+task<void> wait_next() {
+  auto g = slow_numbers();
+  (void)co_await g.next();
+}
+task<void> wait_read(net::tcp_socket& s) {
+  std::array<char, 16> buf{};
+  (void)co_await s.read(buf);
+}
+
+// The objects every wait of the matrix uses; each check after the wait proves the primitive works.
+struct fixture {
+  event ev;
+  async_mutex m;            // held by the test: waiters queue
+  semaphore sem{0};         // no units: acquire waits
+  channel<int> full{1};     // one item: send waits
+  channel<int> empty{1};    // recv waits
+  scope inner{scope::errors::log};
+};
+
+task<void> health_check(fixture& f, std::string& failures) {
+  if (!f.m.locked()) failures += " mutex-unlocked-early";
+  f.m.unlock();
+  if (f.m.locked()) failures += " mutex-stuck";
+  f.sem.release();
+  if (f.sem.available() != 1) failures += std::format(" semaphore={}", f.sem.available());
+  auto item = co_await f.full.recv();
+  if (item != 1 || f.full.size() != 0) failures += " channel-full";
+  co_await f.empty.send(3);
+  if (f.empty.size() != 1) failures += " channel-empty";
+  f.ev.set();
+  co_await f.ev.wait();
+  f.inner.request_stop();
+  co_await f.inner.join();
+}
+
+template <class Make>
+void matrix_case(std::string_view name, Make make) {
+  long frames = live_frames();
+  for (bool destroy : {false, true}) {
+    event_loop loop;
+    fixture f;
+    loop.run(f.full.send(1));
+    loop.run(hold(f.m));
+    f.inner.spawn(wait_sleep());
+    bool seen = false;
+    {
+      scope s(scope::errors::log);
+      s.spawn(catch_cancelled(make(f), seen));
+      loop.run(sleep(2ms));  // suspended in its wait now
+      if (!destroy) {
+        s.request_stop();
+        loop.run(s.join());
+        expect(seen && s.active() == 0, std::format("cancel_while_suspended_{}: cancelled", name));
+      }
+    }  // destroy: ~scope destroys the waiting frame
+    std::string failures;
+    loop.run(health_check(f, failures));
+    expect(failures.empty(), std::format("{}_while_suspended_{}: primitives intact after ({})",
+                                         destroy ? "destroy" : "cancel", name, failures));
+  }
+  if (frames >= 0) expect(live_frames() == frames, std::format("matrix {}: no frame left ({})", name, live_frames() - frames));
+}
+
+void socket_case() {
+  for (bool destroy : {false, true}) {
+    event_loop loop;
+    auto listener = net::tcp_listener::bind("127.0.0.1", 0);
+    auto client = loop.run(net::tcp_socket::connect("127.0.0.1", listener.port()));
+    auto server = loop.run(listener.accept());
+    bool seen = false;
+    {
+      scope s(scope::errors::log);
+      s.spawn(catch_cancelled(wait_read(server), seen));
+      loop.run(sleep(2ms));
+      if (!destroy) {
+        s.request_stop();
+        loop.run(s.join());
+        expect(seen, "cancel_while_suspended_socket_read: cancelled");
+      }
+    }
+    loop.run(client.write_all("x"));
+    std::array<char, 4> buf{};
+    auto n = loop.run(server.read(buf));
+    expect(n == 1 && buf[0] == 'x', std::format("{}_while_suspended_socket_read: the socket reads again",
+                                                destroy ? "destroy" : "cancel"));
+  }
+}
+
+task<int> slow_remote(int v) {
+  co_await sleep(30ms);
+  co_return v;
+}
+
+task<void> shard_case_body(std::size_t i, int& seen_count) {
+  if (i != 0) co_return;
+  for (bool destroy : {false, true}) {
+    bool seen = false;
+    {
+      scope s(scope::errors::log);
+      s.spawn(catch_cancelled(
+          []() -> task<void> { (void)co_await on_shard(1, [](int v) { return slow_remote(v); }, 5); }(), seen));
+      co_await sleep(2ms);
+      if (!destroy) {
+        s.request_stop();
+        co_await s.join();
+        seen_count += seen;
+      }
+    }
+    co_await sleep(50ms);  // the remote finishes and replies to a caller that is gone
+  }
+  auto v = co_await on_shard(1, [](int x) { return slow_remote(x); }, 9);
+  if (v == 9) seen_count += 10;
+}
+
+void on_shard_case() {
+  shards rt({.threads = 2});
+  int seen = 0;
+  rt.run<void>([&](std::size_t i) { return shard_case_body(i, seen); });
+  expect(seen == 11, std::format("on_shard: cancelled caller resumes with cancelled, a destroyed one is skipped, the next call works ({})", seen));
+}
+
+// Completion and cancellation in the same turn: exactly one resumption, nothing lost.
+task<void> take_and_count(async_mutex& m, int& resumed, bool& was_cancelled) {
+  try {
+    co_await m.lock();
+    ++resumed;
+    m.unlock();
+  } catch (const cancelled&) {
+    ++resumed;
+    was_cancelled = true;
+  }
+}
+
+task<void> acquire_and_count(semaphore& sem, int& resumed) {
+  try {
+    co_await sem.acquire();
+    ++resumed;
+    sem.release();
+  } catch (const cancelled&) {
+    ++resumed;
+  }
+}
+
+task<void> wait_and_count(event& ev, int& resumed) {
+  try {
+    co_await ev.wait();
+  } catch (const cancelled&) {
+  }
+  ++resumed;
+}
+
+void complete_and_cancel_same_turn() {
+  for (bool stop_first : {false, true}) {
+    event_loop loop;
+    async_mutex m;
+    semaphore sem(0);
+    event ev;
+    loop.run(hold(m));
+    int resumed_m = 0, resumed_s = 0, resumed_e = 0;
+    bool m_cancelled = false;
+    scope s(scope::errors::log);
+    s.spawn(take_and_count(m, resumed_m, m_cancelled));
+    s.spawn(acquire_and_count(sem, resumed_s));
+    s.spawn(wait_and_count(ev, resumed_e));
+    loop.run(sleep(2ms));
+    if (stop_first) s.request_stop();
+    m.unlock();     // hands the mutex to the waiter, unless it was cancelled
+    sem.release();  // hands the unit over, unless the waiter was cancelled
+    ev.set();
+    if (!stop_first) s.request_stop();
+    loop.run(s.join());
+    expect(resumed_m == 1 && resumed_s == 1 && resumed_e == 1,
+           std::format("complete_and_cancel_same_turn ({}): one resumption each ({} {} {})",
+                       stop_first ? "stop first" : "completion first", resumed_m, resumed_s, resumed_e));
+    expect(!m.locked() && sem.available() == 1,
+           std::format("complete_and_cancel_same_turn ({}): mutex free, unit kept", stop_first ? "stop first" : "completion first"));
+  }
+}
+
+// ---- lifetime (cppcoro's task and generator tests) ----
+
+struct counted {
+  static inline int constructed = 0, copies = 0, moves = 0, destroyed = 0;
+  static void reset() { constructed = copies = moves = destroyed = 0; }
+  static int alive() { return constructed + copies + moves - destroyed; }
+  counted() { ++constructed; }
+  counted(const counted&) { ++copies; }
+  counted(counted&&) noexcept { ++moves; }
+  ~counted() { ++destroyed; }
+};
+
+task<void> mark(bool& started) {
+  started = true;
+  co_return;
+}
+task<void> take(counted) { co_return; }
+task<counted> make_counted() { co_return counted{}; }
+task<int> one() { co_return 1; }
+task<long> many_sync_completions(long n) {
+  long sum = 0;
+  for (long i = 0; i < n; ++i) sum += co_await one();
+  co_return sum;
+}
+async_generator<int> count_up(int n) {
+  for (int i = 0; i < n; ++i) co_yield i;
+}
+task<long> drain(int n) {
+  long sum = 0;
+  auto g = count_up(n);
+  while (auto v = co_await g.next()) sum += *v;
+  co_return sum;
+}
+async_generator<int> holding_local() {
+  counted c;
+  co_yield 1;
+  co_yield 2;
+}
+task<void> take_first(int& got) {
+  auto g = holding_local();
+  got = *co_await g.next();
+}  // g destroyed while suspended at the second yield
+
+void lifetime() {
+  event_loop loop;
+  bool started = false;
+  {
+    auto t = mark(started);
+    expect(!started, "task_is_lazy: nothing runs before co_await");
+    loop.run(std::move(t));
+    expect(started, "task_is_lazy: runs when awaited");
+  }
+  counted::reset();
+  { auto t = take(counted{}); }
+  expect(counted::alive() == 0, "unawaited_task_destroys_arguments");
+  counted::reset();
+  loop.run(take(counted{}));
+  expect(counted::copies == 0 && counted::moves == 1 && counted::alive() == 0,
+         std::format("by_value_parameter_moved_once: {} copies, {} moves", counted::copies, counted::moves));
+  counted::reset();
+  {
+    auto t = make_counted();
+    loop.run([](task<counted> x) -> task<void> { (void)co_await std::move(x); }(std::move(t)));
+  }
+  expect(counted::alive() == 0, std::format("result_destroyed_with_task: {} alive", counted::alive()));
+  // sanitizers disable the tail calls symmetric transfer relies on: they set a small CBOT_TEST_DEEP
+  long deep = std::getenv("CBOT_TEST_DEEP") ? std::atol(std::getenv("CBOT_TEST_DEEP")) : 1'000'000;
+  expect(loop.run(many_sync_completions(deep)) == deep, "million_sync_completions_no_stack_overflow");
+  expect(loop.run(drain(int(deep))) == long(deep) * (deep - 1) / 2, "generator_million_sync_yields");
+  counted::reset();
+  int got = 0;
+  loop.run(take_first(got));
+  expect(got == 1 && counted::alive() == 0, "generator_early_destroy_destroys_locals");
+}
+
+// ---- structured concurrency (Trio nurseries, Kotlin scopes) ----
+
+task<void> fail_after(std::chrono::milliseconds d) {
+  co_await sleep(d);
+  throw std::runtime_error("a");
+}
+
+task<void> cleanup_on_cancel(bool& cleaned) {
+  bool stop = false;
+  try {
+    co_await sleep(1h);
+  } catch (const cancelled&) {
+    stop = true;
+  }
+  if (stop) {
+    co_await offload([] { std::this_thread::sleep_for(10ms); });  // cleanup that takes a while
+    cleaned = true;
+    throw cancelled{};
+  }
+}
+
+task<void> throw_cancelled() {
+  co_await sleep(1ms);
+  throw cancelled{};
+}
+
+task<void> nested(bool& seen) {
+  scope inner;
+  inner.spawn(catch_cancelled(wait_sleep(), seen));
+  co_await inner.join();
+}
+
+task<void> fail_while_cancelled() {
+  try {
+    co_await sleep(1h);
+  } catch (const cancelled&) {
+  }
+  throw std::runtime_error("b");
+}
+
+void structured() {
+  event_loop loop;
+  {
+    bool cleaned = false;
+    scope s;
+    s.spawn(fail_after(1ms));
+    s.spawn(cleanup_on_cancel(cleaned));
+    std::string what;
+    try {
+      loop.run(s.join());
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+    }
+    expect(what == "a" && cleaned && s.active() == 0,
+           "child_failure_cancels_siblings_and_parent_waits: first failure out, sibling's cleanup done first");
+  }
+  {
+    scope s;
+    s.spawn(throw_cancelled());
+    s.spawn(sleep(2ms));
+    bool threw = false;
+    try {
+      loop.run(s.join());
+    } catch (...) {
+      threw = true;
+    }
+    expect(!threw, "cancelled_child_is_not_a_failure");
+  }
+  {
+    bool seen = false;
+    scope outer;
+    outer.spawn(nested(seen));
+    loop.run(sleep(2ms));
+    outer.request_stop();
+    try {
+      loop.run(outer.join());
+    } catch (...) {
+    }
+    expect(seen && outer.active() == 0, "outer_cancel_reaches_nested_scope");
+  }
+  {
+    scope s;
+    s.spawn(fail_after(1ms));
+    s.spawn(fail_while_cancelled());
+    std::string what;
+    int caught = 0;
+    try {
+      loop.run(s.join());
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+      ++caught;
+    }
+    expect(caught == 1 && what == "a", std::format("failure_during_cancellation_reported_once: '{}'", what));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -134,5 +518,20 @@ int main() {
   yield_interleaves();
   busy_loop_with_yield_lets_timers_run();
   ready_awaits_are_cancellation_points();
+  matrix_case("sleep", [](fixture&) { return wait_sleep(); });
+  matrix_case("event_wait", [](fixture& f) { return wait_event(f.ev); });
+  matrix_case("event_wait_timeout", [](fixture& f) { return wait_event_for(f.ev); });
+  matrix_case("mutex_lock", [](fixture& f) { return wait_lock(f.m); });
+  matrix_case("mutex_lock_for", [](fixture& f) { return wait_lock_for(f.m); });
+  matrix_case("semaphore_acquire", [](fixture& f) { return wait_acquire(f.sem); });
+  matrix_case("channel_send", [](fixture& f) { return wait_send(f.full); });
+  matrix_case("channel_recv", [](fixture& f) { return wait_recv(f.empty); });
+  matrix_case("scope_join", [](fixture& f) { return wait_join(f.inner); });
+  matrix_case("generator_next", [](fixture&) { return wait_next(); });
+  socket_case();
+  on_shard_case();
+  complete_and_cancel_same_turn();
+  lifetime();
+  structured();
   return finish();
 }
