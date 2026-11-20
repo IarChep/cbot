@@ -90,6 +90,15 @@ task<void> timers_fire(long n) {
   co_await s.join();
 }
 
+task<int> ready_value() { co_return 1; }
+
+// the success path of timeout(): the operation wins, the deadline is dropped
+task<void> timeouts(long n) {
+  long sum = 0;
+  for (long i = 0; i < n; ++i) sum += co_await timeout(std::chrono::hours(1), ready_value());
+  if (sum != n) throw std::runtime_error("timeout: wrong sum");
+}
+
 task<void> mutex_uncontended(long n) {
   async_mutex m;
   for (long i = 0; i < n; ++i) {
@@ -132,6 +141,7 @@ int main(int argc, char** argv) {
   timed("channel<long>(64) send+recv", 1'000'000 * scale, channel_flow);
   timed("timer: sleep + cancel", 200'000 * scale, timers);
   timed("timer: sleep 1 ms, fires", 200'000 * scale, timers_fire);
+  timed("timeout(1h, ready value)", 200'000 * scale, timeouts);
   timed("async_mutex lock+unlock", 10'000'000 * scale, mutex_uncontended);
   {
     long n = 200'000 * scale;

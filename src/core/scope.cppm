@@ -92,6 +92,15 @@ struct timeout_error : std::exception {
 
 namespace cbot::detail {
 
+// Drops a timer when it goes (a fired or unknown id is ignored). Loop thread.
+struct timer_guard {
+  event_loop& loop;
+  timer_id id;
+  timer_guard(event_loop& l, timer_id i) noexcept : loop(l), id(i) {}
+  timer_guard(const timer_guard&) = delete;
+  ~timer_guard() { loop.cancel_timer(id); }
+};
+
 // A task<void> result is std::monostate.
 template <class T>
 using slot = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
@@ -200,12 +209,26 @@ task<std::variant<detail::slot<T>...>> when_any(task<T>... ts) {
   co_return std::move(*st.value);
 }
 
-// `t`, or timeout_error once `d` has passed (`t` is then cancelled and awaited).
+// `t`, or timeout_error once `d` has passed (`t` is then cancelled and awaited; if it still
+// produces a value, that value is returned). The fast path only arms and drops a timer: no
+// cancelled sleep, no exception.
 template <class T>
 task<T> timeout(std::chrono::milliseconds d, task<T> t) {
-  auto r = co_await when_any(std::move(t), sleep(d));
-  if (r.index() == 1) throw timeout_error{};
-  if constexpr (!std::is_void_v<T>) co_return std::move(std::get<0>(r));
+  std::optional<detail::slot<T>> out;
+  bool expired = false;
+  scope s;
+  s.spawn(detail::fill(std::move(t), out));
+  auto& loop = event_loop::current();
+  detail::timer_guard deadline{loop, loop.add_timer(loop.now() + d, [&expired, &s] {
+                                       expired = true;
+                                       s.request_stop();
+                                     })};
+  co_await s.join();  // rethrows t's failure; a cancelled caller cancels t and gets cancelled
+  if (!out) {
+    if (expired) throw timeout_error{};
+    throw cancelled{};
+  }
+  if constexpr (!std::is_void_v<T>) co_return std::move(*out);
 }
 
 // Phase-3 name of when_all, kept for the public API.

@@ -5,15 +5,6 @@ import cbot.log;
 namespace cbot {
 
 namespace {
-bool is_cancelled(std::exception_ptr e) {
-  try {
-    std::rethrow_exception(e);
-  } catch (const cancelled&) {
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
 }  // namespace
 
 struct scope::join_awaiter {
@@ -48,11 +39,7 @@ scope::scope(errors e) : policy_(e) {
   set_.on_error = [this](std::exception_ptr ex) {
     if (is_cancelled(ex)) return;
     if (policy_ == errors::log) {
-      try {
-        std::rethrow_exception(ex);
-      } catch (...) {
-        log::exception(std::current_exception());
-      }
+      log::exception(ex);
       return;
     }
     if (!first_) {

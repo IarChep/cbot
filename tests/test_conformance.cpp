@@ -547,6 +547,23 @@ void io_not_starved_by_busy_queue() {
   expect(ms < 100, std::format("io_not_starved_by_busy_queue: read after {} ms", ms));
 }
 
+// ---- task 7: timeout() on its fast path ----
+
+task<int> five() { co_return 5; }
+
+void timeout_fast_value_leaves_no_timer() {
+  long frames = live_frames();
+  event_loop loop;
+  loop.use_manual_time();
+  int v = 0;
+  scope s(scope::errors::log);
+  s.spawn([](int& out) -> task<void> { out = co_await timeout(1h, five()); }(v));
+  loop.advance(0ms);
+  loop.advance(2h);  // a deadline left behind would fire now, into a finished frame
+  expect(v == 5 && s.active() == 0, "timeout_fast_value_leaves_no_timer: value");
+  if (frames >= 0) expect(live_frames() == frames, "timeout_fast_value_leaves_no_timer: no frame left");
+}
+
 }  // namespace
 
 int main() {
@@ -570,5 +587,6 @@ int main() {
   lifetime();
   structured();
   io_not_starved_by_busy_queue();
+  timeout_fast_value_leaves_no_timer();
   return finish();
 }

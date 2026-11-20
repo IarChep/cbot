@@ -25,16 +25,6 @@ struct shard_binding {
   shard_binding& operator=(const shard_binding&) = delete;
 };
 
-bool is_cancelled(const std::exception_ptr& e) {
-  try {
-    std::rethrow_exception(e);
-  } catch (const cancelled&) {
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
 }  // namespace
 
 std::size_t shard_id() noexcept { return t_shard; }

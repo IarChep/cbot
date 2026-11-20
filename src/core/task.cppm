@@ -14,6 +14,9 @@ struct cancelled : std::exception {
   const char* what() const noexcept override { return "cancelled"; }
 };
 
+// Whether `e` holds cancelled (no rethrow: a cancellation passes many levels on shutdown).
+inline bool is_cancelled(const std::exception_ptr& e) noexcept { return std::exception_ptr_cast<cancelled>(e) != nullptr; }
+
 namespace detail {
 
 // Frame allocation goes through these (core/task.cpp), so the live-frame counter is compiled into one

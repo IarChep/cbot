@@ -30,7 +30,20 @@ struct child {
   std::coroutine_handle<promise_type> h;
 };
 
-child drive_child(task<void> t) { co_await std::move(t); }
+// Awaits the task and hands its exception to the child's promise without rethrowing it: a cancelled
+// child would otherwise throw once more on its way to the set.
+struct take_outcome {
+  task<void>& t;
+  std::exception_ptr* slot = nullptr;
+  bool await_ready() const noexcept { return false; }
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<child::promise_type> h) noexcept {
+    slot = &h.promise().exc;
+    return t.await_suspend(h);  // continuation and stop token, as co_await t would
+  }
+  void await_resume() noexcept { *slot = std::exchange(t.handle().promise().exc, nullptr); }
+};
+
+child drive_child(task<void> t) { co_await take_outcome{t}; }
 
 // sleep(): a timer, or a stop request, whichever comes first.
 struct sleep_awaiter {
@@ -74,12 +87,7 @@ struct sleep_awaiter {
 };
 
 void log_unless_cancelled(std::exception_ptr e) {
-  try {
-    std::rethrow_exception(e);
-  } catch (const cancelled&) {
-  } catch (...) {
-    log::exception(std::current_exception());
-  }
+  if (!is_cancelled(e)) log::exception(e);
 }
 
 }  // namespace
@@ -330,9 +338,7 @@ void event_loop::turn(std::chrono::milliseconds wait) {
   if (!inbox_.empty() && wait.count() != 0) {
     if (idle_poll_.count() > 0)
       for (auto until = clock::now() + idle_poll_; !inbox_pending() && clock::now() < until;) {
-#if defined(__x86_64__) || defined(__i386__)
-        __builtin_ia32_pause();
-#endif
+        std::this_thread::yield();  // not a pure spin: on a shared or oversubscribed CPU the peer must run
       }
     // announce the sleep, then look again: a producer either sees the flag or we see its job
     sleeping_.store(true, std::memory_order_seq_cst);

@@ -14,16 +14,6 @@ namespace {
 // gets its address as a number (on_shard rejects pointers).
 sql_store& at(std::uintptr_t p) { return *reinterpret_cast<sql_store*>(p); }
 
-bool is_cancelled(const std::exception_ptr& e) {
-  try {
-    std::rethrow_exception(e);
-  } catch (const cancelled&) {
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
 std::uint64_t next_tx_id() {
   static std::atomic<std::uint64_t> next{1};
   return next.fetch_add(1, std::memory_order_relaxed);

@@ -139,15 +139,6 @@ struct bot::shard_parts {
 };
 
 namespace {
-bool is_cancellation(const std::exception_ptr& e) {
-  try {
-    std::rethrow_exception(e);
-  } catch (const cancelled&) {
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
 }  // namespace
 
 task<void> bot::serve(impl& p, std::size_t i) {
@@ -160,7 +151,7 @@ task<void> bot::serve(impl& p, std::size_t i) {
     failure = std::current_exception();
   }
   if (failure) {
-    if (!is_cancellation(failure)) shards::current()->stop();  // a shard that cannot start would leave the others waiting
+    if (!is_cancelled(failure)) shards::current()->stop();  // a shard that cannot start would leave the others waiting
     // cancelled handlers and jobs unwind now, while the storage is still open
     try {
       if (s.disp) co_await s.disp->close(std::chrono::milliseconds(0));
