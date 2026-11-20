@@ -582,6 +582,96 @@ void timeout_fast_value_leaves_no_timer() {
   if (frames >= 0) expect(live_frames() == frames, "timeout_fast_value_leaves_no_timer: no frame left");
 }
 
+// ---- stopped plan, task 5: timeout() on its slow paths ----
+
+// The deadline passes while the operation waits in each primitive: timeout_error, the primitive
+// works afterwards, no frame is left.
+template <class Make>
+void timeout_case(std::string_view name, Make make) {
+  long frames = live_frames();
+  {
+    event_loop loop;
+    fixture f;
+    loop.run(f.full.send(1));
+    loop.run(hold(f.m));
+    f.inner.spawn(wait_sleep());
+    expect_throws<timeout_error>([&] { loop.run(timeout(5ms, make(f))); }, std::format("timeout_expires_in_{}", name));
+    std::string failures;
+    loop.run(health_check(f, failures));
+    expect(failures.empty(), std::format("timeout_expires_in_{}: primitives intact after ({})", name, failures));
+  }
+  if (frames >= 0) expect(live_frames() == frames, std::format("timeout_expires_in_{}: no frame left", name));
+}
+
+void timeout_expires_in_socket() {
+  event_loop loop;
+  auto listener = net::tcp_listener::bind("127.0.0.1", 0);
+  auto client = loop.run(net::tcp_socket::connect("127.0.0.1", listener.port()));
+  auto server = loop.run(listener.accept());
+  expect_throws<timeout_error>([&] { loop.run(timeout(5ms, wait_read(server))); }, "timeout_expires_in_socket_read");
+  loop.run(client.write_all("x"));
+  std::array<char, 4> buf{};
+  auto n = loop.run(server.read(buf));
+  expect(n == 1 && buf[0] == 'x', "timeout_expires_in_socket_read: the socket reads again");
+}
+
+task<void> timeout_on_shard_body(std::size_t i, int& outcome) {
+  if (i != 0) co_return;
+  try {
+    (void)co_await timeout(5ms, on_shard(1, [](int v) { return slow_remote(v); }, 5));
+  } catch (const timeout_error&) {
+    outcome = 1;
+  }
+  if (co_await on_shard(1, [](int v) { return slow_remote(v); }, 9) == 9) outcome += 10;
+}
+
+void timeout_expires_in_on_shard() {
+  shards rt({.threads = 2});
+  int outcome = 0;
+  rt.run<void>([&](std::size_t i) { return timeout_on_shard_body(i, outcome); });
+  expect(outcome == 11, std::format("timeout_expires_in_on_shard: timeout_error, the next call works ({})", outcome));
+}
+
+task<void> forever_task() { co_await sleep(1h); }
+
+task<void> timeout_caller(std::optional<bool>& out) { out = co_await stopped_as_optional(timeout(1h, forever_task())); }
+
+void timeout_caller_stopped() {
+  event_loop loop;
+  std::optional<bool> out;
+  scope s(scope::errors::log);
+  s.spawn(timeout_caller(out));
+  loop.run(sleep(1ms));
+  s.request_stop();
+  loop.run(s.join());
+  expect(out == false, "timeout_caller_stopped: the caller is stopped, not timed out");
+}
+
+long g_tick_ms = -1;
+task<void> tick_after(std::chrono::milliseconds d) {
+  auto t0 = std::chrono::steady_clock::now();
+  co_await sleep(d);
+  g_tick_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void timeout_over_offload_does_not_block() {
+  event_loop loop;
+  scope s(scope::errors::log);
+  s.spawn(tick_after(20ms));
+  auto t0 = std::chrono::steady_clock::now();
+  // offload cannot be stopped: the job runs to its end and its value is returned (as Trio's
+  // fail_after when the operation completes anyway); what matters is that the loop is not blocked
+  auto v = loop.run(timeout(10ms, offload([] {
+    std::this_thread::sleep_for(200ms);
+    return 4;
+  })));
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  loop.run(s.join());
+  expect(g_tick_ms >= 0 && g_tick_ms < 100,
+         std::format("timeout_over_offload_does_not_block: a 20 ms sleep took {} ms (the loop was free)", g_tick_ms));
+  expect(v == 4 && ms >= 150, std::format("timeout_over_offload_does_not_block: the job's value after the job ({} ms)", ms));
+}
+
 }  // namespace
 
 int main() {
@@ -607,5 +697,15 @@ int main() {
   io_not_starved_by_busy_queue();
   io_not_starved_by_wide_batch();
   timeout_fast_value_leaves_no_timer();
+  timeout_case("sleep", [](fixture&) { return wait_sleep(); });
+  timeout_case("event", [](fixture& f) { return wait_event(f.ev); });
+  timeout_case("mutex", [](fixture& f) { return wait_lock(f.m); });
+  timeout_case("semaphore", [](fixture& f) { return wait_acquire(f.sem); });
+  timeout_case("channel_send", [](fixture& f) { return wait_send(f.full); });
+  timeout_case("channel_recv", [](fixture& f) { return wait_recv(f.empty); });
+  timeout_expires_in_socket();
+  timeout_expires_in_on_shard();
+  timeout_caller_stopped();
+  timeout_over_offload_does_not_block();
   return finish();
 }

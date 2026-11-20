@@ -102,31 +102,12 @@ struct timeout_error : std::exception {
 
 namespace cbot::detail {
 
-// Drops a timer when it goes (a fired or unknown id is ignored). Loop thread.
-struct timer_guard {
-  event_loop& loop;
-  timer_id id;
-  timer_guard(event_loop& l, timer_id i) noexcept : loop(l), id(i) {}
-  timer_guard(const timer_guard&) = delete;
-  ~timer_guard() { loop.cancel_timer(id); }
-};
-
 // A task<void> result is std::monostate.
 template <class T>
 using slot = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
 
-// timeout child: stores the result; a failure goes to the scope; a stop leaves `out` empty.
-template <class T>
-task<void> fill(task<T> t, std::optional<slot<T>>& out) {
-  if constexpr (std::is_void_v<T>) {
-    co_await std::move(t);
-    out.emplace();
-  } else {
-    out.emplace(co_await std::move(t));
-  }
-}
-
-// when_all child: as fill(), and a stopped child stops the others (P2300 when_all).
+// when_all child: stores the result; a failure goes to the scope, which stops the rest; a stopped
+// child stops the others (P2300 when_all).
 template <class T>
 task<void> fill_all(task<T> t, std::optional<slot<T>>& out, scope& s) {
   if constexpr (std::is_void_v<T>) {
@@ -235,26 +216,92 @@ task<std::variant<detail::slot<T>...>> when_any(task<T>... ts) {
   co_return std::move(*st.value);
 }
 
-// `t`, or timeout_error once `d` has passed (`t` is then stopped and awaited; if it still produces
-// a value, that value is returned). A stopped caller stops `t` and is stopped after it. The fast
-// path only arms and drops a timer.
+namespace detail {
+
+// timeout(d, t) as an awaiter (no frame, no scope). `t` starts right in await_suspend, with its own
+// stop source. If it completes there, that is all: no timer, no registration (Tokio's timeout polls
+// the operation first too). If it suspends, a timer is armed and a stop of the caller is forwarded
+// to `t`'s source. On the deadline `t` is asked to stop, not destroyed: a frame destroyed while it
+// waits in offload would block the shard until the job ends.
 template <class T>
-task<T> timeout(std::chrono::milliseconds d, task<T> t) {
-  std::optional<detail::slot<T>> out;
-  bool expired = false;
-  scope s;
-  s.spawn(detail::fill(std::move(t), out));
-  auto& loop = event_loop::current();
-  detail::timer_guard deadline{loop, loop.add_timer(loop.now() + d, [&expired, &s] {
-                                       expired = true;
-                                       s.request_stop();
-                                     })};
-  co_await s.join();  // rethrows t's failure; a stopped caller stops t and is stopped there
-  if (!out) {
-    if (expired) throw timeout_error{};
-    co_await just_stopped();  // `t` stopped itself
+class [[nodiscard]] timeout_awaiter {
+ public:
+  timeout_awaiter(std::chrono::milliseconds d, task<T> t) noexcept : d_(d), t_(std::move(t)) {}
+  timeout_awaiter(timeout_awaiter&& o) noexcept : d_(o.d_), t_(std::move(o.t_)) {}  // before the await only
+  timeout_awaiter& operator=(timeout_awaiter&&) = delete;
+  ~timeout_awaiter() {
+    if (!h_ || resumed_) return;  // destroyed while suspended here (its chain was stopped, or torn down)
+    auto& loop = event_loop::current();
+    if (armed_ && !expired_) loop.cancel_timer(timer_);
+    if (t_.handle().promise().stopped) loop.unschedule(h_);  // the deadline queued the caller
   }
-  if constexpr (!std::is_void_v<T>) co_return std::move(*out);
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> hh) {
+    if (stop_requested(hh)) {  // a stopped caller does not start `t`
+      auto r = stopped_unwind(base_of(hh));
+      return r ? r : std::noop_coroutine();
+    }
+    h_ = hh;
+    auto& p = t_.handle().promise();
+    p.stop = src_.get_token();
+    p.parent = base_of(hh);
+    p.continuation = std::noop_coroutine();
+    p.intercept = true;  // while it runs here, a stop of `t` (it stops itself) lands on `t`
+    t_.handle().resume();
+    if (p.stopped) {  // it stopped itself: the caller stops too
+      auto r = stopped_unwind(base_of(hh));
+      return r ? r : std::noop_coroutine();
+    }
+    if (t_.handle().done()) return hh;  // the fast path: done, nothing armed
+    p.intercept = false;  // from now on a stop goes up through the caller, as for any await
+    p.continuation = hh;
+    auto& loop = event_loop::current();
+    timer_ = loop.add_timer(loop.now() + d_, [this] { expire(); });
+    armed_ = true;
+    if (auto tok = token_of(hh); tok.stop_possible()) link_.emplace(tok, forward{&src_});
+    return std::noop_coroutine();
+  }
+  T await_resume() {
+    resumed_ = true;
+    link_.reset();
+    auto& p = t_.handle().promise();
+    if (armed_ && !expired_) event_loop::current().cancel_timer(timer_);
+    if (p.stopped) throw timeout_error{};  // only the deadline intercepts a stop after the start
+    return t_.await_resume();
+  }
+
+ private:
+  struct forward {
+    stop_source* s;
+    void operator()() noexcept { s->request_stop(); }
+  };
+  void expire() noexcept {
+    expired_ = true;
+    t_.handle().promise().intercept = true;  // the stop it asks for lands here, not at the caller's
+    src_.request_stop();
+  }
+
+  std::chrono::milliseconds d_;
+  stop_source src_;  // declared before t_: t_'s frames hold its token and callbacks
+  task<T> t_;
+  std::coroutine_handle<> h_;
+  timer_id timer_ = 0;
+  bool armed_ = false;
+  bool expired_ = false;
+  bool resumed_ = false;
+  std::optional<stop_callback<forward>> link_;  // the caller's token -> src_
+};
+
+}  // namespace detail
+
+// co_await timeout(d, t): `t`'s value, or timeout_error once `d` has passed (`t` is then asked to
+// stop; if it still produces a value, that value is returned, as Trio's fail_after; a wait that
+// cannot be stopped, such as offload, runs to its end first). A stopped caller stops `t` and is
+// stopped with it. An awaiter: no coroutine frame; if `t` completes at once, no timer either.
+template <class T>
+detail::timeout_awaiter<T> timeout(std::chrono::milliseconds d, task<T> t) noexcept {
+  return detail::timeout_awaiter<T>(d, std::move(t));
 }
 
 // The combinators take awaiters (sleep(), event::wait()) as well as tasks: when_any(t, sleep(d)).
