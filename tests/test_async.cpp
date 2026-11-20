@@ -189,14 +189,7 @@ int main() {
       co_await sleep(1ms);
       throw std::runtime_error("boom");
     };
-    auto late = [&]() -> task<void> {
-      try {
-        co_await sleep(20ms);
-      } catch (const cancelled&) {
-        second_unwound = true;
-        throw;
-      }
-    };
+    auto late = [&]() -> task<void> { return stop_seen(sleep(20ms), second_unwound); };
     expect_throws<std::runtime_error>([&] { loop.run(all(boom(), late())); }, "all: rethrows");
     expect(second_unwound, "all: cancels the rest and waits for them before rethrowing");
 

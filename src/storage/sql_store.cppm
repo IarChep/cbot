@@ -65,7 +65,7 @@ class sql_store final : public sql_database, public kv_store {
   task<lease> acquire();
   task<sql_result> run(std::string sql, std::vector<sql_value> params);  // caller holds the lease
   task<void> purge_expired();
-  task<void> purge_loop();  // every 60 s, in purge_
+  task<void> purge_loop();  // every 60 s, in tasks_
 
   // KV statements; the caller holds the lease (directly or through a transaction)
   task<std::optional<std::string>> kv_get(std::string key);
@@ -78,7 +78,10 @@ class sql_store final : public sql_database, public kv_store {
   async_mutex conn_;  // FIFO: a released lease goes to exactly one waiter
   std::unordered_map<std::uint64_t, lease> open_tx_;  // begin_tx .. end_tx: each holds the lease
   std::unordered_set<std::uint64_t> ended_early_;     // end_tx came before its begin_tx finished
-  scope purge_{scope::errors::log};  // last member: its task goes first, while the connection is still there
+  struct tx_guard;
+  // The purge loop and the ROLLBACK of stopped transactions. Last member: its tasks go first, while
+  // the connection is still there.
+  scope tasks_{scope::errors::log};
 };
 
 }  // namespace cbot::storage

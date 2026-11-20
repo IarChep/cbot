@@ -9,7 +9,10 @@ class task;
 // Live task frames when built with CBOT_COUNT_FRAMES (debug presets), else -1.
 long live_frames() noexcept;
 
-// Thrown out of an await when the waiting coroutine's scope was asked to stop (scope::request_stop).
+// Cancellation is not an exception inside coroutines: a stopped coroutine is never resumed, the
+// stop goes up to the nearest interception point (stopped_as_optional, a scope's child, loop.run,
+// shards::run) and the frames in between are destroyed (P2300 set_stopped, P3552). Only the
+// synchronous boundaries, event_loop::run and shards::run, report a stopped task by throwing this.
 struct cancelled : std::exception {
   const char* what() const noexcept override { return "cancelled"; }
 };
@@ -24,6 +27,11 @@ namespace detail {
 void* frame_alloc(std::size_t n);
 void frame_free(void* p, std::size_t n) noexcept;
 
+struct promise_base;
+// From `p` up the awaiting chain to the nearest interception point: marks it stopped and returns
+// the coroutine to resume there (null if it was already stopped). None at all: std::terminate.
+std::coroutine_handle<> stopped_unwind(promise_base* p) noexcept;
+
 struct promise_base {
   static void* operator new(std::size_t n) { return frame_alloc(n); }
   static void operator delete(void* p, std::size_t n) noexcept { frame_free(p, n); }
@@ -31,6 +39,13 @@ struct promise_base {
   std::coroutine_handle<> continuation = std::noop_coroutine();
   std::exception_ptr exc;
   std::stop_token stop;  // the scope's; inherited from the awaiting coroutine when not set
+  promise_base* parent = nullptr;  // the awaiting coroutine (a cbot one), while awaited
+  // An interception point awaits this coroutine: a stop of the chain below lands here, `stopped`
+  // is set and `continuation` (the interception point) is resumed instead of this coroutine.
+  bool intercept = false;
+  bool stopped = false;
+  bool shielded = false;     // starts even after a stop request (scope::join)
+  bool unstoppable = false;  // ...and does not take the awaiting coroutine's stop token
 
   std::suspend_always initial_suspend() noexcept { return {}; }
 
@@ -96,7 +111,15 @@ class [[nodiscard]] task {
     auto& p = h_.promise();
     p.continuation = awaiter;
     if constexpr (requires { awaiter.promise().stop; })
-      if (!p.stop.stop_possible()) p.stop = awaiter.promise().stop;  // cancellation flows down the chain
+      if (!p.unstoppable && !p.stop.stop_possible()) p.stop = awaiter.promise().stop;  // flows down the chain
+    if constexpr (std::derived_from<P, detail::promise_base>) {
+      p.parent = &awaiter.promise();
+      // a stopped coroutine does not start new work (as exec::task in stdexec): it stops right here
+      if (!p.shielded && awaiter.promise().stop.stop_requested()) {
+        auto r = detail::stopped_unwind(&awaiter.promise());
+        return r ? r : std::noop_coroutine();
+      }
+    }
     return h_;
   }
   // Scopes give their children the scope's token before starting them.
@@ -112,6 +135,23 @@ class [[nodiscard]] task {
 };
 
 namespace detail {
+// Starts even after a stop request, for an await that must run while stopping (joining children).
+// Its own waits still see the stop.
+template <class T>
+task<T> shield(task<T> t) noexcept {
+  t.handle().promise().shielded = true;
+  return t;
+}
+
+// Starts even after a stop request and never sees one (Trio's shielded scope, Kotlin's
+// NonCancellable): for cleanup that must finish, such as a ROLLBACK or closing a dispatcher.
+template <class T>
+task<T> unstoppable(task<T> t) noexcept {
+  t.handle().promise().shielded = true;
+  t.handle().promise().unstoppable = true;
+  return t;
+}
+
 template <class T>
 task<T> promise<T>::get_return_object() noexcept {
   return task<T>(std::coroutine_handle<promise<T>>::from_promise(*this));
@@ -124,6 +164,26 @@ inline task<void> promise<void>::get_return_object() noexcept {
 // ---- cancellation helpers for awaiters ------------------------------------------------------
 
 namespace detail {
+
+// The cbot promise behind `h`, or nullptr for other coroutine types.
+template <class P>
+promise_base* base_of(std::coroutine_handle<P> h) noexcept {
+  if constexpr (std::derived_from<P, promise_base>)
+    return &h.promise();
+  else
+    return nullptr;
+}
+
+// co_await just_stopped(): ends the calling coroutine as stopped.
+struct just_stopped_awaiter {
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    auto r = stopped_unwind(base_of(h));
+    return r ? r : std::noop_coroutine();
+  }
+  void await_resume() noexcept {}  // never resumed
+};
 
 // The stop token of the coroutine behind `h` (empty for foreign coroutine types).
 template <class P>
@@ -165,6 +225,9 @@ struct stop_token_awaiter {
 };
 
 }  // namespace detail
+
+// co_await just_stopped(): the calling coroutine completes as stopped (it is never resumed).
+inline detail::just_stopped_awaiter just_stopped() noexcept { return {}; }
 
 // co_await this_stop_token(): the calling coroutine's stop token.
 inline detail::stop_token_awaiter this_stop_token() noexcept { return {}; }

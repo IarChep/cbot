@@ -176,6 +176,28 @@ cbot::task<void> memory_sql_suite(std::size_t i) {
   t0 = std::chrono::steady_clock::now();
   after = rows_since(t0, (co_await g_db0->one<std::int64_t>("SELECT count(*) FROM t")).value_or(-1), fast);
   expect(after == 1 && fast, std::format("memory SQL: a cancelled tx on shard 1 rolls back ({} rows) and frees the connection", after));
+
+  // stopped while its BEGIN waits for the connection (shard 0 holds it in a transaction): the
+  // rollback overtakes BEGIN and the connection is free afterwards
+  scope holder(scope::errors::log);
+  holder.spawn(g_db0->tx([](storage::database& t) -> cbot::task<void> {
+    co_await t.exec("INSERT INTO t VALUES(4)");
+    co_await sleep(std::chrono::milliseconds(100));
+    co_await t.exec("DELETE FROM t WHERE x = 4");
+  }));
+  co_await sleep(std::chrono::milliseconds(5));
+  co_await on_shard(1, []() -> cbot::task<void> {
+    auto db = storage::shard_view(*g_db0);
+    scope s(scope::errors::log);
+    s.spawn(db.tx([](storage::database& t) -> cbot::task<void> { co_await t.exec("INSERT INTO t VALUES(5)"); }));
+    co_await sleep(std::chrono::milliseconds(20));  // its begin_tx waits on shard 0
+    s.request_stop();
+    co_await s.join();
+  });
+  co_await holder.join();
+  t0 = std::chrono::steady_clock::now();
+  after = rows_since(t0, (co_await g_db0->one<std::int64_t>("SELECT count(*) FROM t")).value_or(-1), fast);
+  expect(after == 1 && fast, std::format("memory SQL: stopped during BEGIN, the connection is free after ({} rows)", after));
   expect(co_await g_db0->incr("k") == 1 && co_await on_shard(2, []() -> cbot::task<std::int64_t> {
            auto db = storage::shard_view(*g_db0);
            co_return co_await db.incr("k");
@@ -220,6 +242,29 @@ int main() {
   {
     auto mem_db = loop.run(storage::open_sqlite(":memory:"));
     loop.run(check_kv(*mem_db, "sqlite :memory:"));
+  }
+  {  // tx_body_stopped_rolls_back: a stopped body must not leave BEGIN open on the connection
+    auto db = loop.run(storage::open_sqlite(":memory:"));
+    loop.run(db->query("CREATE TABLE r(x INTEGER)"));
+    {
+      scope s(scope::errors::log);
+      s.spawn(db->transaction([](storage::sql_database& t) -> task<void> {
+        co_await t.query("INSERT INTO r VALUES(1)");
+        co_await sleep(std::chrono::hours(1));
+      }));
+      loop.run(sleep(std::chrono::milliseconds(20)));
+      s.request_stop();
+      loop.run(s.join());
+    }
+    loop.run(sleep(std::chrono::milliseconds(20)));  // the ROLLBACK runs in the store's scope
+    bool committed = false;
+    loop.run(db->transaction([&committed](storage::sql_database& t) -> task<void> {  // BEGIN must work
+      co_await t.query("INSERT INTO r VALUES(2)");
+      committed = true;
+    }));
+    auto rows = loop.run(db->query("SELECT x FROM r")).rows;
+    expect(committed && rows.size() == 1 && std::get<std::int64_t>(rows[0][0]) == 2,
+           std::format("tx_body_stopped_rolls_back: {} row(s) left", rows.size()));
   }
   {  // spec H.2: the purge loop lives in the store's own scope and ends with the store
     long before = live_frames();

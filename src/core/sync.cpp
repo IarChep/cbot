@@ -7,17 +7,18 @@ struct event::awaiter {
   event& ev;
   waiter w;
   std::chrono::milliseconds timeout{-1};
+  detail::promise_base* p = nullptr;
   bool timed_out = false;
-  bool cancelled = false;
+  bool stopped = false;  // never resumed: the chain is destroyed by its interception point
   bool resumed = false;
   detail::stop_registration<awaiter> stop;
 
   // a frame destroyed while suspended here must not leave a waiter, a timer or a queued resume behind
   ~awaiter() {
-    if (!w.h || resumed) return;
+    if (!w.h || resumed || stopped) return;
     auto& loop = event_loop::current();
-    if (w.fired || cancelled) {
-      loop.unschedule(w.h);  // set() or a stop already queued the resume
+    if (w.fired) {
+      loop.unschedule(w.h);  // set() already queued the resume
       return;
     }
     std::erase(ev.waiters_, &w);
@@ -27,11 +28,14 @@ struct event::awaiter {
   template <class P>
   bool await_suspend(std::coroutine_handle<P> h) {
     if (detail::stop_requested(h)) {
-      cancelled = true;
-      return false;
+      w.h = h;
+      stopped = true;
+      detail::schedule_stopped(detail::base_of(h));
+      return true;
     }
     if (ev.set_) return false;
     w.h = h;
+    p = detail::base_of(h);
     ev.waiters_.push_back(&w);
     if (timeout.count() >= 0) {
       auto& loop = event_loop::current();
@@ -45,17 +49,16 @@ struct event::awaiter {
     return true;
   }
   void on_stop() noexcept {
-    if (w.fired || timed_out || cancelled) return;
+    if (w.fired || timed_out || stopped) return;
     auto& loop = event_loop::current();
     std::erase(ev.waiters_, &w);
     if (w.timer) loop.cancel_timer(w.timer);
-    cancelled = true;
-    loop.schedule(w.h);
+    stopped = true;
+    detail::schedule_stopped(p);
   }
-  bool await_resume() {
+  bool await_resume() noexcept {
     resumed = true;
     stop.reset();
-    if (cancelled) throw cbot::cancelled{};
     return ev.set_ || w.fired;
   }
 };

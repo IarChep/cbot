@@ -239,8 +239,6 @@ task<void> router::report(context& ctx, std::exception_ptr e) {
     std::rethrow_exception(e);
   } catch (const dialog_cancelled&) {
     co_return;  // a dialog that ended without an answer is not a failure
-  } catch (const cancelled&) {
-    throw;  // shutting down: not a handler failure, nothing to report or answer
   } catch (...) {
   }
   if (!on_error_) {

@@ -16,17 +16,19 @@ struct remind {
 };
 struct job_owner_t {};
 
+task<void> read_nothing(net::tcp_socket& s, std::atomic<bool>& reading) {
+  std::array<char, 8> buf{};
+  reading = true;
+  co_await s.read(buf);  // nothing is ever written
+}
+
 task<void> wait_read(std::atomic<bool>& cancelled_seen, std::atomic<bool>& reading) {
   auto listener = net::tcp_listener::bind("127.0.0.1", 0);
   auto client = co_await net::tcp_socket::connect("127.0.0.1", listener.port());
   auto server = co_await listener.accept();
-  std::array<char, 8> buf{};
-  try {
-    reading = true;
-    co_await server.read(buf);  // nothing is ever written
-  } catch (const cancelled&) {
+  if (!co_await stopped_as_optional(read_nothing(server, reading))) {
     cancelled_seen = true;
-    throw;
+    co_await just_stopped();
   }
 }
 
@@ -113,11 +115,9 @@ int main() {
         }
       });
       bot.routes().command("nap", [&](context&) -> task<> {
-        try {
-          co_await cbot::sleep(1h);
-        } catch (const cancelled&) {
+        if (!co_await stopped_as_optional(cbot::sleep(1h))) {
           sleep_seen = true;
-          throw;
+          co_await just_stopped();
         }
       });
       bot.routes().command("read", [&](context&) { return wait_read(read_seen, reading); });

@@ -1,6 +1,7 @@
 export module cbot.testing;
 import std;
 import cbot.core.task;
+import cbot.core.loop;
 
 // module linkage (not internal) so exported templates may use them
 int g_checks = 0;
@@ -44,6 +45,18 @@ struct frame_check {
   }
 };
 frame_check g_frame_check;
+
+// Runs `t`; if it is stopped, records that in `seen` and passes the stop on (tests of "this wait was
+// cancelled": a stop is not an exception, so there is nothing to catch).
+export template <class T>
+cbot::task<T> stop_seen(cbot::task<T> t, bool& seen) {
+  auto r = co_await cbot::stopped_as_optional(std::move(t));
+  if (!r) {
+    seen = true;
+    co_await cbot::just_stopped();
+  }
+  if constexpr (!std::is_void_v<T>) co_return std::move(*r);
+}
 
 export int finish() {
   std::println(std::cerr, "{} checks, {} failed", g_checks, g_failures);

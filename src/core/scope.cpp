@@ -37,7 +37,6 @@ struct scope::join_awaiter {
 
 scope::scope(errors e) : policy_(e) {
   set_.on_error = [this](std::exception_ptr ex) {
-    if (is_cancelled(ex)) return;
     if (policy_ == errors::log) {
       log::exception(ex);
       return;
@@ -63,11 +62,13 @@ scope::~scope() {
 
 void scope::spawn(task<void> t) { set_.spawn(std::move(t)); }
 
-task<void> scope::join() {
+task<void> scope::join() { return detail::shield(join_body()); }
+
+task<void> scope::join_body() {
   bool joiner_cancelled = false;
   co_await join_awaiter{*this, joiner_cancelled};
   if (auto e = std::exchange(first_, nullptr)) std::rethrow_exception(e);
-  if (joiner_cancelled) throw cancelled{};
+  if (joiner_cancelled) co_await just_stopped();
 }
 
 }  // namespace cbot

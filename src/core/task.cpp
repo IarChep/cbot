@@ -36,6 +36,17 @@ void frame_free(void* p, std::size_t n) noexcept {
   ::operator delete(p, n);
 }
 
+std::coroutine_handle<> stopped_unwind(promise_base* p) noexcept {
+  for (; p; p = p->parent)
+    if (p->intercept) {
+      if (p->stopped) return {};
+      p->stopped = true;
+      return p->continuation;
+    }
+  std::println(std::cerr, "cbot: a stopped coroutine has no interception point (scope, stopped_as_optional, loop.run)");
+  std::terminate();
+}
+
 }  // namespace detail
 
 }  // namespace cbot

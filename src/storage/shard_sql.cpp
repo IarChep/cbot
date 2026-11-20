@@ -30,24 +30,32 @@ class shard0_sql final : public sql_database {
   }
 
   task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) override {
-    auto id = next_tx_id();
-    bool begun = false;
-    std::exception_ptr failure;
+    // Rolls back on shard 0 unless the transaction committed: a failing body, and a stopped one
+    // (its frame is destroyed, no code after the await runs). Posted, not awaited: it must reach
+    // shard 0 even from a stopped frame. A rollback that overtakes its BEGIN is handled by end_tx.
+    struct rollback_guard {
+      std::uintptr_t store;
+      std::uint64_t id;
+      bool armed = true;
+      ~rollback_guard() {
+        if (armed) post_to_shard(0, [](std::uintptr_t p, std::uint64_t i) { return at(p).end_tx(i, false); }, store, id);
+      }
+    };
+    rollback_guard guard{addr(), next_tx_id()};
+    if ((co_await this_stop_token()).stop_requested()) {  // stopped: on_shard below would not even start
+      guard.armed = false;
+      co_await just_stopped();
+    }
     try {
-      co_await on_shard(0, [](std::uintptr_t p, std::uint64_t i) { return at(p).begin_tx(i); }, addr(), id);
-      begun = true;
-      tx_view tx(*this, id);
-      co_await body(tx);
+      co_await on_shard(0, [](std::uintptr_t p, std::uint64_t i) { return at(p).begin_tx(i); }, addr(), guard.id);
     } catch (...) {
-      failure = std::current_exception();
+      guard.armed = false;  // BEGIN failed: nothing to roll back
+      throw;
     }
-    if (failure) {
-      // not cancellable (posted): a cancelled caller must not leave the connection leased
-      if (begun || is_cancelled(failure))
-        post_to_shard(0, [](std::uintptr_t p, std::uint64_t i) { return at(p).end_tx(i, false); }, addr(), id);
-      std::rethrow_exception(failure);
-    }
-    co_await on_shard(0, [](std::uintptr_t p, std::uint64_t i) { return at(p).end_tx(i, true); }, addr(), id);
+    tx_view tx(*this, guard.id);
+    co_await body(tx);
+    guard.armed = false;
+    co_await on_shard(0, [](std::uintptr_t p, std::uint64_t i) { return at(p).end_tx(i, true); }, addr(), guard.id);
   }
 
  private:

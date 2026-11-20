@@ -71,7 +71,7 @@ void shards::stop() noexcept {
 
 task<void> shards::runner(std::size_t i, body_fn& body, std::exception_ptr& err, event& finished) {
   try {
-    co_await body(i);
+    if (!co_await stopped_as_optional(body(i))) err = std::make_exception_ptr(cancelled{});
   } catch (...) {
     err = std::current_exception();
   }

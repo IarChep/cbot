@@ -119,7 +119,8 @@ class event_loop {
   event_loop& operator=(const event_loop&) = delete;
 
   // Runs until `t` completes (returns its result / rethrows) or stop() is called.
-  // Stopped early: void tasks just return, value tasks throw std::runtime_error.
+  // Stopped early: void tasks just return, value tasks throw std::runtime_error. A stopped `t`
+  // (cancelled, see cbot::cancelled) throws cancelled.
   template <class T>
   T run(task<T> t);
 
@@ -269,7 +270,14 @@ void spawn(F f) {
 }
 
 namespace detail {
-// yield(): back of the ready queue; a stop request throws cancelled instead of switching.
+
+// An awaiter's coroutine was asked to stop: queue the interception point it stops at. The awaiter
+// is not resumed; whoever owns the chain destroys it.
+inline void schedule_stopped(promise_base* p) {
+  if (auto h = stopped_unwind(p)) event_loop::current().schedule(h);
+}
+
+// yield(): back of the ready queue; a stop request stops the coroutine instead.
 struct yield_awaiter {
   std::coroutine_handle<> h;
   bool stopped = false;
@@ -277,29 +285,74 @@ struct yield_awaiter {
   yield_awaiter() = default;
   yield_awaiter(const yield_awaiter&) = delete;
   ~yield_awaiter() {
-    if (h && !resumed) event_loop::current().unschedule(h);  // a frame destroyed while queued
+    if (h && !resumed && !stopped) event_loop::current().unschedule(h);  // a frame destroyed while queued
   }
   bool await_ready() const noexcept { return false; }
   template <class P>
   bool await_suspend(std::coroutine_handle<P> hh) {
+    h = hh;
     if (stop_requested(hh)) {
       stopped = true;
-      return false;
+      schedule_stopped(base_of(hh));
+      return true;
     }
-    h = hh;
     event_loop::current().schedule(hh);
     return true;
   }
-  void await_resume() {
+  void await_resume() noexcept { resumed = true; }
+};
+
+// stopped_as_optional(t): awaits `t`, which is an interception point for its stops.
+template <class T>
+struct [[nodiscard]] stopped_optional_awaiter {
+  task<T> t;
+  std::coroutine_handle<> h;
+  bool not_started = false;  // the caller was stopped already
+  bool resumed = false;
+
+  explicit stopped_optional_awaiter(task<T> tt) noexcept : t(std::move(tt)) {}
+  stopped_optional_awaiter(const stopped_optional_awaiter&) = delete;
+  ~stopped_optional_awaiter() {
+    if (h && !resumed && t.handle().promise().stopped) event_loop::current().unschedule(h);  // destroyed while queued
+  }
+  bool await_ready() const noexcept { return false; }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> hh) noexcept {
+    h = hh;
+    if (stop_requested(hh) && !t.handle().promise().shielded) {  // stopped already: `t` never starts
+      not_started = true;
+      return hh;
+    }
+    t.handle().promise().intercept = true;
+    return t.await_suspend(hh);
+  }
+  auto await_resume() {
     resumed = true;
-    if (stopped) throw cancelled{};
+    bool stopped = not_started || t.handle().promise().stopped;
+    if constexpr (std::is_void_v<T>) {
+      if (stopped) return false;
+      t.await_resume();
+      return true;
+    } else {
+      if (stopped) return std::optional<T>();
+      return std::optional<T>(t.await_resume());
+    }
   }
 };
+
 }  // namespace detail
 
+// co_await stopped_as_optional(t): `t`'s value, or nullopt if `t` was stopped (P2300); for a
+// task<void>, true or false. Exceptions still propagate. If the caller is already stopped, `t`
+// does not start.
+template <class T>
+detail::stopped_optional_awaiter<T> stopped_as_optional(task<T> t) noexcept {
+  return detail::stopped_optional_awaiter<T>(std::move(t));
+}
+
 // A scheduling and cancellation point (Trio's checkpoint, asyncio.sleep(0)): lets every other ready
-// coroutine, due timer and posted job of this loop run first; throws cancelled if a stop was
-// requested. A loop over waits that are always ready should call it now and then.
+// coroutine, due timer and posted job of this loop run first; a requested stop stops the caller
+// here. A loop over waits that are always ready should call it now and then.
 [[nodiscard]] inline detail::yield_awaiter yield() noexcept { return {}; }
 
 // Awaitable sleep; d <= 0 is yield().
@@ -326,6 +379,7 @@ struct run_state {
   std::optional<std::conditional_t<std::is_void_v<T>, std::monostate, T>> value;
   std::exception_ptr exc;
   bool done = false;
+  bool stopped = false;
 };
 
 // Shared state: if run() returns early (stop), the task is still owned by the loop's root set and a
@@ -334,10 +388,15 @@ template <class T>
 task<void> drive(task<T> t, std::shared_ptr<run_state<T>> st) {
   try {
     if constexpr (std::is_void_v<T>) {
-      co_await std::move(t);
-      st->value.emplace();
+      if (co_await stopped_as_optional(std::move(t)))
+        st->value.emplace();
+      else
+        st->stopped = true;
     } else {
-      st->value.emplace(co_await std::move(t));
+      if (auto v = co_await stopped_as_optional(std::move(t)))
+        st->value.emplace(std::move(*v));
+      else
+        st->stopped = true;
     }
   } catch (...) {
     st->exc = std::current_exception();
@@ -369,6 +428,7 @@ T event_loop::run(task<T> t) {
   while (!st->done && !stopped_) run_once();
   stopped_ = false;
   if (st->exc) std::rethrow_exception(st->exc);
+  if (st->stopped) throw cancelled{};  // the synchronous boundary: a stop becomes an exception here
   if constexpr (!std::is_void_v<T>) {
     if (!st->value) throw std::runtime_error("event loop stopped before task completed");
     return std::move(*st->value);

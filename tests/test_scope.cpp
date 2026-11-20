@@ -14,45 +14,28 @@ task<void> sleep_then(std::chrono::milliseconds d, int& counter) {
   ++counter;
 }
 
-task<void> sleep_catching(std::chrono::milliseconds d, bool& cancelled_seen) {
-  try {
-    co_await sleep(d);
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-    throw;
-  }
-}
+task<void> sleep_catching(std::chrono::milliseconds d, bool& cancelled_seen) { return stop_seen(sleep(d), cancelled_seen); }
 
 task<void> fail_after(std::chrono::milliseconds d, std::string what) {
   co_await sleep(d);
   throw std::runtime_error(what);
 }
 
-task<void> wait_event_catching(event& e, bool& cancelled_seen) {
-  try {
-    co_await e.wait();
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-  }
+task<void> wait_event_catching(event& e, bool& cancelled_seen) { return stop_seen(e.wait(), cancelled_seen); }
+
+task<void> lock_then_unlock(async_mutex& m) {
+  co_await m.lock();
+  m.unlock();
 }
 
-task<void> lock_catching(async_mutex& m, bool& cancelled_seen) {
-  try {
-    co_await m.lock();
-    m.unlock();
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-  }
-}
+task<void> lock_catching(async_mutex& m, bool& cancelled_seen) { return stop_seen(lock_then_unlock(m), cancelled_seen); }
 
-task<void> read_catching(net::tcp_socket& s, bool& cancelled_seen) {
+task<void> read_some(net::tcp_socket& s) {
   std::array<char, 16> buf{};
-  try {
-    co_await s.read(buf);
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-  }
+  co_await s.read(buf);
 }
+
+task<void> read_catching(net::tcp_socket& s, bool& cancelled_seen) { return stop_seen(read_some(s), cancelled_seen); }
 
 task<int> value_after(std::chrono::milliseconds d, int v) {
   co_await sleep(d);
@@ -60,13 +43,7 @@ task<int> value_after(std::chrono::milliseconds d, int v) {
 }
 
 task<int> value_after_catching(std::chrono::milliseconds d, int v, bool& cancelled_seen) {
-  try {
-    co_await sleep(d);
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-    throw;
-  }
-  co_return v;
+  return stop_seen(value_after(d, v), cancelled_seen);
 }
 
 task<int> fail_int_after(std::chrono::milliseconds d) {
@@ -128,10 +105,7 @@ int main() {
       s.spawn(sleep_catching(1h, seen));
       co_await sleep(1ms);
       s.request_stop();
-      try {
-        co_await s.join();
-      } catch (const cancelled&) {
-      }
+      co_await s.join();  // a stopped child is not a failure
     }());
     expect(seen, "cancelled_sleep_throws");
   }

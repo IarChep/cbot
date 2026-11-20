@@ -27,11 +27,7 @@ task<void> consume(channel<int>& ch, long& sum, bool& ordered) {
 task<void> recv_into(channel<int>& ch, std::optional<std::optional<int>>& out) { out = co_await ch.recv(); }
 
 task<void> send_catching(channel<int>& ch, int v, bool& cancelled_seen) {
-  try {
-    co_await ch.send(v);
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-  }
+  cancelled_seen = !co_await stopped_as_optional(ch.send(v));
 }
 
 task<void> hold(semaphore& sem, int& inside, int& peak) {

@@ -33,8 +33,9 @@ namespace detail {
 
 // One waiter of a FIFO hand-off primitive (async_mutex, semaphore): the releasing side gives the
 // resource straight to the first waiter, so a release wakes exactly one coroutine. The wait is
-// cancellable (throws cancelled), may time out, and ends early when the owner is closed. It is a
-// cancellation point even when the resource is free: a stop request throws before taking it.
+// cancellable (a stop request stops the coroutine), may time out, and ends early when the owner is
+// closed. It is a cancellation point even when the resource is free: a stop request stops the
+// coroutine before it takes the resource.
 // Owner: bool try_take() noexcept; void give_back(); std::deque<grant_awaiter*> waiters_;
 // optionally bool closed_.
 template <class Owner>
@@ -44,6 +45,7 @@ struct grant_awaiter {
   Owner& owner;
   std::chrono::milliseconds timeout{-1};  // < 0: wait forever
   std::coroutine_handle<> h;
+  promise_base* p = nullptr;
   timer_id timer = 0;
   outcome out = outcome::waiting;  // stays `waiting` when await_suspend took the resource at once
   bool resumed = false;
@@ -54,7 +56,7 @@ struct grant_awaiter {
   grant_awaiter(const grant_awaiter&) = delete;
   grant_awaiter& operator=(const grant_awaiter&) = delete;
   ~grant_awaiter() {
-    if (!h || resumed) return;  // a frame destroyed while waiting here
+    if (!h || resumed || out == outcome::cancelled) return;  // a frame destroyed while waiting here
     auto& loop = event_loop::current();
     if (out == outcome::waiting) {
       std::erase(owner.waiters_, this);
@@ -69,8 +71,10 @@ struct grant_awaiter {
   template <class P>
   bool await_suspend(std::coroutine_handle<P> hh) {
     if (stop_requested(hh)) {
+      h = hh;
       out = outcome::cancelled;
-      return false;
+      schedule_stopped(base_of(hh));
+      return true;
     }
     if (owner.try_take()) return false;  // `out` stays `waiting`: acquired
     if constexpr (requires { owner.closed_; })
@@ -79,6 +83,7 @@ struct grant_awaiter {
         return false;
       }
     h = hh;
+    p = base_of(hh);
     owner.waiters_.push_back(this);
     if (timeout.count() >= 0) {
       auto& loop = event_loop::current();
@@ -95,13 +100,15 @@ struct grant_awaiter {
     if (!popped) std::erase(owner.waiters_, this);
     auto& loop = event_loop::current();
     if (timer && o != outcome::timed_out) loop.cancel_timer(timer);
-    loop.schedule(h);
+    if (o == outcome::cancelled)
+      schedule_stopped(p);  // never resumed: the chain is destroyed by its interception point
+    else
+      loop.schedule(h);
   }
   void on_stop() noexcept { finish(outcome::cancelled, false); }
-  void await_resume() {
+  void await_resume() noexcept {
     resumed = true;
     stop.reset();
-    if (out == outcome::cancelled) throw cbot::cancelled{};
   }
   // After the await: the resource is ours (not timed out, not closed).
   bool acquired() const noexcept { return out == outcome::waiting || out == outcome::granted; }
@@ -120,7 +127,7 @@ struct try_grant_awaiter : grant_awaiter<Owner> {
 }  // namespace detail
 
 // FIFO async mutex for coroutines on one loop: unlock() hands the mutex to exactly one waiter.
-// A waiting lock() is cancellable (throws cancelled); lock_for() also gives up after a timeout.
+// A waiting lock() is cancellable (a stop stops the waiter); lock_for() also gives up after a timeout.
 class async_mutex {
  public:
   using lock_awaiter = detail::grant_awaiter<async_mutex>;
@@ -169,7 +176,7 @@ class async_mutex {
 };
 
 // Counting semaphore for coroutines on one loop (one shard), FIFO: release() hands the unit
-// straight to the first waiter. A waiting acquire() is cancellable (throws cancelled).
+// straight to the first waiter. A waiting acquire() is cancellable (a stop stops the waiter).
 class semaphore {
  public:
   using acquire_awaiter = detail::grant_awaiter<semaphore>;

@@ -45,15 +45,16 @@ struct readiness {
   std::uint32_t events;
   std::chrono::milliseconds timeout;
   linux_::waiter w{};
+  detail::promise_base* p = nullptr;
   bool timed_out = false;
-  bool cancelled = false;
+  bool stopped = false;  // never resumed: the chain is destroyed by its interception point
   bool resumed = false;
   timer_id timer = 0;
   detail::stop_registration<readiness> stop;
 
   // a frame destroyed while suspended here: drop the epoll registration, the timer, a queued resume
   ~readiness() {
-    if (!w.h || resumed) return;
+    if (!w.h || resumed || stopped) return;
     auto& loop = event_loop::current();
     if (w.fired) {
       loop.unschedule(w.h);
@@ -66,6 +67,7 @@ struct readiness {
   template <class P>
   void await_suspend(std::coroutine_handle<P> h) {
     w.h = h;
+    p = detail::base_of(h);
     epoll_event e{};
     e.events = events | EPOLLONESHOT | EPOLLRDHUP;
     e.data.ptr = &w;
@@ -86,17 +88,15 @@ struct readiness {
   void on_stop() noexcept {
     if (w.fired) return;
     w.fired = true;
-    cancelled = true;
+    stopped = true;
     epoll_ctl(epfd(), EPOLL_CTL_DEL, fd, nullptr);
-    auto& loop = event_loop::current();
-    if (timer) loop.cancel_timer(timer);
-    loop.schedule(w.h);
+    if (timer) event_loop::current().cancel_timer(timer);
+    detail::schedule_stopped(p);
   }
   void await_resume() {
     resumed = true;
     stop.reset();
     if (timer && !timed_out) event_loop::current().cancel_timer(timer);
-    if (cancelled) throw cbot::cancelled{};
     if (timed_out) throw net_error("socket", std::make_error_code(std::errc::timed_out));
   }
 };

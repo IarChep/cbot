@@ -46,6 +46,12 @@ int main() {
   q.push(7, job("after", 1ms));
   expect(loop.run(q.idle(2s)) && trace.size() == 2, "chat continues after a failing job");
 
+  // stopped_job_releases_chat: a job that ends as stopped leaves the count and lets its chat go on
+  trace.clear();
+  q.push(8, []() -> task<> { co_await just_stopped(); });
+  q.push(8, job("after_stop", 1ms));
+  expect(loop.run(q.idle(2s)) && q.in_flight() == 0 && trace.size() == 2, "stopped_job_releases_chat");
+
   // idle() gives up after the timeout
   q.push(9, job("slow", 300ms));
   expect(!loop.run(q.idle(20ms)), "idle() times out");

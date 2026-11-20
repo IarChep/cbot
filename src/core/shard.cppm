@@ -47,7 +47,8 @@ class shards {
   // Runs f(i) on every shard i, each on its own thread with its own event_loop; shard 0 is the
   // calling thread (which must not have a loop yet). Returns once every f(i) has finished and every
   // shard has cancelled and drained its remaining tasks: shard 0's result, or the first failure in
-  // shard order. After stop(), a value run throws cancelled.
+  // shard order. A stopped body counts as a cancelled failure; after stop(), a value run throws
+  // cancelled.
   template <class T>
   T run(std::function<task<T>(std::size_t)> f);
 
@@ -222,19 +223,26 @@ struct unwrap_task<task<T>> {
 template <class F, class... A>
 using shard_call = unwrap_task<std::invoke_result_t<F&, A...>>;
 
-// One on_shard() call. The remote shard fills value/exc before sending the reply; the flags and
-// the handle belong to the caller's shard only.
+// One on_shard() call. The remote shard fills value/exc/remote_stopped before sending the reply;
+// the other flags and the handles belong to the caller's shard only.
 template <class R>
 struct call_state {
   std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> value{};
   std::exception_ptr exc;
+  bool remote_stopped = false;  // the remote call was stopped (its shard is stopping)
   std::coroutine_handle<> h;
+  promise_base* p = nullptr;
   bool done = false;
-  bool cancelled = false;  // the caller was cancelled: it already resumed with cancelled
+  bool stopped = false;    // the caller was stopped: it is never resumed, the reply is dropped
   bool abandoned = false;  // the caller's frame is gone
 
   void complete() {  // the reply, on the caller's shard
-    if (abandoned || cancelled) return;
+    if (abandoned || stopped) return;
+    if (remote_stopped) {  // a stop on the remote shard stops the caller too
+      stopped = true;
+      schedule_stopped(p);
+      return;
+    }
     done = true;
     h.resume();
   }
@@ -249,40 +257,43 @@ struct call_awaiter {
   explicit call_awaiter(std::shared_ptr<call_state<R>> s) noexcept : st(std::move(s)) {}
   call_awaiter(const call_awaiter&) = delete;
   ~call_awaiter() {
-    if (!st->h || resumed) return;  // a frame destroyed while waiting for the reply
-    if (st->cancelled)
-      event_loop::current().unschedule(st->h);
-    else
-      st->abandoned = true;  // the reply will be dropped
+    if (!st->h || resumed || st->stopped) return;  // a frame destroyed while waiting for the reply
+    st->abandoned = true;                           // the reply will be dropped
   }
   bool await_ready() const noexcept { return false; }
   template <class P>
   void await_suspend(std::coroutine_handle<P> h) {
     st->h = h;
+    st->p = base_of(h);
     if (auto tok = token_of(h); tok.stop_possible()) stop.emplace(tok, stop_hook<call_awaiter>{this});
   }
   void on_stop() noexcept {
-    if (st->done || st->cancelled) return;
-    st->cancelled = true;
-    event_loop::current().schedule(st->h);
+    if (st->done || st->stopped) return;
+    st->stopped = true;
+    schedule_stopped(st->p);
   }
-  void await_resume() {
+  void await_resume() noexcept {
     resumed = true;
     stop.reset();
-    if (st->cancelled) throw cbot::cancelled{};
   }
 };
 
-// The remote half of on_shard(): runs F on this shard and sends the reply home.
+// The remote half of on_shard(): runs F on this shard and sends the reply home. It intercepts a
+// stop of F (this shard stopping) and reports it, so the caller is stopped as well.
 template <class R, class F, class... A>
 task<void> serve_call(std::shared_ptr<call_state<R>> st, std::size_t origin, A... args) {
   try {
     if constexpr (shard_call<F, A...>::is_task) {
       if constexpr (std::is_void_v<R>) {
-        co_await F{}(std::move(args)...);
-        st->value = true;
+        if (co_await stopped_as_optional(F{}(std::move(args)...)))
+          st->value = true;
+        else
+          st->remote_stopped = true;
       } else {
-        st->value.emplace(co_await F{}(std::move(args)...));
+        if (auto v = co_await stopped_as_optional(F{}(std::move(args)...)))
+          st->value.emplace(std::move(*v));
+        else
+          st->remote_stopped = true;
       }
     } else {
       if constexpr (std::is_void_v<R>) {
@@ -326,8 +337,9 @@ export namespace cbot {
 
 // Runs f(args...) on shard `n` and resumes the caller on its own shard with the result (f may
 // return R or task<R>). f must not capture; args and R must be shard_transferable and are moved.
-// Exceptions travel back. A cancelled caller resumes at once with cancelled; the remote call
-// still runs to its end and its reply is dropped. Same shard, or one shard: a direct call.
+// Exceptions travel back. A stopped caller is stopped at once; the remote call still runs to its
+// end and its reply is dropped. A remote call stopped by its shard stops the caller. Same shard,
+// or one shard: a direct call.
 template <class F, class... A>
 task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A... args) pre(n < shard_count()) {
   using R = typename detail::shard_call<F, A...>::type;

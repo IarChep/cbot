@@ -74,13 +74,10 @@ void busy_loop_with_yield_lets_timers_run() {
   expect(seen_at >= 0 && seen_at < 100'000, std::format("busy_loop_with_yield_lets_timers_run: timer seen at step {}", seen_at));
 }
 
-// Each probe awaits something that is ready right away, in a scope whose stop was requested.
+// Each probe awaits something that is ready right away, in a scope whose stop was requested. The
+// op is shielded so that it starts at all: the check under test is the primitive's own.
 task<void> probe(task<void> op, int& cancelled_count) {
-  try {
-    co_await std::move(op);
-  } catch (const cancelled&) {
-    ++cancelled_count;
-  }
+  if (!co_await stopped_as_optional(detail::shield(std::move(op)))) ++cancelled_count;
 }
 task<void> lock_once(async_mutex& m) {
   co_await m.lock();
@@ -130,13 +127,7 @@ void ready_awaits_are_cancellation_points() {
 
 // ---- task 4: the conformance matrix ----
 
-task<void> catch_cancelled(task<void> t, bool& seen) {
-  try {
-    co_await std::move(t);
-  } catch (const cancelled&) {
-    seen = true;
-  }
-}
+task<void> catch_cancelled(task<void> t, bool& seen) { seen = !co_await stopped_as_optional(std::move(t)); }
 
 // One wait of each kind, suspended until something else happens.
 task<void> wait_sleep() { co_await sleep(1h); }
@@ -282,33 +273,33 @@ void on_shard_case() {
   expect(seen == 11, std::format("on_shard: cancelled caller resumes with cancelled, a destroyed one is skipped, the next call works ({})", seen));
 }
 
-// Completion and cancellation in the same turn: exactly one resumption, nothing lost.
+// Completion and cancellation in the same turn: exactly one outcome (resumed or stopped), nothing
+// lost.
+task<void> lock_and_count(async_mutex& m, int& resumed) {
+  co_await m.lock();
+  ++resumed;
+  m.unlock();
+}
+
 task<void> take_and_count(async_mutex& m, int& resumed, bool& was_cancelled) {
-  try {
-    co_await m.lock();
-    ++resumed;
-    m.unlock();
-  } catch (const cancelled&) {
+  if (!co_await stopped_as_optional(lock_and_count(m, resumed))) {
     ++resumed;
     was_cancelled = true;
   }
 }
 
+task<void> acquire_then_count(semaphore& sem, int& resumed) {
+  co_await sem.acquire();
+  ++resumed;
+  sem.release();
+}
+
 task<void> acquire_and_count(semaphore& sem, int& resumed) {
-  try {
-    co_await sem.acquire();
-    ++resumed;
-    sem.release();
-  } catch (const cancelled&) {
-    ++resumed;
-  }
+  if (!co_await stopped_as_optional(acquire_then_count(sem, resumed))) ++resumed;
 }
 
 task<void> wait_and_count(event& ev, int& resumed) {
-  try {
-    co_await ev.wait();
-  } catch (const cancelled&) {
-  }
+  (void)co_await stopped_as_optional(ev.wait());
   ++resumed;
 }
 
@@ -422,23 +413,18 @@ task<void> fail_after(std::chrono::milliseconds d) {
   throw std::runtime_error("a");
 }
 
+// Asynchronous cleanup after a stop: intercept it, run the cleanup shielded, pass the stop on.
 task<void> cleanup_on_cancel(bool& cleaned) {
-  bool stop = false;
-  try {
-    co_await sleep(1h);
-  } catch (const cancelled&) {
-    stop = true;
-  }
-  if (stop) {
-    co_await offload([] { std::this_thread::sleep_for(10ms); });  // cleanup that takes a while
+  if (!co_await stopped_as_optional(sleep(1h))) {
+    co_await detail::unstoppable(offload([] { std::this_thread::sleep_for(10ms); }));  // cleanup that takes a while
     cleaned = true;
-    throw cancelled{};
+    co_await just_stopped();
   }
 }
 
-task<void> throw_cancelled() {
+task<void> stops_itself() {
   co_await sleep(1ms);
-  throw cancelled{};
+  co_await just_stopped();
 }
 
 task<void> nested(bool& seen) {
@@ -448,11 +434,7 @@ task<void> nested(bool& seen) {
 }
 
 task<void> fail_while_cancelled() {
-  try {
-    co_await sleep(1h);
-  } catch (const cancelled&) {
-  }
-  throw std::runtime_error("b");
+  if (!co_await stopped_as_optional(sleep(1h))) throw std::runtime_error("b");
 }
 
 void structured() {
@@ -473,7 +455,7 @@ void structured() {
   }
   {
     scope s;
-    s.spawn(throw_cancelled());
+    s.spawn(stops_itself());
     s.spawn(sleep(2ms));
     bool threw = false;
     try {
@@ -481,7 +463,7 @@ void structured() {
     } catch (...) {
       threw = true;
     }
-    expect(!threw, "cancelled_child_is_not_a_failure");
+    expect(!threw, "stopped_child_is_not_a_failure");
   }
   {
     bool seen = false;

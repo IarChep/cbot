@@ -66,8 +66,9 @@ struct overlapped_op {
   int err = 0;
   bool pending = false;
   bool timed_out = false;
-  bool cancelled = false;
+  bool stopped = false;  // never resumed: the completion goes to the interception point instead
   bool resumed = false;
+  detail::promise_base* p = nullptr;
   timer_id timer = 0;
   detail::stop_registration<overlapped_op> stop;
 
@@ -79,7 +80,7 @@ struct overlapped_op {
     auto& loop = event_loop::current();
     if (timer && !timed_out) loop.cancel_timer(timer);  // its callback names this awaiter
     if (op.dequeued) {
-      loop.unschedule(op.h);
+      if (!stopped) loop.unschedule(op.h);  // stopped: op.h is the interception point, already running
       return;
     }
     CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
@@ -91,6 +92,7 @@ struct overlapped_op {
   template <class P>
   bool await_suspend(std::coroutine_handle<P> h) {
     op.h = h;
+    p = detail::base_of(h);
     int r = start(&op.ov, &bytes);
     if (r == 0) return false;
     if (r != WSA_IO_PENDING && r != ERROR_IO_PENDING) {
@@ -106,10 +108,13 @@ struct overlapped_op {
     if (auto tok = detail::token_of(h); tok.stop_possible()) stop.emplace(tok, detail::stop_hook<overlapped_op>{this});
     return true;
   }
-  // The completion (ERROR_OPERATION_ABORTED) resumes us through the port; await_resume reports it.
+  // The kernel still owns op.ov until the completion (ERROR_OPERATION_ABORTED) arrives, so the
+  // interception point is resumed by that completion: op.h is redirected to it.
   void on_stop() noexcept {
-    if (cancelled || timed_out) return;
-    cancelled = true;
+    if (stopped || timed_out || op.dequeued) return;
+    stopped = true;
+    auto r = detail::stopped_unwind(p);
+    op.h = r ? r : std::noop_coroutine();
     CancelIoEx(reinterpret_cast<HANDLE>(s), &op.ov);
   }
   DWORD await_resume() {
@@ -120,7 +125,6 @@ struct overlapped_op {
       DWORD flags = 0;
       if (!WSAGetOverlappedResult(s, &op.ov, &bytes, FALSE, &flags)) err = WSAGetLastError();
     }
-    if (cancelled) throw cbot::cancelled{};
     if (timed_out) throw net_error(what, std::make_error_code(std::errc::timed_out));
     if (err) throw net_error(what, wsa_error(err));
     return bytes;

@@ -50,14 +50,10 @@ std::atomic<int> remote_finished{0};
 std::atomic<int> posted_ran{0};
 
 task<void> remote_sleep_caller(bool& cancelled_seen) {
-  try {
-    co_await on_shard(1, []() -> task<void> {
-      co_await sleep(std::chrono::milliseconds(50));
-      ++remote_finished;
-    });
-  } catch (const cancelled&) {
-    cancelled_seen = true;
-  }
+  cancelled_seen = !co_await stopped_as_optional(on_shard(1, []() -> task<void> {
+    co_await sleep(std::chrono::milliseconds(50));
+    ++remote_finished;
+  }));
 }
 
 task<long> stress(std::size_t i, int calls) {
@@ -109,11 +105,9 @@ task<int> bump(shared<int>& counter, int times) {
 
 // A member scope that is never joined: only the stop of the runtime can cancel its child.
 task<void> sleep_flag(std::chrono::milliseconds d, std::atomic<bool>& seen) {
-  try {
-    co_await sleep(d);
-  } catch (const cancelled&) {
+  if (!co_await stopped_as_optional(sleep(d))) {
     seen = true;
-    throw;
+    co_await just_stopped();
   }
 }
 

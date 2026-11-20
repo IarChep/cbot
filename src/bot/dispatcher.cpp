@@ -94,10 +94,7 @@ void dispatcher::push(tg::update u, std::string raw) {
 }
 
 task<void> dispatcher::run_session(std::shared_ptr<session> s) {
-  try {
-    co_await root_->dispatch(s->ctx);
-  } catch (const cancelled&) {  // closing: the handler was cancelled
-  }
+  (void)co_await stopped_as_optional(root_->dispatch(s->ctx));  // stopped: closing
   s->done = true;
   s->changed.set();
 }

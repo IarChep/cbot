@@ -45,6 +45,7 @@ class [[nodiscard]] async_generator {
     std::coroutine_handle<> await_suspend(std::coroutine_handle<P> consumer) noexcept {
       auto& p = h.promise();
       p.continuation = consumer;
+      p.parent = detail::base_of(consumer);  // a stop in the body goes up the consumer's chain
       if constexpr (requires { consumer.promise().stop; })
         if (!p.stop.stop_possible()) p.stop = consumer.promise().stop;
       return h;

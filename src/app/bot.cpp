@@ -145,25 +145,22 @@ task<void> bot::serve(impl& p, std::size_t i) {
   shard_parts s;
   p.signal[i] = &s.signal;
   std::exception_ptr failure;
+  bool stopped = false;
   try {
-    co_await serve_shard(p, i, s);
+    stopped = !co_await stopped_as_optional(serve_shard(p, i, s));
   } catch (...) {
     failure = std::current_exception();
   }
-  if (failure) {
-    if (!is_cancelled(failure)) shards::current()->stop();  // a shard that cannot start would leave the others waiting
-    // cancelled handlers and jobs unwind now, while the storage is still open
-    try {
-      if (s.disp) co_await s.disp->close(std::chrono::milliseconds(0));
-    } catch (const cancelled&) {
-    }
-    try {
-      if (s.jobs) co_await s.jobs->close();
-    } catch (const cancelled&) {
-    }
+  if (failure || stopped) {
+    if (failure) shards::current()->stop();  // a shard that cannot start would leave the others waiting
+    // stopped handlers and jobs end now, while the storage is still open (unstoppable: this shard
+    // is stopping, and the closing must still run)
+    if (s.disp) co_await detail::unstoppable(s.disp->close(std::chrono::milliseconds(0)));
+    if (s.jobs) co_await detail::unstoppable(s.jobs->close());
   }
   p.signal[i] = nullptr;
   if (failure) std::rethrow_exception(failure);
+  if (stopped) co_await just_stopped();
 }
 
 // One shard. Shard 0 opens storage first (migrations, persistent jobs, getMe, the command menu),

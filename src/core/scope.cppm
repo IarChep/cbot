@@ -25,21 +25,23 @@ class scope {
 
   // Starts `t` on the next loop turn with this scope's stop token.
   void spawn(task<void> t);
-  // Waits until every child finished. If the joining coroutine is cancelled, the children are
-  // cancelled too and join() still waits for them, then throws cancelled. A child ending in
-  // cancelled is not a failure.
+  // Waits until every child finished. If the joining coroutine is stopped, the children are
+  // stopped too and join() still waits for them, then stops the joiner. A stopped child is not a
+  // failure. join() starts even when the joiner is already stopped (it is shielded).
   task<void> join();
-  // Asks every child to stop: their waits throw cancelled. Loop thread only.
+  // Asks every child to stop: their waits stop them. Loop thread only.
   void request_stop() noexcept { set_.request_stop(); }
   std::stop_token token() const noexcept { return set_.token(); }
   std::size_t active() const noexcept { return set_.active(); }
 
-  // Runs f(scope&) and joins the scope; cancelling the caller cancels the scope.
+  // Runs f(scope&) and joins the scope. A stopped caller or body stops the scope, waits for the
+  // children and only then stops the caller (the children never outlive this frame).
   template <class F>
   static task<void> run(F f);
 
  private:
   struct join_awaiter;
+  task<void> join_body();
   detail::task_set set_;
   errors policy_;
   std::exception_ptr first_;
@@ -67,14 +69,16 @@ task<void> scope::run(F f) {
   std::optional<std::stop_callback<detail::scope_link>> link;
   if (outer.stop_possible()) link.emplace(outer, detail::scope_link{&s});
   std::exception_ptr body_error;
+  bool body_stopped = false;
   try {
-    co_await f(s);
+    body_stopped = !co_await stopped_as_optional(f(s));
   } catch (...) {
     body_error = std::current_exception();
-    s.request_stop();
   }
-  co_await s.join();  // rethrows the first child failure
+  if (body_error || body_stopped) s.request_stop();
+  co_await s.join();  // rethrows the first child failure; a stopped caller is stopped there
   if (body_error) std::rethrow_exception(body_error);
+  if (body_stopped) co_await just_stopped();
 }
 
 }  // namespace cbot
@@ -105,7 +109,7 @@ struct timer_guard {
 template <class T>
 using slot = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
 
-// when_all child: stores the result; a failure goes to the scope, which cancels the rest.
+// timeout child: stores the result; a failure goes to the scope; a stop leaves `out` empty.
 template <class T>
 task<void> fill(task<T> t, std::optional<slot<T>>& out) {
   if constexpr (std::is_void_v<T>) {
@@ -113,6 +117,22 @@ task<void> fill(task<T> t, std::optional<slot<T>>& out) {
     out.emplace();
   } else {
     out.emplace(co_await std::move(t));
+  }
+}
+
+// when_all child: as fill(), and a stopped child stops the others (P2300 when_all).
+template <class T>
+task<void> fill_all(task<T> t, std::optional<slot<T>>& out, scope& s) {
+  if constexpr (std::is_void_v<T>) {
+    if (co_await stopped_as_optional(std::move(t)))
+      out.emplace();
+    else
+      s.request_stop();
+  } else {
+    if (auto v = co_await stopped_as_optional(std::move(t)))
+      out.emplace(std::move(*v));
+    else
+      s.request_stop();
   }
 }
 
@@ -138,7 +158,7 @@ task<void> race(task<T> t, any_state<V>& st, scope& s) {
   } catch (...) {
     err = std::current_exception();
   }
-  if (st.done) co_return;  // a later finisher (usually with cancelled): ignored
+  if (st.done) co_return;  // a later finisher: ignored (the stopped ones never get here)
   st.done = true;
   if (err)
     st.error = err;
@@ -151,19 +171,19 @@ task<void> race(task<T> t, any_state<V>& st, scope& s) {
 
 export namespace cbot {
 
-// Runs every task at once in a scope and waits for all. The first failure cancels the others,
-// waits for them to unwind and is rethrown.
+// Runs every task at once in a scope and waits for all. The first failure stops the others,
+// waits for them and is rethrown; a stopped child stops the others and then the caller.
 template <class... T>
 task<std::tuple<detail::slot<T>...>> when_all(task<T>... ts) {
   std::tuple<std::optional<detail::slot<T>>...> slots;
   std::tuple<task<T>...> tasks(std::move(ts)...);
   scope s;
   [&]<std::size_t... I>(std::index_sequence<I...>) {
-    (s.spawn(detail::fill(std::move(std::get<I>(tasks)), std::get<I>(slots))), ...);
+    (s.spawn(detail::fill_all(std::move(std::get<I>(tasks)), std::get<I>(slots), s)), ...);
   }(std::index_sequence_for<T...>{});
-  co_await s.join();  // a cancelled caller cancels the children; the first failure is rethrown
-  // an empty slot without a failure: the caller was cancelled while the children ran
-  if (!std::apply([](auto&... o) { return (o.has_value() && ...); }, slots)) throw cancelled{};
+  co_await s.join();  // a stopped caller stops the children; the first failure is rethrown
+  // an empty slot without a failure: a child was stopped
+  if (!std::apply([](auto&... o) { return (o.has_value() && ...); }, slots)) co_await just_stopped();
   co_return [&]<std::size_t... I>(std::index_sequence<I...>) {
     return std::tuple<detail::slot<T>...>(std::move(*std::get<I>(slots))...);
   }(std::index_sequence_for<T...>{});
@@ -173,27 +193,26 @@ template <class T>
 task<std::vector<T>> when_all(std::vector<task<T>> ts) {
   std::vector<std::optional<T>> slots(ts.size());
   scope s;
-  for (std::size_t i = 0; i < ts.size(); ++i) s.spawn(detail::fill(std::move(ts[i]), slots[i]));
+  for (std::size_t i = 0; i < ts.size(); ++i) s.spawn(detail::fill_all(std::move(ts[i]), slots[i], s));
   co_await s.join();
+  if (!std::ranges::all_of(slots, [](auto& v) { return v.has_value(); })) co_await just_stopped();
   std::vector<T> out;
   out.reserve(slots.size());
-  for (auto& v : slots) {
-    if (!v) throw cancelled{};
-    out.push_back(std::move(*v));
-  }
+  for (auto& v : slots) out.push_back(std::move(*v));
   co_return out;
 }
 
 inline task<void> when_all(std::vector<task<void>> ts) {
   std::vector<std::optional<std::monostate>> slots(ts.size());
   scope s;
-  for (std::size_t i = 0; i < ts.size(); ++i) s.spawn(detail::fill(std::move(ts[i]), slots[i]));
+  for (std::size_t i = 0; i < ts.size(); ++i) s.spawn(detail::fill_all(std::move(ts[i]), slots[i], s));
   co_await s.join();
-  if (!std::ranges::all_of(slots, [](auto& v) { return v.has_value(); })) throw cancelled{};
+  if (!std::ranges::all_of(slots, [](auto& v) { return v.has_value(); })) co_await just_stopped();
 }
 
 // Runs every task at once; the first to finish decides: its value (at its argument index), or its
-// failure rethrown. The others are cancelled and awaited before this returns.
+// failure rethrown. The others are stopped and awaited before this returns. If every task is
+// stopped, the caller is stopped.
 template <class... T>
   requires(sizeof...(T) > 0)
 task<std::variant<detail::slot<T>...>> when_any(task<T>... ts) {
@@ -206,12 +225,13 @@ task<std::variant<detail::slot<T>...>> when_any(task<T>... ts) {
   }(std::index_sequence_for<T...>{});
   co_await s.join();
   if (st.error) std::rethrow_exception(st.error);
+  if (!st.value) co_await just_stopped();
   co_return std::move(*st.value);
 }
 
-// `t`, or timeout_error once `d` has passed (`t` is then cancelled and awaited; if it still
-// produces a value, that value is returned). The fast path only arms and drops a timer: no
-// cancelled sleep, no exception.
+// `t`, or timeout_error once `d` has passed (`t` is then stopped and awaited; if it still produces
+// a value, that value is returned). A stopped caller stops `t` and is stopped after it. The fast
+// path only arms and drops a timer.
 template <class T>
 task<T> timeout(std::chrono::milliseconds d, task<T> t) {
   std::optional<detail::slot<T>> out;
@@ -223,10 +243,10 @@ task<T> timeout(std::chrono::milliseconds d, task<T> t) {
                                        expired = true;
                                        s.request_stop();
                                      })};
-  co_await s.join();  // rethrows t's failure; a cancelled caller cancels t and gets cancelled
+  co_await s.join();  // rethrows t's failure; a stopped caller stops t and is stopped there
   if (!out) {
     if (expired) throw timeout_error{};
-    throw cancelled{};
+    co_await just_stopped();  // `t` stopped itself
   }
   if constexpr (!std::is_void_v<T>) co_return std::move(*out);
 }

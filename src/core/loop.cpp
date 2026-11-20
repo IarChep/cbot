@@ -23,7 +23,8 @@ std::optional<std::mt19937_64>& chaos_rng() {
 
 namespace {
 
-// A task_set child: awaits one task, then reports to its set, which destroys it.
+// A task_set child: awaits one task, then reports to its set, which destroys it. It is an
+// interception point: a stopped task ends the child normally (a stop is not a failure).
 struct child {
   struct promise_type : detail::task_node {
     detail::task_set* owner = nullptr;
@@ -45,14 +46,15 @@ struct child {
   std::coroutine_handle<promise_type> h;
 };
 
-// Awaits the task and hands its exception to the child's promise without rethrowing it: a cancelled
-// child would otherwise throw once more on its way to the set.
+// Awaits the task and hands its exception to the child's promise without rethrowing it. A stop of
+// the task resumes the child here with no exception; the child then destroys the stopped chain.
 struct take_outcome {
   task<void>& t;
   std::exception_ptr* slot = nullptr;
   bool await_ready() const noexcept { return false; }
   std::coroutine_handle<> await_suspend(std::coroutine_handle<child::promise_type> h) noexcept {
     slot = &h.promise().exc;
+    t.handle().promise().intercept = true;  // a stop of the task resumes this child
     return t.await_suspend(h);  // continuation and stop token, as co_await t would
   }
   void await_resume() noexcept { *slot = std::exchange(t.handle().promise().exc, nullptr); }
@@ -64,22 +66,22 @@ child drive_child(task<void> t) { co_await take_outcome{t}; }
 struct sleep_awaiter {
   std::chrono::milliseconds d;
   std::coroutine_handle<> h;
+  detail::promise_base* p = nullptr;
   timer_id timer = 0;
-  bool fired = false;      // the timer ran or a stop was requested
-  bool cancelled = false;  // ...and it was the stop
+  bool fired = false;    // the timer ran or a stop was requested
+  bool stopped = false;  // ...and it was the stop: the coroutine is never resumed
   bool resumed = false;
   detail::stop_registration<sleep_awaiter> stop;
   sleep_awaiter(std::chrono::milliseconds dd) : d(dd) {}
   ~sleep_awaiter() {
-    if (!h || resumed) return;  // frame destroyed while suspended here
-    auto& loop = event_loop::current();
-    if (!fired) loop.cancel_timer(timer);
-    else loop.unschedule(h);
+    if (!h || resumed || stopped) return;  // frame destroyed while suspended here
+    event_loop::current().cancel_timer(timer);
   }
   bool await_ready() const noexcept { return d.count() <= 0; }
   template <class P>
   void await_suspend(std::coroutine_handle<P> hh) {
     h = hh;
+    p = detail::base_of(hh);
     auto& loop = event_loop::current();
     timer = loop.add_timer(loop.now() + d, [this] {
       fired = true;
@@ -89,15 +91,13 @@ struct sleep_awaiter {
   }
   void on_stop() noexcept {
     if (fired) return;
-    fired = cancelled = true;
-    auto& loop = event_loop::current();
-    loop.cancel_timer(timer);
-    loop.schedule(h);
+    fired = stopped = true;
+    event_loop::current().cancel_timer(timer);
+    detail::schedule_stopped(p);
   }
-  void await_resume() {
+  void await_resume() noexcept {
     resumed = true;
     stop.reset();
-    if (cancelled) throw cbot::cancelled{};
   }
 };
 

@@ -44,7 +44,7 @@ struct sql_store::tx_view final : sql_database, kv_store {
 };
 
 sql_store::sql_store(std::unique_ptr<sql_backend> b) : backend_(std::move(b)) {}
-sql_store::~sql_store() { purge_.request_stop(); }  // the member then destroys the purge task
+sql_store::~sql_store() { tasks_.request_stop(); }  // the member then destroys the purge task
 
 sql_store::lease::~lease() {
   if (s_) s_->conn_.unlock();
@@ -81,7 +81,7 @@ task<void> sql_store::init() {
       if (col.rows.empty()) co_await run("ALTER TABLE cbot_kv ADD COLUMN expires_at BIGINT", {});
     }
   }
-  if (shard_id() == 0) purge_.spawn(purge_loop());  // several shards open one file: one purge is enough
+  if (shard_id() == 0) tasks_.spawn(purge_loop());  // several shards open one file: one purge is enough
 }
 
 task<void> sql_store::purge_loop() {
@@ -89,8 +89,6 @@ task<void> sql_store::purge_loop() {
     co_await sleep(std::chrono::seconds(60));
     try {
       co_await purge_expired();
-    } catch (const cancelled&) {
-      throw;
     } catch (...) {
       log::exception(std::current_exception());
     }
@@ -107,10 +105,25 @@ task<sql_result> sql_store::query(std::string sql, std::vector<sql_value> params
   co_return co_await run(std::move(sql), std::move(params));
 }
 
+// A transaction whose frame is destroyed (its body was stopped) must not hand the connection back
+// inside an open BEGIN: the lease goes to a ROLLBACK task in the store's own scope instead, and the
+// connection stays leased until the rollback ran.
+struct sql_store::tx_guard {
+  sql_store& s;
+  lease& l;
+  bool armed = true;
+  ~tx_guard() {
+    if (armed) s.tasks_.spawn(detail::unstoppable(rollback(s, std::move(l))));
+  }
+  // `held` keeps the connection leased until the ROLLBACK ran
+  static task<void> rollback(sql_store& s, [[maybe_unused]] lease held) { co_await s.run("ROLLBACK", {}); }
+};
+
 task<void> sql_store::transaction(std::move_only_function<task<void>(sql_database&)> body) {
   auto l = co_await acquire();
   auto started = cbot::now();
   co_await run("BEGIN", {});
+  tx_guard guard{*this, l};
   tx_view tx(*this);
   std::exception_ptr failure;
   try {
@@ -118,7 +131,8 @@ task<void> sql_store::transaction(std::move_only_function<task<void>(sql_databas
   } catch (...) {
     failure = std::current_exception();
   }
-  co_await run(failure ? "ROLLBACK" : "COMMIT", {});
+  guard.armed = false;  // from here on nothing suspends before the unstoppable COMMIT/ROLLBACK starts
+  co_await detail::unstoppable(run(failure ? "ROLLBACK" : "COMMIT", {}));
   auto held = std::chrono::duration_cast<std::chrono::milliseconds>(cbot::now() - started);
   if (held > slow_tx_warning)
     log::warn("a transaction held the database for {}; every other query waited (no network calls inside db.tx)", held);
