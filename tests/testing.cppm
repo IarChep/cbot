@@ -1,5 +1,6 @@
 export module cbot.testing;
 import std;
+import cbot.core.task;
 
 // module linkage (not internal) so exported templates may use them
 int g_checks = 0;
@@ -31,6 +32,18 @@ void expect_throws(F&& f, std::string_view what = {},
   }
   expect(false, std::format("{}: no exception thrown", what), loc);
 }
+
+// Spec H.2: no coroutine outlives its owner. Checked when the process ends, after main's loops,
+// scopes and stores are gone (finish() runs while they still exist): a frame left then is a leak.
+struct frame_check {
+  ~frame_check() {
+    if (auto n = cbot::live_frames(); n > 0) {
+      std::println(std::cerr, "FAIL: {} coroutine frame(s) still alive when the test ended", n);
+      std::_Exit(1);
+    }
+  }
+};
+frame_check g_frame_check;
 
 export int finish() {
   std::println(std::cerr, "{} checks, {} failed", g_checks, g_failures);
