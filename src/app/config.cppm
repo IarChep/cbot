@@ -23,6 +23,7 @@ struct config {
   std::variant<std::string, std::int64_t> threads = std::string("auto");
   bool pin_threads = false;                 // pin shard i to CPU i
   int blocking_threads = 0;                 // one pool for blocking work (DB drivers, DNS) of all shards; 0 = auto
+  int idle_poll_us = 20;                    // a shard polls for messages this long before sleeping; 0 = never
 };
 
 // config::threads as a number (validate() has checked it).

@@ -161,6 +161,9 @@ class event_loop {
 
   // Shards: queues of jobs from the other shards, drained every iteration. Loop thread, before use.
   void set_inbox(std::vector<detail::spsc_queue*> in) { inbox_ = std::move(in); }
+  // Shards: before sleeping, poll the inbox for up to `d` (Seastar's idle polling): a message that
+  // arrives meanwhile costs no wake-up system call. 0 = sleep at once.
+  void set_idle_poll(std::chrono::microseconds d) noexcept { idle_poll_ = d; }
   // Any thread, after pushing to one of this loop's inbox queues: wakes the loop only if it is
   // blocked waiting (no system call while it is busy).
   // Dekker with turn(): push (seq_cst store) then load the flag here; turn() stores the flag, then
@@ -219,6 +222,7 @@ class event_loop {
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
   bool stopped_ = false;
   std::vector<detail::spsc_queue*> inbox_;  // owned by cbot::shards
+  std::chrono::microseconds idle_poll_{0};
   std::atomic<bool> sleeping_{false};
   std::uint64_t resumed_ = 0;
   // While coroutines are ready, I/O is polled every io_poll_interval-th turn only: a poll is a

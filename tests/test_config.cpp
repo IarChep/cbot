@@ -62,6 +62,8 @@ int main() {
   expect(fails("not json", token, "config"), "not json");
   expect(all_defaults.blocking_threads == 0, "blocking_threads: 0 (auto) by default");
   expect(fails(R"({"blocking_threads":-1})", token, "blocking_threads"), "negative blocking_threads");
+  expect(all_defaults.idle_poll_us == 20, "idle_poll_us: 20 by default");
+  expect(fails(R"({"idle_poll_us":-1})", token, "idle_poll_us"), "negative idle_poll_us");
 
   expect(read_config_file("does-not-exist.json", token) == "{}", "missing file + CBOT_TOKEN -> defaults");
   expect_throws<config_error>([&] { read_config_file("does-not-exist.json", none); }, "missing file, no token");

@@ -102,7 +102,10 @@ int bot::run() {
     p.acks = 0;
     api_.assign(p.n, nullptr);
     db_.assign(p.n, nullptr);
-    shards rt({.threads = p.n, .pin = cfg.pin_threads, .blocking_threads = std::size_t(cfg.blocking_threads)});
+    shards rt({.threads = p.n,
+               .pin = cfg.pin_threads,
+               .blocking_threads = std::size_t(cfg.blocking_threads),
+               .idle_poll = std::chrono::microseconds(cfg.idle_poll_us)});
     rt.run<void>([this](std::size_t i) { return serve(*p_, i); });
     p.memory.reset();
     api_.clear();

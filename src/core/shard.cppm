@@ -32,6 +32,7 @@ struct shard_options {
   std::size_t threads = 0;  // 0: std::thread::hardware_concurrency()
   bool pin = false;         // pin shard i to CPU i
   std::size_t blocking_threads = 0;  // the one offload pool of all shards; 0: max(2, hardware_concurrency)
+  std::chrono::microseconds idle_poll{20};  // a shard polls its inbox this long before it sleeps
 };
 
 class shards {
@@ -67,6 +68,7 @@ class shards {
 
   std::size_t n_;
   bool pin_;
+  std::chrono::microseconds idle_poll_;
   blocking_pool pool_;  // outlives every shard's loop (spec B.4: one pool)
   std::vector<std::unique_ptr<detail::spsc_queue>> q_;  // q_[from * n_ + to]; none for from == to
   std::vector<std::atomic<event_loop*>> loops_;          // set while shard i's loop may take wake-ups

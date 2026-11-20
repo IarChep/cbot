@@ -328,6 +328,12 @@ void event_loop::advance(std::chrono::nanoseconds d) {
 
 void event_loop::turn(std::chrono::milliseconds wait) {
   if (!inbox_.empty() && wait.count() != 0) {
+    if (idle_poll_.count() > 0)
+      for (auto until = clock::now() + idle_poll_; !inbox_pending() && clock::now() < until;) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#endif
+      }
     // announce the sleep, then look again: a producer either sees the flag or we see its job
     sleeping_.store(true, std::memory_order_seq_cst);
     if (inbox_pending()) wait = std::chrono::milliseconds(0);
