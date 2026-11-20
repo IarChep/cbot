@@ -1,6 +1,7 @@
 module cbot.testing.bot;
 import std;
 import cbot.json;
+import cbot.log;
 import cbot.core;
 import cbot.http.message;
 import cbot.tg.api;
@@ -214,7 +215,10 @@ struct fake_bot::impl {
   }
 
   void push(tg::update u, std::string raw) {
-    if (!dedup.first_time(u.update_id)) return;
+    if (!dedup.first_time(u.update_id)) {
+      log::debug("dropped repeated update {}", u.update_id);
+      return;
+    }
     if (n == 1) {
       single->disp.push(std::move(u), std::move(raw));
       return;
@@ -293,6 +297,8 @@ std::size_t fake_bot::in_flight() {
   if (p_->n == 1) return p_->single->disp.in_flight();
   return run(count_in_flight());
 }
+
+std::uint64_t fake_bot::dropped_updates() const noexcept { return p_->dedup.dropped(); }
 
 void fake_bot::shutdown() {
   if (p_->n == 1) {

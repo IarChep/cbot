@@ -88,6 +88,7 @@ int main() {
     bot.feed_json(u);
     bot.feed_json(u);
     expect(handled == 1, std::format("a repeated update_id is handled once ({} times)", handled.load()));
+    expect(bot.dropped_updates() == 1, std::format("the repeat is counted ({})", bot.dropped_updates()));
   }
   {  // antiflood: one bucket per user for the whole bot, whichever shard the chat is on
     testing::fake_bot bot;

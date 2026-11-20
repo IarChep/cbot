@@ -257,7 +257,10 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
 
   std::stop_source stop_polling;
   auto sink = [&p](tg::update u, std::string raw) {
-    if (p.dedup.first_time(u.update_id)) route_update(std::move(u), std::move(raw));
+    if (p.dedup.first_time(u.update_id))
+      route_update(std::move(u), std::move(raw));
+    else
+      log::debug("dropped repeated update {}", u.update_id);
   };
   cbot::scope intake(cbot::scope::errors::log);  // polling / webhook: joined before the dispatchers close
   log::info("running as @{} ({}, storage {}, {} shard(s))", me_->username.value_or("?"),
@@ -276,6 +279,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   stop_polling.request_stop();
   intake.request_stop();
   co_await intake.join();  // no update arrives after this
+  if (auto n = p.dedup.dropped()) log::info("dropped {} repeated update(s)", n);
   log::info("stopping: finishing update(s) in progress (Ctrl+C again to force)");
   p.acks = 0;
   p.all_acked.reset();

@@ -5,6 +5,10 @@ import cbot.storage;
 
 export namespace cbot::storage {
 
+// How long a statement waits for the connection: sql_store's lease, and SQLite's own lock between
+// the connections of several shards to one file.
+inline constexpr std::chrono::milliseconds default_busy_timeout{30'000};
+
 // A blocking SQL driver (SQLite, libpq). sql_store calls it on the thread pool, one call at a time.
 class sql_backend {
  public:
@@ -15,15 +19,16 @@ class sql_backend {
 
 // SQL database + KV store (table cbot_kv) over one connection. Every statement leases the
 // connection; a transaction holds the lease until it ends, so statements issued outside it wait.
-class sql_store final : public sql_database, public kv_store, public std::enable_shared_from_this<sql_store> {
+class sql_store final : public sql_database, public kv_store {
  public:
   explicit sql_store(std::unique_ptr<sql_backend> b);
   ~sql_store() override;
 
-  // Creates/upgrades cbot_kv and starts the purge of expired keys (stops when the store is destroyed).
+  // Creates/upgrades cbot_kv and, on shard 0 (one per process for a shared file), starts the purge of
+  // expired keys in the store's own scope: it ends with the store.
   task<void> init();
 
-  std::chrono::milliseconds busy_timeout{30'000};  // waiting longer for the connection throws
+  std::chrono::milliseconds busy_timeout = default_busy_timeout;  // waiting longer for the connection throws
   std::chrono::milliseconds slow_tx_warning{1'000};
 
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
@@ -60,6 +65,7 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   task<lease> acquire();
   task<sql_result> run(std::string sql, std::vector<sql_value> params);  // caller holds the lease
   task<void> purge_expired();
+  task<void> purge_loop();  // every 60 s, in purge_
 
   // KV statements; the caller holds the lease (directly or through a transaction)
   task<std::optional<std::string>> kv_get(std::string key);
@@ -72,6 +78,7 @@ class sql_store final : public sql_database, public kv_store, public std::enable
   async_mutex conn_;  // FIFO: a released lease goes to exactly one waiter
   std::unordered_map<std::uint64_t, lease> open_tx_;  // begin_tx .. end_tx: each holds the lease
   std::unordered_set<std::uint64_t> ended_early_;     // end_tx came before its begin_tx finished
+  scope purge_{scope::errors::log};  // last member: its task goes first, while the connection is still there
 };
 
 }  // namespace cbot::storage

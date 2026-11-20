@@ -219,6 +219,16 @@ int main() {
     auto mem_db = loop.run(storage::open_sqlite(":memory:"));
     loop.run(check_kv(*mem_db, "sqlite :memory:"));
   }
+  {  // spec H.2: the purge loop lives in the store's own scope and ends with the store
+    long before = live_frames();
+    {
+      auto db = loop.run(storage::open_sqlite(":memory:"));
+      loop.run(sleep(std::chrono::milliseconds(1)));  // the purge loop is asleep now
+    }
+    loop.run(sleep(std::chrono::milliseconds(1)));
+    if (before >= 0)
+      expect(live_frames() == before, std::format("sqlite: no frame left after the store ({} left)", live_frames() - before));
+  }
   {  // plan journal D1: releasing the connection lease wakes one waiter, not every waiter
     auto db = loop.run(storage::open_sqlite(":memory:"));
     auto before = loop.resumed();

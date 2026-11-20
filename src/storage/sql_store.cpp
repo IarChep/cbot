@@ -44,7 +44,7 @@ struct sql_store::tx_view final : sql_database, kv_store {
 };
 
 sql_store::sql_store(std::unique_ptr<sql_backend> b) : backend_(std::move(b)) {}
-sql_store::~sql_store() = default;
+sql_store::~sql_store() { purge_.request_stop(); }  // the member then destroys the purge task
 
 sql_store::lease::~lease() {
   if (s_) s_->conn_.unlock();
@@ -81,18 +81,20 @@ task<void> sql_store::init() {
       if (col.rows.empty()) co_await run("ALTER TABLE cbot_kv ADD COLUMN expires_at BIGINT", {});
     }
   }
-  spawn([w = weak_from_this()]() -> task<void> {
-    for (;;) {
-      co_await sleep(std::chrono::seconds(60));
-      auto self = w.lock();
-      if (!self) co_return;
-      try {
-        co_await self->purge_expired();
-      } catch (...) {
-        log::exception(std::current_exception());
-      }
+  if (shard_id() == 0) purge_.spawn(purge_loop());  // several shards open one file: one purge is enough
+}
+
+task<void> sql_store::purge_loop() {
+  for (;;) {
+    co_await sleep(std::chrono::seconds(60));
+    try {
+      co_await purge_expired();
+    } catch (const cancelled&) {
+      throw;
+    } catch (...) {
+      log::exception(std::current_exception());
     }
-  });
+  }
 }
 
 task<void> sql_store::purge_expired() {

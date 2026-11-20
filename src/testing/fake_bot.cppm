@@ -53,6 +53,7 @@ class fake_bot {
   T run(task<T> t);
   std::size_t in_flight();  // updates queued or being handled, all shards
   void shutdown();          // every shard's dispatcher: no more updates, parked dialogs cancelled
+  std::uint64_t dropped_updates() const noexcept;  // repeated update ids dropped, as cbot::bot does
 
   // The user's language_code in fed updates.
   void language(std::string code);

@@ -29,7 +29,7 @@ class sqlite_backend final : public sql_backend {
     // without WAL every KV/FSM write is a separate fsync
     exec("PRAGMA journal_mode=WAL", {});
     exec("PRAGMA synchronous=NORMAL", {});
-    exec("PRAGMA busy_timeout=5000", {});
+    exec(std::format("PRAGMA busy_timeout={}", default_busy_timeout.count()), {});
   }
 
   bool is_postgres() const noexcept override { return false; }
