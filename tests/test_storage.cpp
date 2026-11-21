@@ -266,6 +266,25 @@ int main() {
     expect(committed && rows.size() == 1 && std::get<std::int64_t>(rows[0][0]) == 2,
            std::format("tx_body_stopped_rolls_back: {} row(s) left", rows.size()));
   }
+  {  // end_tx_runs_while_stopping: shard 0 stopping must still end a transaction a shard began
+    auto db = loop.run(storage::open_sqlite(":memory:"));
+    loop.run(db->begin_tx(7));
+    {
+      scope s(scope::errors::log);
+      s.request_stop();  // as at shutdown: the task that ends the transaction is spawned stopped
+      s.spawn(db->end_tx(7, false));
+      loop.run(s.join());
+    }
+    bool began = false;
+    try {
+      loop.run(db->begin_tx(8));  // "cannot start a transaction within a transaction" if 7 is open
+      began = true;
+      loop.run(db->end_tx(8, true));
+    } catch (const std::exception& e) {
+      std::println(std::cerr, "end_tx_runs_while_stopping: {}", e.what());
+    }
+    expect(began, "end_tx_runs_while_stopping: the rollback ran and the connection is free");
+  }
   {  // spec H.2: the purge loop lives in the store's own scope and ends with the store
     long before = live_frames();
     {

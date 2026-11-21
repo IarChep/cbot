@@ -672,6 +672,32 @@ void timeout_over_offload_does_not_block() {
   expect(v == 4 && ms >= 150, std::format("timeout_over_offload_does_not_block: the job's value after the job ({} ms)", ms));
 }
 
+// A caller stopped while `t` waits in offload, then the deadline passes: the caller ends stopped,
+// not with timeout_error (review 2026-11-21, N3).
+task<int> offload_then_yield() {
+  co_await offload([] { std::this_thread::sleep_for(50ms); });
+  co_await yield();  // the first point where `t` sees the stop
+  co_return 1;
+}
+task<void> stopped_timeout_caller(int& outcome) {  // 0 value, 1 timeout_error, 2 stopped
+  try {
+    auto r = co_await stopped_as_optional(timeout(10ms, offload_then_yield()));
+    outcome = r ? 0 : 2;
+  } catch (const timeout_error&) {
+    outcome = 1;
+  }
+}
+void timeout_caller_stopped_during_offload() {
+  event_loop loop;
+  int outcome = -1;
+  scope s(scope::errors::log);
+  s.spawn(stopped_timeout_caller(outcome));
+  loop.run(sleep(5ms));
+  s.request_stop();
+  loop.run(s.join());
+  expect(outcome == 2, std::format("timeout_caller_stopped_during_offload: outcome {} (want 2: stopped)", outcome));
+}
+
 }  // namespace
 
 int main() {
@@ -707,5 +733,6 @@ int main() {
   timeout_expires_in_on_shard();
   timeout_caller_stopped();
   timeout_over_offload_does_not_block();
+  timeout_caller_stopped_during_offload();
   return finish();
 }

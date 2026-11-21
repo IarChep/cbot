@@ -278,6 +278,9 @@ class [[nodiscard]] timeout_awaiter {
   };
   void expire() noexcept {
     expired_ = true;
+    // The caller's stop came first (`t` is in a wait that cannot be stopped, such as offload): it
+    // stays a stop of the caller, not a timeout_error.
+    if (src_.stop_requested()) return;
     t_.handle().promise().intercept = true;  // the stop it asks for lands here, not at the caller's
     src_.request_stop();
   }

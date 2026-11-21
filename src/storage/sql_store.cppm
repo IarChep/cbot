@@ -46,7 +46,9 @@ class sql_store final : public sql_database, public kv_store {
   // while BEGIN still waits for the connection.
   task<void> begin_tx(std::uint64_t id);
   task<sql_result> tx_query(std::uint64_t id, std::string sql, std::vector<sql_value> params);
-  task<void> end_tx(std::uint64_t id, bool commit);
+  // Unstoppable: it must run even while shard 0 stops, or the connection stays leased (or goes
+  // back inside an open BEGIN).
+  task<void> end_tx(std::uint64_t id, bool commit) { return detail::unstoppable(end_tx_body(id, commit)); }
 
  private:
   // shortcut: a pool of one connection; a real pool (postgres ?pool=N) replaces acquire() only.
@@ -63,6 +65,7 @@ class sql_store final : public sql_database, public kv_store {
   struct tx_view;
 
   task<lease> acquire();
+  task<void> end_tx_body(std::uint64_t id, bool commit);
   task<sql_result> run(std::string sql, std::vector<sql_value> params);  // caller holds the lease
   task<void> purge_expired();
   task<void> purge_loop();  // every 60 s, in tasks_

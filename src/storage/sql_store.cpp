@@ -140,13 +140,19 @@ task<void> sql_store::transaction(std::move_only_function<task<void>(sql_databas
 }
 
 task<void> sql_store::begin_tx(std::uint64_t id) {
-  auto l = co_await acquire();
-  co_await run("BEGIN", {});
+  std::optional<lease> l;
+  try {
+    l.emplace(co_await acquire());
+    co_await run("BEGIN", {});
+  } catch (...) {
+    ended_early_.erase(id);  // an end_tx that came first has nothing left to end
+    throw;
+  }
   if (ended_early_.erase(id)) {  // its caller gave up while BEGIN waited
-    co_await run("ROLLBACK", {});
+    co_await detail::unstoppable(run("ROLLBACK", {}));
     co_return;
   }
-  open_tx_.emplace(id, std::move(l));
+  open_tx_.emplace(id, std::move(*l));
 }
 
 task<sql_result> sql_store::tx_query(std::uint64_t id, std::string sql, std::vector<sql_value> params) {
@@ -154,7 +160,7 @@ task<sql_result> sql_store::tx_query(std::uint64_t id, std::string sql, std::vec
   co_return co_await run(std::move(sql), std::move(params));
 }
 
-task<void> sql_store::end_tx(std::uint64_t id, bool commit) {
+task<void> sql_store::end_tx_body(std::uint64_t id, bool commit) {
   auto it = open_tx_.find(id);
   if (it == open_tx_.end()) {
     ended_early_.insert(id);
