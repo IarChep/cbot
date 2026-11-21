@@ -210,9 +210,56 @@ consteval std::string_view transfer_error(std::string_view what) {
                                    "' is not shard_transferable: " + shard_offender(^^T) + " (pass an owning type)");
 }
 
-template <class T>
+// A view argument travels as an owning copy (std::string_view -> std::string, std::span<const T> ->
+// std::vector<T>); the callee gets a view of that copy, which lives in the call's frame until the
+// callee returns. Anything else travels as itself.
+template <class A>
+struct owned {
+  using type = A;
+  static constexpr bool view = false;
+};
+template <class C, class Tr>
+struct owned<std::basic_string_view<C, Tr>> {
+  using type = std::basic_string<C, Tr>;
+  static constexpr bool view = true;
+};
+template <class T, std::size_t E>
+struct owned<std::span<const T, E>> {
+  using type = std::vector<T>;
+  static constexpr bool view = true;
+};
+template <class A>
+using owned_t = typename owned<A>::type;
+
+template <class A>
+owned_t<A> own(A a) {
+  if constexpr (owned<A>::view)
+    return owned_t<A>(a.begin(), a.end());
+  else
+    return a;  // A is a by-value parameter: moved out
+}
+
+// How the callee receives an argument: a view of the copy (an lvalue), or the value moved.
+template <class A>
+decltype(auto) pass(owned_t<A>& o) noexcept {
+  if constexpr (owned<A>::view)
+    return static_cast<owned_t<A>&>(o);
+  else
+    return static_cast<owned_t<A>&&>(o);
+}
+
+template <class>
+inline constexpr bool mutable_span = false;
+template <class T, std::size_t E>
+inline constexpr bool mutable_span<std::span<T, E>> = !std::is_const_v<T>;
+
+template <class A>
 constexpr void require_argument() {
-  static_assert(shard_transferable<T>, transfer_error<T>("on_shard/post_to_shard: argument"));
+  if constexpr (mutable_span<A>)
+    static_assert(false, "on_shard/post_to_shard: the callee could write to a std::span<T> argument and the caller "
+                         "would not see it; pass std::span<const T> or an owning type");
+  else
+    static_assert(shard_transferable<owned_t<A>>, transfer_error<A>("on_shard/post_to_shard: argument"));
 }
 
 template <class R>
@@ -287,26 +334,26 @@ struct call_awaiter {
 // The remote half of on_shard(): runs F on this shard and sends the reply home. It intercepts a
 // stop of F (this shard stopping) and reports it, so the caller is stopped as well.
 template <class R, class F, class... A>
-task<void> serve_call(std::shared_ptr<call_state<R>> st, std::size_t origin, A... args) {
+task<void> serve_call(std::shared_ptr<call_state<R>> st, std::size_t origin, owned_t<A>... args) {
   try {
     if constexpr (shard_call<F, A...>::is_task) {
       if constexpr (std::is_void_v<R>) {
-        if (co_await stopped_as_optional(F{}(std::move(args)...)))
+        if (co_await stopped_as_optional(F{}(pass<A>(args)...)))
           st->value = true;
         else
           st->remote_stopped = true;
       } else {
-        if (auto v = co_await stopped_as_optional(F{}(std::move(args)...)))
+        if (auto v = co_await stopped_as_optional(F{}(pass<A>(args)...)))
           st->value.emplace(std::move(*v));
         else
           st->remote_stopped = true;
       }
     } else {
       if constexpr (std::is_void_v<R>) {
-        F{}(std::move(args)...);
+        F{}(pass<A>(args)...);
         st->value = true;
       } else {
-        st->value.emplace(F{}(std::move(args)...));
+        st->value.emplace(F{}(pass<A>(args)...));
       }
     }
   } catch (...) {
@@ -316,11 +363,18 @@ task<void> serve_call(std::shared_ptr<call_state<R>> st, std::size_t origin, A..
 }
 
 template <class F, class... A>
-task<void> run_posted(A... args) {
+task<void> run_posted(owned_t<A>... args) {
   if constexpr (shard_call<F, A...>::is_task)
-    co_await F{}(std::move(args)...);
+    co_await F{}(pass<A>(args)...);
   else
-    F{}(std::move(args)...);
+    F{}(pass<A>(args)...);
+}
+
+// on_shard() on the calling shard: the same copies as a remote call, so a view argument behaves
+// the same at any shard count.
+template <class F, class... A>
+auto call_here(F& f, owned_t<A>&... args) {
+  return f(pass<A>(args)...);
 }
 
 template <class F>
@@ -341,8 +395,15 @@ inline bool runs_here(shards* s, std::size_t n) {
 
 export namespace cbot {
 
+// An argument on_shard/post_to_shard accept: a shard_transferable value, or a view
+// (std::string_view, std::span<const T>) that is copied for the callee. A mutable std::span<T> is not
+// accepted: the callee could write to it and the caller would not see it.
+template <class A>
+concept shard_argument = shard_transferable<detail::owned_t<A>> && !detail::mutable_span<A>;
+
 // Runs f(args...) on shard `n` and resumes the caller on its own shard with the result (f may
-// return R or task<R>). f must not capture; args and R must be shard_transferable and are moved.
+// return R or task<R>). f must not capture; args must be shard_argument and are moved (a view is
+// copied, and f sees a view of the copy until it returns); R must be shard_transferable.
 // Exceptions travel back. A stopped caller is stopped at once; the remote call still runs to its
 // end and its reply is dropped. A remote call stopped by its shard stops the caller. Same shard,
 // or one shard: a direct call.
@@ -356,15 +417,23 @@ task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A.
 
   auto* s = shards::current();
   if (detail::runs_here(s, n)) {
-    if constexpr (detail::shard_call<F, A...>::is_task)
-      co_return co_await f(std::move(args)...);
-    else
-      co_return f(std::move(args)...);
+    if constexpr ((detail::owned<A>::view || ...)) {  // the copies live in this frame until f is done
+      std::tuple<detail::owned_t<A>...> own(detail::own<A>(std::move(args))...);
+      if constexpr (detail::shard_call<F, A...>::is_task)
+        co_return co_await std::apply([&](auto&... o) { return detail::call_here<F, A...>(f, o...); }, own);
+      else
+        co_return std::apply([&](auto&... o) { return detail::call_here<F, A...>(f, o...); }, own);
+    } else {  // no views: nothing to keep, and no bigger frame for the common case
+      if constexpr (detail::shard_call<F, A...>::is_task)
+        co_return co_await f(std::move(args)...);
+      else
+        co_return f(std::move(args)...);
+    }
   }
   auto st = std::make_shared<detail::call_state<R>>();
   auto origin = shard_id();
-  s->send(n, [st, origin, ... args = std::move(args)]() mutable {
-    spawn(detail::serve_call<R, F>(st, origin, std::move(args)...));
+  s->send(n, [st, origin, ... args = detail::own<A>(std::move(args))]() mutable {
+    spawn(detail::serve_call<R, F, A...>(st, origin, std::move(args)...));
   });
   detail::call_awaiter<R> reply(st);
   co_await reply;
@@ -379,10 +448,12 @@ void post_to_shard(std::size_t n, F, A... args) pre(n < shard_count()) {
   (detail::require_argument<A>(), ...);
   auto* s = shards::current();
   if (detail::runs_here(s, n)) {
-    spawn(detail::run_posted<F>(std::move(args)...));
+    spawn(detail::run_posted<F, A...>(detail::own<A>(std::move(args))...));
     return;
   }
-  s->send(n, [... args = std::move(args)]() mutable { spawn(detail::run_posted<F>(std::move(args)...)); });
+  s->send(n, [... args = detail::own<A>(std::move(args))]() mutable {
+    spawn(detail::run_posted<F, A...>(std::move(args)...));
+  });
 }
 
 }  // namespace cbot
