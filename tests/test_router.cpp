@@ -39,6 +39,9 @@ struct [[=cbot::button_id(501)]] clash {  // another type, the same id
 struct note {  // up to 200 bytes: a long one does not fit in callback_data
   [[=cbot::max_len(200)]] std::string text;
 };
+struct [[=cbot::inline_only{}]] short_note {
+  [[=cbot::max_len(200)]] std::string text;
+};
 struct user_role {
   std::string name;
 };
@@ -224,6 +227,9 @@ int main() {
     }
     expect_throws<std::length_error>([] { (void)encode_button(note{std::string(200, 'x')}); },
                                      "encode_button alone: the long value does not fit");
+    expect_throws<std::length_error>([] { tg::keyboard{}.button("x", short_note{std::string(200, 'x')}); },
+                                     "inline_only: a long value is an error, not stored");
+    expect(tg::keyboard{}.button("x", short_note{"ok"}).stores().empty(), "inline_only: a short value is fine");
   }
 
   // ---- errors through middleware, next() twice, context data, sub-routers ----
