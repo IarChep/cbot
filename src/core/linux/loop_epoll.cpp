@@ -24,8 +24,10 @@ void event_loop::open_platform() {
     ::close(ep);
     throw std::system_error(errno, std::system_category(), "eventfd");
   }
+  // Edge-triggered, as mio's waker: every write() is a new edge, so the loop never reads the eventfd
+  // on a wake-up (one system call fewer per wake). It is read only when its counter is full.
   epoll_event e{};
-  e.events = EPOLLIN;
+  e.events = EPOLLIN | EPOLLET;
   e.data.ptr = nullptr;
   if (epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e) != 0) {
     ::close(ev);
@@ -57,9 +59,14 @@ void event_loop::stop_on_interrupt() {
   sigaction(SIGTERM, &sa, nullptr);
 }
 
+// Any thread, and the signal handler (write and read are async-signal-safe).
 void event_loop::wake_platform() {
   std::uint64_t one = 1;
-  [[maybe_unused]] auto r = ::write(int(wake_fd_), &one, sizeof one);
+  if (::write(int(wake_fd_), &one, sizeof one) < 0 && errno == EAGAIN) {  // counter full: reset it, wake again
+    std::uint64_t v;
+    [[maybe_unused]] auto r = ::read(int(wake_fd_), &v, sizeof v);
+    [[maybe_unused]] auto w = ::write(int(wake_fd_), &one, sizeof one);
+  }
 }
 
 void event_loop::wait_platform(std::chrono::milliseconds timeout) {
@@ -70,12 +77,7 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
     throw std::system_error(errno, std::system_category(), "epoll_wait");
   }
   for (int i = 0; i < n; ++i) {
-    if (!events[i].data.ptr) {
-      std::uint64_t v;
-      while (::read(int(wake_fd_), &v, sizeof v) > 0) {
-      }
-      continue;
-    }
+    if (!events[i].data.ptr) continue;  // the eventfd: edge-triggered, nothing to read
     auto* w = static_cast<linux_::waiter*>(events[i].data.ptr);
     if (w->fired) continue;
     w->fired = true;

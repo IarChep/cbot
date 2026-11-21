@@ -133,6 +133,15 @@ task<void> offload_threads(shared<std::set<std::thread::id>>& ids) {
 
 }  // namespace
 
+// Each on_shard() round trip with no idle polling: every message wakes a sleeping shard through
+// its eventfd (the default 20 us of polling would mask that path).
+task<long> ping_sleeping(std::size_t i, int n) {
+  if (i != 0) co_return 0;
+  long sum = 0;
+  for (int k = 0; k < n; ++k) sum += co_await on_shard(1, [](int x) { return x + 1; }, k);
+  co_return sum;
+}
+
 int main() {
   {  // four shards: each runs f(i) on its own thread with its own shard_id()
     shards s({.threads = 4});
@@ -149,6 +158,12 @@ int main() {
     shards s({.threads = 1});
     auto id = s.run<std::thread::id>([](std::size_t) { return thread_of(); });
     expect(id == std::this_thread::get_id(), "shards: threads = 1 runs on the caller");
+  }
+  {  // wakes_without_idle_poll
+    constexpr int n = 10'000;
+    shards s({.threads = 2, .idle_poll = std::chrono::microseconds(0)});
+    auto sum = s.run<long>([](std::size_t i) { return ping_sleeping(i, n); });
+    expect(sum == long(n) * (n + 1) / 2, std::format("wakes_without_idle_poll: sum {}", sum));
   }
   {  // on_shard: result, exceptions, cancellation, post, stress across 4 shards
     shards s({.threads = 4});
