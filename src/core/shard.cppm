@@ -24,6 +24,11 @@ std::size_t shard_count() noexcept;
 // Annotation for types whose values must stay on their shard: [[=cbot::shard_local{}]].
 struct shard_local {};
 
+// Annotation for a type that is safe to share between shards by itself (atomics, a mutex inside):
+// [[=cbot::shard_safe{}]] lets it through shard_transferable without looking at its fields. The
+// user vouches for it (Swift's @unchecked Sendable, Rust's unsafe impl Send + Sync).
+struct shard_safe {};
+
 // Annotation for the field that picks a value's shard (a persistent job's chat, ...):
 //   struct reminder { [[=cbot::shard_key{}]] std::int64_t chat; std::string text; };
 struct shard_key {};
@@ -131,6 +136,7 @@ consteval std::string shard_offender(std::meta::info t, std::vector<std::meta::i
   for (auto s : seen)
     if (s == t) return "";  // recursive type (node with unique_ptr<node>): judged where it started
   if (!is_complete_type(t)) return name() + " is incomplete";
+  if (!annotations_of_with_type(t, ^^cbot::shard_safe).empty()) return "";  // vouched for: fields not checked
   if (!annotations_of_with_type(t, ^^cbot::shard_local).empty()) return name() + " is [[=cbot::shard_local]]";
   // ^^ cannot name templates the std module re-exports with using-declarations: take each one
   // from a sample specialization instead.
