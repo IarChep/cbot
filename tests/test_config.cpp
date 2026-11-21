@@ -64,6 +64,10 @@ int main() {
   expect(fails(R"({"blocking_threads":-1})", token, "blocking_threads"), "negative blocking_threads");
   expect(all_defaults.idle_poll_us == 20, "idle_poll_us: 20 by default");
   expect(fails(R"({"idle_poll_us":-1})", token, "idle_poll_us"), "negative idle_poll_us");
+  expect(all_defaults.callback_alphabet == "utf8" && all_defaults.button_secret.empty(), "buttons: utf8, no secret by default");
+  expect(fails(R"({"callback_alphabet":"base64"})", token, "callback_alphabet"), "unknown callback_alphabet");
+  expect(parse_config("{}", env_of({{"CBOT_TOKEN", "T"}, {"CBOT_BUTTON_SECRET", "k"}})).button_secret == "k",
+         "CBOT_BUTTON_SECRET");
 
   expect(read_config_file("does-not-exist.json", token) == "{}", "missing file + CBOT_TOKEN -> defaults");
   expect_throws<config_error>([&] { read_config_file("does-not-exist.json", none); }, "missing file, no token");

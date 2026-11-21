@@ -694,7 +694,9 @@ class [[= shard_safe{}]] foreign {
 
     // Home thread: a call has run.
     static void ended(inflight* c) noexcept {
-      if (c->calls.fetch_sub(1, std::memory_order_acq_rel) == 1 && c->doomed) delete c;
+      if (c->calls.fetch_sub(1, std::memory_order_acq_rel) == 1 && c->doomed) {
+        std::unique_ptr<inflight> last(c);  // released by bury(); the object dies with it, at home
+      }
     }
   };
 

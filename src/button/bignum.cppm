@@ -24,6 +24,12 @@ class big {
       if (w_[i]) return i * 64 + std::size_t(std::bit_width(w_[i]));
     return 0;
   }
+  // The 64 bytes, lowest first.
+  constexpr std::array<std::uint8_t, words * 8> bytes() const noexcept {
+    std::array<std::uint8_t, words * 8> out{};
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::uint8_t(w_[i / 8] >> (8 * (i % 8)));
+    return out;
+  }
   // The low word (the whole value when it is below 2^64).
   constexpr std::uint64_t low() const noexcept { return w_[0]; }
 

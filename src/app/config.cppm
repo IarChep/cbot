@@ -24,6 +24,8 @@ struct config {
   bool pin_threads = false;                 // pin shard i to CPU i
   int blocking_threads = 0;                 // one pool for blocking work (DB drivers, DNS) of all shards; 0 = auto
   int idle_poll_us = 20;                    // a shard polls for messages this long before sleeping; 0 = never
+  std::string callback_alphabet = "utf8";   // typed buttons: utf8 (459 bits) | ascii (448) | printable (420, readable)
+  std::string button_secret = {};           // key of [[=cbot::signed_button]] types; or CBOT_BUTTON_SECRET
 };
 
 // config::threads as a number (validate() has checked it).
@@ -45,6 +47,7 @@ T parse_config(std::string_view json_text, const std::function<std::optional<std
   T c = std::move(*parsed);
   if (auto t = env("CBOT_TOKEN"); t && !t->empty()) c.token = *t;
   if (auto s = env("CBOT_STORAGE"); s && !s->empty()) c.storage = *s;
+  if (auto s = env("CBOT_BUTTON_SECRET"); s && !s->empty()) c.button_secret = *s;
   validate(c);
   return c;
 }

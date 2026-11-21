@@ -10,6 +10,7 @@ export import cbot.button.bignum;
 export import cbot.button.text;
 export import cbot.button.annotations;
 export import cbot.button.schema;
+import cbot.button.hmac;
 
 namespace cbot::button_detail {
 
@@ -32,6 +33,28 @@ consteval std::string qualified_name() {
 }
 
 inline alphabet g_alphabet = alphabet::utf8;
+inline std::string g_secret;  // config button_secret: set before the shards start, then only read
+
+inline constexpr std::uint64_t sig_space = std::uint64_t(1) << 32;
+
+// The first 32 bits of HMAC-SHA256(secret, id | check | M).
+inline std::uint64_t signature(std::uint16_t id, std::uint16_t check, const cbot::detail::big& m) {
+  std::array<std::uint8_t, 4 + cbot::detail::big::words * 8> msg{};
+  msg[0] = std::uint8_t(id);
+  msg[1] = std::uint8_t(id >> 8);
+  msg[2] = std::uint8_t(check);
+  msg[3] = std::uint8_t(check >> 8);
+  auto mb = m.bytes();
+  std::ranges::copy(mb, msg.begin() + 4);
+  auto key = std::span(reinterpret_cast<const std::uint8_t*>(g_secret.data()), g_secret.size());
+  auto mac = cbot::hmac::hmac_sha256(key, msg);
+  return std::uint64_t(mac[0]) << 24 | std::uint64_t(mac[1]) << 16 | std::uint64_t(mac[2]) << 8 | mac[3];
+}
+
+template <class T>
+consteval bool is_signed_button() {
+  return !std::meta::annotations_of_with_type(^^T, ^^cbot::signed_button).empty();
+}
 
 }  // namespace cbot::button_detail
 
@@ -63,13 +86,21 @@ consteval button_tag_t button_tag() {
 // before the shards start; it is only read afterwards.
 inline alphabet button_alphabet() noexcept { return button_detail::g_alphabet; }
 inline void set_button_alphabet(alphabet a) noexcept { button_detail::g_alphabet = a; }
+// The key of [[=cbot::signed_button]] types (config button_secret). Set it before the shards start.
+inline void set_button_secret(std::string secret) { button_detail::g_secret = std::move(secret); }
 
 // callback_data for `v`. std::length_error when it does not fit in 64 bytes; std::out_of_range /
 // std::invalid_argument for a value outside its schema.
 template <button_data T>
 std::string encode_button(const T& v, alphabet a = button_alphabet()) {
   constexpr auto tag = button_tag<T>();
-  auto n = button_schema::pack(v).mul_add(button_check_space, tag.check).mul_add(button_id_space, tag.id);
+  auto m = button_schema::pack(v);
+  if constexpr (button_detail::is_signed_button<T>()) {
+    if (button_detail::g_secret.empty())
+      throw std::logic_error("a signed button needs a secret (config button_secret, set_button_secret)");
+    m = m.mul_add(button_detail::sig_space, button_detail::signature(tag.id, tag.check, m));
+  }
+  auto n = m.mul_add(button_check_space, tag.check).mul_add(button_id_space, tag.id);
   return button_text::encode(n, a);
 }
 
@@ -103,6 +134,13 @@ decoded_button<T> decode_button(std::string_view data, alphabet a = button_alpha
   if (id != tag.id) return {button_status::invalid, std::nullopt};
   auto [m, check] = rest.divmod(button_check_space);
   if (check != tag.check) return {button_status::stale, std::nullopt};
+  if constexpr (button_detail::is_signed_button<T>()) {
+    auto [value, sig] = m.divmod(button_detail::sig_space);
+    // a forgery is not an old button; the 32-bit compare is a single operation (constant time)
+    if (button_detail::g_secret.empty() || (sig ^ button_detail::signature(tag.id, tag.check, value)) != 0)
+      return {button_status::invalid, std::nullopt};
+    m = value;
+  }
   auto v = button_schema::unpack<T>(m);
   if (!v) return {button_status::stale, std::nullopt};
   return {button_status::ok, std::move(v)};

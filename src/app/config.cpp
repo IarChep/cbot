@@ -23,6 +23,9 @@ void validate(const config& c) {
     throw config_error(std::format("config: blocking_threads {} (expected 0 = auto, or 1..1024)", c.blocking_threads));
   if (c.idle_poll_us < 0 || c.idle_poll_us > 10'000)
     throw config_error(std::format("config: idle_poll_us {} (expected 0..10000)", c.idle_poll_us));
+  static constexpr std::array alphabets{"utf8", "ascii", "printable"};
+  if (!std::ranges::contains(alphabets, std::string_view(c.callback_alphabet)))
+    throw config_error(std::format("config: callback_alphabet \"{}\" (expected utf8, ascii or printable)", c.callback_alphabet));
   if (thread_count(c) > 1 && (c.storage == "sqlite::memory:" || c.storage == "sqlite:"))
     throw config_error("config: storage sqlite::memory: is one connection's database; use threads 1 or a file");
 }

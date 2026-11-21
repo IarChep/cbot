@@ -15,6 +15,7 @@ import cbot.bot.dispatcher;
 import cbot.bot.dedup;
 import cbot.storage;
 import cbot.storage.shard_sql;
+import cbot.button;
 
 namespace cbot {
 
@@ -95,6 +96,11 @@ int bot::run() {
     auto& cfg = p_->cfg;
     validate(cfg);
     log::set_level(level_of(cfg.log_level));
+    // read by every shard, so set before they start
+    set_button_alphabet(cfg.callback_alphabet == "ascii"       ? alphabet::ascii
+                        : cfg.callback_alphabet == "printable" ? alphabet::printable
+                                                               : alphabet::utf8);
+    set_button_secret(cfg.button_secret);
     auto& p = *p_;
     p.n = thread_count(cfg);
     p.signal.assign(p.n, nullptr);
