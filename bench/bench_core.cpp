@@ -140,6 +140,21 @@ task<long> round_trips(std::size_t i, long n) {
   co_return sum;
 }
 
+// The same round trip with a 64-byte string argument: an owning std::string the caller copies, or a
+// std::string_view that on_shard copies for the callee. The two should cost the same.
+task<long> string_trips(std::size_t i, long n, bool as_view) {
+  if (i != 0) co_return 0;
+  std::string data(64, 'x');
+  long sum = 0;
+  for (long k = 0; k < n; ++k) {
+    if (as_view)
+      sum += co_await on_shard(1, [](std::string_view s) { return long(s.size()); }, std::string_view(data));
+    else
+      sum += co_await on_shard(1, [](std::string s) { return long(s.size()); }, std::string(data));
+  }
+  co_return sum;
+}
+
 template <class F>
 void timed(std::string_view what, long n, F f) {
   event_loop loop;
@@ -167,6 +182,13 @@ int main(int argc, char** argv) {
     auto t0 = bench_clock::now();
     s.run<long>([n](std::size_t i) { return round_trips(i, n); });
     report("on_shard round trip (2 shards)", n, t0);
+  }
+  for (bool as_view : {false, true}) {
+    long n = 200'000 * scale;
+    shards s({.threads = 2});
+    auto t0 = bench_clock::now();
+    s.run<long>([n, as_view](std::size_t i) { return string_trips(i, n, as_view); });
+    report(as_view ? "on_shard, string_view(64) argument" : "on_shard, std::string(64) argument", n, t0);
   }
   {  // the same without polling before sleep: every message wakes a sleeping shard (as Tokio's
      // current_thread runtimes, which park at once)

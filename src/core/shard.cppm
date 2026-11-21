@@ -378,12 +378,14 @@ struct owned<std::span<const T, E>> {
 template <class A>
 using owned_t = typename owned<A>::type;
 
+// The argument as it travels: a view becomes its copy; anything else is handed on as an rvalue, so
+// it is moved once, straight into the message (no extra move through a by-value parameter).
 template <class A>
-owned_t<A> own(A a) {
+decltype(auto) own(A& a) {
   if constexpr (owned<A>::view)
     return owned_t<A>(a.begin(), a.end());
   else
-    return a;  // A is a by-value parameter: moved out
+    return std::move(a);  // A&&
 }
 
 // How the callee receives an argument: a view of the copy (an lvalue), or the value moved.
@@ -578,7 +580,7 @@ task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A.
   auto* s = shards::current();
   if (detail::runs_here(s, n)) {
     if constexpr ((detail::owned<A>::view || ...)) {  // the copies live in this frame until f is done
-      std::tuple<detail::owned_t<A>...> own(detail::own<A>(std::move(args))...);
+      std::tuple<detail::owned_t<A>...> own(detail::own<A>(args)...);
       if constexpr (detail::shard_call<F, A...>::is_task)
         co_return co_await std::apply([&](auto&... o) { return detail::call_here<F, A...>(f, o...); }, own);
       else
@@ -592,7 +594,7 @@ task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A.
   }
   auto st = std::make_shared<detail::call_state<R>>();
   auto origin = shard_id();
-  s->send(n, [st, origin, ... args = detail::own<A>(std::move(args))]() mutable {
+  s->send(n, [st, origin, ... args = detail::own<A>(args)]() mutable {
     if constexpr (detail::shard_call<F, A...>::is_task)
       spawn(detail::serve_call<R, F, A...>(st, origin, std::move(args)...));
     else
@@ -612,10 +614,10 @@ void post_to_shard(std::size_t n, F, A... args) {
   (detail::require_argument<A>(), ...);
   auto* s = shards::current();
   if (detail::runs_here(s, n)) {
-    spawn(detail::run_posted<F, A...>(detail::own<A>(std::move(args))...));
+    spawn(detail::run_posted<F, A...>(detail::own<A>(args)...));
     return;
   }
-  s->send(n, [... args = detail::own<A>(std::move(args))]() mutable {
+  s->send(n, [... args = detail::own<A>(args)]() mutable {
     if constexpr (detail::shard_call<F, A...>::is_task)
       spawn(detail::run_posted<F, A...>(std::move(args)...));
     else

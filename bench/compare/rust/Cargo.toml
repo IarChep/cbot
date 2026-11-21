@@ -6,6 +6,11 @@ edition = "2021"
 [dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 
+[features]
+# Tokio with its I/O driver, as any networked program has it: a parked runtime then sleeps in
+# epoll_wait and is woken through an eventfd (as a cbot shard). Without it, it parks on a futex.
+io = ["tokio/net"]
+
 [profile.release]
 opt-level = 3
 lto = true
