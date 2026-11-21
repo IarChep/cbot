@@ -43,6 +43,7 @@ cbot_add(cbot_lib
           src/button/text.cppm
           src/button/annotations.cppm
           src/button/schema.cppm
+          src/button/codec.cppm
           src/tg/input_file.cppm
           src/tg/gen/types.cppm
           src/tg/gen/methods.cppm

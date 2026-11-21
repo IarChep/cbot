@@ -4,6 +4,7 @@ import cbot.testing;
 import cbot.button.bignum;
 import cbot.button.text;
 import cbot.button.schema;
+import cbot.button;
 
 using namespace cbot;
 using cbot::detail::big;
@@ -212,6 +213,55 @@ void schema() {
   expect(!button_schema::unpack<open_book>(button_schema::domain<open_book>()).has_value(), "unpack: extra tail rejected");
 }
 
+// ---- task 3: tag, codec, forged data ----
+
+struct [[=cbot::button_id(77)]] v1 {
+  [[=cbot::range(0, 9)]] int a;
+};
+struct [[=cbot::button_id(77)]] v2 {  // v1 with one more field: same id, another schema
+  [[=cbot::range(0, 9)]] int a;
+  bool b;
+};
+struct narrow {
+  [[=cbot::range(0, 2)]] int x;
+  bool operator==(const narrow&) const = default;
+};
+
+void codec() {
+  static_assert(cbot::button_tag<v1>().id == 77 && cbot::button_tag<v2>().id == 77);
+  static_assert(cbot::button_tag<v1>().check != cbot::button_tag<v2>().check, "the schema check tells them apart");
+  static_assert(cbot::button_tag<open_book>().id != 0, "id 0 is kept for data stored on the server");
+  static_assert(cbot::button_tag<open_book>().id != cbot::button_tag<catalog_page>().id);
+
+  for (auto a : {alphabet::utf8, alphabet::ascii, alphabet::printable}) {
+    auto t = encode_button(open_book{7, 3}, a);
+    auto r = decode_button<open_book>(t, a);
+    expect(r.status == button_status::ok && r.value && *r.value == open_book{7, 3}, std::format("open_book round trip ({})", int(a)));
+    auto tag = peek_tag(t, a);
+    expect(tag && tag->id == cbot::button_tag<open_book>().id, "peek_tag reads the type id");
+  }
+  expect(encode_button(open_book{7, 3}, alphabet::utf8).size() <= 9, "open_book{7, 3}: at most 9 bytes");
+  everything e{.b = true, .e = sort_by::year, .oi = 5, .digits = {1, 2, 3}, .v = inner{true, 5}, .name = "abc",
+               .i64 = -77, .u64 = 1u << 20, .maybe = 2, .oin = std::nullopt};
+  auto te = encode_button(e, alphabet::utf8);
+  auto re = decode_button<everything>(te, alphabet::utf8);
+  expect(re.status == button_status::ok && re.value && *re.value == e, "everything round trip");
+
+  auto old = encode_button(v1{4}, alphabet::utf8);
+  expect(decode_button<v2>(old, alphabet::utf8).status == button_status::stale, "a changed schema: stale, not wrong values");
+  expect(decode_button<open_book>(old, alphabet::utf8).status == button_status::invalid, "another type: invalid");
+  expect(decode_button<open_book>("yes", alphabet::utf8).status == button_status::invalid, "a raw string: invalid");
+
+  std::mt19937_64 rng(7);
+  int ok = 0;
+  for (int i = 0; i < 100'000; ++i) {
+    std::string junk(std::size_t(rng() % 65), '\0');
+    for (auto& c : junk) c = char(rng() % (i % 2 ? 128 : 256));  // half ASCII, so many are valid text
+    if (decode_button<narrow>(junk, alphabet::utf8).status == button_status::ok) ++ok;
+  }
+  expect(ok == 0, std::format("random bytes: {} decoded as a narrow button", ok));
+}
+
 }  // namespace
 
 int main() {
@@ -220,5 +270,6 @@ int main() {
   round_trips();
   rejects();
   schema();
+  codec();
   return finish();
 }
