@@ -140,6 +140,13 @@ struct everything {
   bool operator==(const everything&) const = default;
 };
 
+// string_view::find is not a constant expression under -fsanitize=undefined (it null-checks the pointer)
+consteval bool contains(std::string_view s, std::string_view part) {
+  for (std::size_t i = 0; i + part.size() <= s.size(); ++i)
+    if (s.substr(i, part.size()) == part) return true;
+  return false;
+}
+
 struct with_float { float x; };
 struct with_string { std::string s; };
 struct with_pointer { int* p; };
@@ -148,9 +155,9 @@ struct nested_bad { open_book ok; with_float bad; };
 static_assert(cbot::button_data<open_book> && cbot::button_data<catalog_page> && cbot::button_data<everything>);
 static_assert(!cbot::button_data<with_float> && !cbot::button_data<with_string> && !cbot::button_data<with_pointer> &&
               !cbot::button_data<with_view> && !cbot::button_data<nested_bad>);
-static_assert(button_schema::error<nested_bad>().find("bad.x") != std::string_view::npos, "the error names the field path");
-static_assert(button_schema::error<with_string>().find("max_len") != std::string_view::npos);
-static_assert(button_schema::error<with_float>().find("scale") != std::string_view::npos);
+static_assert(contains(button_schema::error<nested_bad>(), "bad.x"), "the error names the field path");
+static_assert(contains(button_schema::error<with_string>(), "max_len"));
+static_assert(contains(button_schema::error<with_float>(), "scale"));
 
 template <class T>
 bool round_trip(const T& v) {
