@@ -329,7 +329,7 @@ stop_token token_of(std::coroutine_handle<P> h) noexcept {
     return {};
 }
 
-// Whether the coroutine behind `h` was asked to stop (no token copy: one atomic load).
+// Whether the coroutine behind `h` was asked to stop (no token copy).
 template <class P>
 bool stop_requested(std::coroutine_handle<P> h) noexcept {
   if constexpr (requires { h.promise().stop; })

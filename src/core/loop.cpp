@@ -9,9 +9,9 @@ constinit thread_local event_loop* t_current = nullptr;
 void no_loop_on_thread() { throw std::logic_error("no event_loop on this thread"); }
 
 #ifdef CBOT_CHAOS
-// Test builds: CBOT_TEST_SHUFFLE=<seed> runs each turn's ready coroutines in a random order (Trio
-// shuffles its run batches the same way), to catch code that depends on an order cbot does not
-// promise. Compiled into debug builds only (lib/CMakeLists.txt), never into release.
+// Test builds: CBOT_TEST_SHUFFLE=<seed> runs each turn's ready coroutines in a random order, to
+// catch code that depends on an order cbot does not promise (Trio reverses its run batch with
+// probability 1/2 for the same reason, and shuffles it under Hypothesis). Compiled into debug builds only (lib/CMakeLists.txt), never into release.
 std::optional<std::mt19937_64>& chaos_rng() {
   thread_local std::optional<std::mt19937_64> rng = [] -> std::optional<std::mt19937_64> {
     auto* seed = std::getenv("CBOT_TEST_SHUFFLE");

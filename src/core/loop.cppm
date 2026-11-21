@@ -39,7 +39,7 @@ class task_set {
   inline bool stop_requested() const noexcept { return src_.stop_requested(); }
   void destroy_all() noexcept;
 
-  std::move_only_function<void(std::exception_ptr)> on_error;  // a child threw (cancelled included)
+  std::move_only_function<void(std::exception_ptr)> on_error;  // a child threw (a stopped child did not)
   std::move_only_function<void()> on_empty;                    // the last child finished
 
   void finished(task_node* n, std::exception_ptr e) noexcept;  // called by a child's final suspend
@@ -231,10 +231,11 @@ class event_loop {
   std::chrono::microseconds idle_poll_{0};
   std::atomic<bool> sleeping_{false};
   std::uint64_t resumed_ = 0;
-  // While coroutines are ready, I/O is polled once io_poll_interval coroutines have been resumed
-  // since the last poll: a poll is a system call that costs more than a resumption. Counted in
-  // resumptions, not turns, since one turn runs the whole ready batch (61: Tokio's event_interval,
-  // one tick per task poll, from Go).
+  // While coroutines are ready, I/O is polled before a turn once io_poll_interval coroutines have
+  // been resumed since the last poll: a poll is a system call that costs more than a resumption.
+  // Counted in resumptions, not turns, since one turn runs the whole ready batch (61: Tokio's
+  // event_interval, one tick per task poll, from Go). Unlike Tokio, a turn is not cut at 61: with a
+  // batch wider than that, I/O is polled once per batch.
   static constexpr std::uint64_t io_poll_interval = 61;
   std::uint64_t polled_at_ = 0;  // resumed_ at the last I/O poll
   std::optional<clock::time_point> manual_;  // set by use_manual_time()
@@ -303,7 +304,9 @@ namespace detail {
 // An awaiter's coroutine was asked to stop: queue the interception point it stops at. The awaiter
 // is not resumed; whoever owns the chain destroys it.
 inline void schedule_stopped(promise_base* p) {
-  if (auto h = stopped_unwind(p)) event_loop::current().schedule(h);
+  auto h = stopped_unwind(p);
+  // noop: the interception point runs synchronously right now (timeout's first run of its task)
+  if (h && h.address() != std::noop_coroutine().address()) event_loop::current().schedule(h);
 }
 
 // yield(): back of the ready queue; a stop request stops the coroutine instead.
