@@ -170,6 +170,124 @@ task<int> destroyed_once_suite(std::size_t i) {
   co_return before;
 }
 
+// ---- task 4: foreign<P> ----
+
+std::array<std::atomic<std::thread::id>, 4> g_shard_thread;  // each shard's thread
+task<void> note_thread(std::size_t i) {
+  g_shard_thread[i] = std::this_thread::get_id();
+  co_return;
+}
+
+std::atomic<int> g_resource_alive{0};
+std::atomic<std::thread::id> g_resource_died_on;
+struct resource {  // not transferable itself: it holds a pointer
+  int* self_ptr = nullptr;
+  int value = 0;
+  explicit resource(int v) : value(v) {
+    self_ptr = &value;
+    ++g_resource_alive;
+  }
+  resource(const resource&) = delete;
+  ~resource() {
+    g_resource_died_on = std::this_thread::get_id();
+    --g_resource_alive;
+  }
+};
+static_assert(!shard_transferable<resource> && !shard_transferable<std::unique_ptr<resource>>);
+static_assert(shard_transferable<foreign<std::unique_ptr<resource>>> && shard_transferable<foreign<std::shared_ptr<resource>>>);
+
+// with() takes only a synchronous function: a suspended one could be overtaken by the delete that
+// a destroyed handle sends home
+task<int> async_fn(resource& r) { co_return r.value; }
+constexpr auto async_with = [](resource& r) { return async_fn(r); };
+constexpr auto sync_with = [](resource& r) { return r.value; };
+template <class F>
+concept can_call_with = requires(const foreign<std::unique_ptr<resource>>& f, F fn) { f.with(fn); };
+static_assert(!can_call_with<decltype(async_with)> && can_call_with<decltype(sync_with)>);
+
+struct foreign_report {
+  std::size_t made_on = 99, ran_on = 99;
+  int value = 0;
+  bool moved_old_home = false;
+  bool copy_same = false;
+};
+
+task<foreign<std::unique_ptr<resource>>> make_on(std::size_t n, int v) {
+  co_return co_await on_shard(n, [](int x) { return foreign(std::make_unique<resource>(x)); }, v);
+}
+
+task<int> foreign_suite(std::size_t i, foreign_report& r) {
+  co_await note_thread(i);
+  if (i != 0) co_return 0;
+  co_await sleep(std::chrono::milliseconds(5));  // every shard noted its thread
+  {  // with_runs_at_home
+    auto f = co_await make_on(2, 41);
+    r.made_on = f.home();
+    r.value = co_await f.with([](resource& x, int add) { return x.value + add; }, 1);
+    r.ran_on = co_await f.with([](resource&) { return shard_id(); });
+    // destroyed_at_home: the handle dies here on shard 0
+  }
+  for (int k = 0; k < 100 && g_resource_alive != 0; ++k) co_await sleep(std::chrono::milliseconds(1));
+  {  // move_assign_sends_old_home
+    auto a = co_await make_on(1, 1);
+    auto b = co_await make_on(3, 3);
+    a = std::move(b);  // the object on shard 1 goes home and dies there
+    for (int k = 0; k < 100 && g_resource_alive != 1; ++k) co_await sleep(std::chrono::milliseconds(1));
+    r.moved_old_home = g_resource_alive == 1 && g_resource_died_on.load() == g_shard_thread[1].load() && a.home() == 3;
+  }
+  for (int k = 0; k < 100 && g_resource_alive != 0; ++k) co_await sleep(std::chrono::milliseconds(1));
+  {  // copy_shared: a second handle to the same object, made here (the count is atomic)
+    auto s = co_await on_shard(2, []() { return foreign(std::make_shared<resource>(5)); });
+    auto c = s.copy();
+    auto addr = [](resource& x) { return reinterpret_cast<std::uintptr_t>(&x); };
+    r.copy_same = c.home() == 2 && co_await s.with(addr) == co_await c.with(addr);
+  }
+  co_return 1;
+}
+
+// with_stopped_caller: the caller is stopped while fn runs at home; its handle is destroyed then and
+// sends the object home to die. The delete must not overtake fn.
+std::atomic<bool> g_fn_saw_dead{false};
+task<void> stopped_with(foreign<std::unique_ptr<resource>> f) {
+  (void)co_await f.with([](resource& x) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (g_resource_alive == 0) g_fn_saw_dead = true;
+    return x.value;
+  });
+}
+
+task<int> stopped_with_suite(std::size_t i, bool& second_ok) {
+  if (i != 0) co_return 0;
+  {
+    scope s(scope::errors::log);
+    s.spawn(stopped_with(co_await make_on(1, 7)));
+    co_await sleep(std::chrono::milliseconds(2));  // the with() call is on its way
+    s.request_stop();
+    co_await s.join();
+  }
+  for (int k = 0; k < 100 && g_resource_alive != 0; ++k) co_await sleep(std::chrono::milliseconds(1));
+  auto f = co_await make_on(1, 8);
+  second_ok = co_await f.with([](resource& x) { return x.value; }) == 8;
+  co_return 1;
+}
+
+// foreign_in_task_destroyed_by_shard_stop: a task that ignores the stop holds a handle; when the
+// shards give up waiting for it, its frame is destroyed while every shard still serves its inbox,
+// so the object dies at home.
+task<void> nap() { co_await sleep(std::chrono::hours(1)); }
+task<void> hold_and_ignore_stop(foreign<std::unique_ptr<resource>> f) {
+  co_await detail::unstoppable(nap());
+  (void)f;
+}
+task<int> shard_stop_suite(std::size_t i) {
+  co_await note_thread(i);
+  if (i != 1) co_return 0;
+  spawn(hold_and_ignore_stop(co_await make_on(2, 9)));
+  co_await sleep(std::chrono::milliseconds(5));
+  shards::current()->stop();
+  co_return 1;
+}
+
 }  // namespace
 
 int main() {
@@ -204,6 +322,44 @@ int main() {
     auto before = s.run<int>([](std::size_t i) { return destroyed_once_suite(i); });
     expect(before == 0 && g_tracked_dtors == 1,
            std::format("frozen_destroyed_once: {} before the last copy, {} in all", before, g_tracked_dtors.load()));
+  }
+  {  // with_runs_at_home, destroyed_at_home, move_assign_sends_old_home, copy_shared
+    foreign_report r;
+    shards s({.threads = 4});
+    s.run<int>([&](std::size_t i) { return foreign_suite(i, r); });
+    expect(r.made_on == 2 && r.ran_on == 2 && r.value == 42, std::format("with_runs_at_home: home {}, ran on {}, {}", r.made_on, r.ran_on, r.value));
+    expect(r.moved_old_home, "move_assign_sends_old_home");
+    expect(r.copy_same, "copy_shared: the copy reaches the same object at the same home");
+    expect(g_resource_alive == 0, std::format("foreign: every object destroyed ({} left)", g_resource_alive.load()));
+  }
+  {  // destroyed_at_home, on its own: the last object of the run above died on its home thread
+    g_resource_alive = 0;
+    shards s({.threads = 4});
+    s.run<int>([](std::size_t i) -> task<int> {
+      co_await note_thread(i);
+      if (i != 0) co_return 0;
+      { auto f = co_await make_on(3, 1); }
+      for (int k = 0; k < 100 && g_resource_alive != 0; ++k) co_await sleep(std::chrono::milliseconds(1));
+      co_return 0;
+    });
+    expect(g_resource_died_on.load() == g_shard_thread[3].load(), "destroyed_at_home: the destructor ran on shard 3's thread");
+  }
+  {  // with_stopped_caller
+    bool second_ok = false;
+    shards s({.threads = 2});
+    s.run<int>([&](std::size_t i) { return stopped_with_suite(i, second_ok); });
+    expect(!g_fn_saw_dead && second_ok && g_resource_alive == 0,
+           std::format("with_stopped_caller: fn after the delete {}, next with {}, alive {}", g_fn_saw_dead.load(), second_ok, g_resource_alive.load()));
+  }
+  {  // foreign_in_task_destroyed_by_shard_stop
+    shards s({.threads = 4, .drain_timeout = std::chrono::milliseconds(50)});
+    try {
+      s.run<int>([](std::size_t i) { return shard_stop_suite(i); });
+    } catch (const cancelled&) {
+    }
+    expect(g_resource_alive == 0 && g_resource_died_on.load() == g_shard_thread[2].load(),
+           std::format("foreign_in_task_destroyed_by_shard_stop: alive {}, died at home {}", g_resource_alive.load(),
+                       g_resource_died_on.load() == g_shard_thread[2].load()));
   }
   return finish();
 }

@@ -38,6 +38,9 @@ struct shard_options {
   bool pin = false;         // pin shard i to CPU i
   std::size_t blocking_threads = 0;  // the one offload pool of all shards; 0: max(2, hardware_concurrency)
   std::chrono::microseconds idle_poll{20};  // a shard polls its inbox this long before it sleeps
+  // On stop, how long a shard waits for its tasks to end before it destroys the rest (while every
+  // shard still serves its inbox, so a handle destroyed then still reaches its home shard).
+  std::chrono::milliseconds drain_timeout{5000};
 };
 
 class shards {
@@ -75,6 +78,7 @@ class shards {
   std::size_t n_;
   bool pin_;
   std::chrono::microseconds idle_poll_;
+  std::chrono::milliseconds drain_timeout_;
   blocking_pool pool_;  // outlives every shard's loop (spec B.4: one pool)
   std::vector<std::unique_ptr<detail::spsc_queue>> q_;  // q_[from * n_ + to]; none for from == to
   std::vector<std::atomic<event_loop*>> loops_;          // set while shard i's loop may take wake-ups
@@ -466,35 +470,45 @@ struct call_awaiter {
   }
 };
 
-// The remote half of on_shard(): runs F on this shard and sends the reply home. It intercepts a
-// stop of F (this shard stopping) and reports it, so the caller is stopped as well.
+// The remote half of on_shard() for an F that returns a task: runs it on this shard and sends the
+// reply home. It intercepts a stop of F (this shard stopping) and reports it, so the caller is
+// stopped as well.
 template <class R, class F, class... A>
 task<void> serve_call(std::shared_ptr<call_state<R>> st, std::size_t origin, owned_t<A>... args) {
   try {
-    if constexpr (shard_call<F, A...>::is_task) {
-      if constexpr (std::is_void_v<R>) {
-        if (co_await stopped_as_optional(F{}(pass<A>(args)...)))
-          st->value = true;
-        else
-          st->remote_stopped = true;
-      } else {
-        if (auto v = co_await stopped_as_optional(F{}(pass<A>(args)...)))
-          st->value.emplace(std::move(*v));
-        else
-          st->remote_stopped = true;
-      }
-    } else {
-      if constexpr (std::is_void_v<R>) {
-        F{}(pass<A>(args)...);
+    if constexpr (std::is_void_v<R>) {
+      if (co_await stopped_as_optional(F{}(pass<A>(args)...)))
         st->value = true;
-      } else {
-        st->value.emplace(F{}(pass<A>(args)...));
-      }
+      else
+        st->remote_stopped = true;
+    } else {
+      if (auto v = co_await stopped_as_optional(F{}(pass<A>(args)...)))
+        st->value.emplace(std::move(*v));
+      else
+        st->remote_stopped = true;
     }
   } catch (...) {
     st->exc = std::current_exception();
   }
   shards::current()->send(origin, [st] { st->complete(); });
+}
+
+// The remote half of on_shard() for a synchronous F: runs right where the message is taken from
+// the inbox, in the order messages from the caller's shard came. So a later message from that shard
+// (the delete a destroyed foreign<P> handle sends home) never overtakes it, and no frame is made.
+template <class R, class F, class... A>
+void serve_now(std::shared_ptr<call_state<R>>& st, std::size_t origin, owned_t<A>&... args) {
+  try {
+    if constexpr (std::is_void_v<R>) {
+      F{}(pass<A>(args)...);
+      st->value = true;
+    } else {
+      st->value.emplace(F{}(pass<A>(args)...));
+    }
+  } catch (...) {
+    st->exc = std::current_exception();
+  }
+  shards::current()->send(origin, [st = std::move(st)] { st->complete(); });
 }
 
 template <class F, class... A>
@@ -543,7 +557,10 @@ concept shard_argument = shard_transferable<detail::owned_t<A>> && !detail::muta
 // end and its reply is dropped. A remote call stopped by its shard stops the caller. Same shard,
 // or one shard: a direct call.
 template <class F, class... A>
-task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A... args) pre(n < shard_count()) {
+// (contract_assert, not pre: GCC 16 drops a pre() on a template across a module import, see
+// lib/tools/probes/phase4/ctrtmpl)
+task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A... args) {
+  contract_assert(n < shard_count());
   using R = typename detail::shard_call<F, A...>::type;
   detail::require_no_captures<F>();
   (detail::require_argument<A>(), ...);
@@ -568,7 +585,10 @@ task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A.
   auto st = std::make_shared<detail::call_state<R>>();
   auto origin = shard_id();
   s->send(n, [st, origin, ... args = detail::own<A>(std::move(args))]() mutable {
-    spawn(detail::serve_call<R, F, A...>(st, origin, std::move(args)...));
+    if constexpr (detail::shard_call<F, A...>::is_task)
+      spawn(detail::serve_call<R, F, A...>(st, origin, std::move(args)...));
+    else
+      detail::serve_now<R, F, A...>(st, origin, args...);
   });
   detail::call_awaiter<R> reply(st);
   co_await reply;
@@ -578,7 +598,8 @@ task<typename detail::shard_call<F, A...>::type> on_shard(std::size_t n, F f, A.
 
 // Runs f(args...) on shard `n` without waiting; its failures are logged there.
 template <class F, class... A>
-void post_to_shard(std::size_t n, F, A... args) pre(n < shard_count()) {
+void post_to_shard(std::size_t n, F, A... args) {
+  contract_assert(n < shard_count());
   detail::require_no_captures<F>();
   (detail::require_argument<A>(), ...);
   auto* s = shards::current();
@@ -587,7 +608,10 @@ void post_to_shard(std::size_t n, F, A... args) pre(n < shard_count()) {
     return;
   }
   s->send(n, [... args = detail::own<A>(std::move(args))]() mutable {
-    spawn(detail::run_posted<F, A...>(std::move(args)...));
+    if constexpr (detail::shard_call<F, A...>::is_task)
+      spawn(detail::run_posted<F, A...>(std::move(args)...));
+    else
+      F{}(detail::pass<A>(args)...);  // synchronous: right here, in message order; a throw is logged by the inbox
   });
 }
 
@@ -622,6 +646,101 @@ class shared {
  private:
   mutable std::mutex m_;
   T v_{};
+};
+
+}  // namespace cbot
+
+// ---- foreign<P>: a handle to an object that stays on its shard -------------------------------
+
+export namespace cbot {
+
+namespace detail {
+template <class P>
+inline constexpr bool owning_pointer = false;
+template <class T, class D>
+inline constexpr bool owning_pointer<std::unique_ptr<T, D>> = true;
+template <class T>
+inline constexpr bool owning_pointer<std::shared_ptr<T>> = true;
+
+template <class P>
+inline constexpr bool is_shared_pointer = false;
+template <class T>
+inline constexpr bool is_shared_pointer<std::shared_ptr<T>> = true;
+
+// fn(T&, args...) returns a value, not a task: with() runs it whole on the object's shard.
+template <class F, class T, class... A>
+concept synchronous_on = std::invocable<F&, T&, A...> && !unwrap_task<std::invoke_result_t<F&, T&, A...>>::is_task;
+}  // namespace detail
+
+// A handle to an object that lives on its home shard (Pony's tag, Seastar's foreign_ptr): the
+// handle moves between shards, the object never does. P is std::unique_ptr<T> or std::shared_ptr<T>,
+// and T may be anything (a socket, a driver handle, a graph of pointers).
+// - get(): the object, on its home shard only (a contract; Seastar checks only in debug builds).
+// - with(fn, args...): fn(T&, args...) on the home shard (a direct call at home); fn must not capture
+//   and must be synchronous; args and the result must be able to move between shards.
+// - Destroyed or assigned away from home: the object goes home and is destroyed there (outside a
+//   running shard runtime, where it is).
+// - copy() (shared_ptr only): a second handle to the same object, made right here: the count is atomic.
+template <class P>
+  requires detail::owning_pointer<P>
+class [[= shard_safe{}]] foreign {
+ public:
+  using element_type = typename P::element_type;
+
+  explicit foreign(P p) noexcept : p_(std::move(p)), home_(shard_id()) {}
+  foreign(foreign&& o) noexcept : p_(std::move(o.p_)), home_(o.home_) {}
+  foreign& operator=(foreign&& o) noexcept {
+    if (this != &o) {
+      send_home(std::move(p_), home_);
+      p_ = std::move(o.p_);
+      home_ = o.home_;
+    }
+    return *this;
+  }
+  ~foreign() { send_home(std::move(p_), home_); }
+
+  std::size_t home() const noexcept { return home_; }
+  explicit operator bool() const noexcept { return bool(p_); }
+  element_type& get() const {
+    contract_assert(home_ == shard_id());  // at home only (not pre(): see on_shard)
+    return *p_;
+  }
+
+  template <class F, class... A>
+    requires detail::synchronous_on<F, element_type, A...>
+  task<std::invoke_result_t<F&, element_type&, A...>> with(F fn, A... args) const {
+    using R = std::invoke_result_t<F&, element_type&, A...>;
+    detail::require_no_captures<F>();
+    (detail::require_argument<A>(), ...);
+    if constexpr (!std::is_void_v<R>)
+      static_assert(shard_transferable<R>, detail::transfer_error<R>("foreign::with: result"));
+    if (home_ == shard_id()) co_return fn(*p_, std::move(args)...);
+    co_return co_await on_shard(
+        home_, [](std::uintptr_t obj, A... a) { return F{}(*reinterpret_cast<element_type*>(obj), std::move(a)...); },
+        reinterpret_cast<std::uintptr_t>(p_.get()), std::move(args)...);
+  }
+
+  foreign copy() const
+    requires detail::is_shared_pointer<P>
+  {
+    return foreign(p_, home_);
+  }
+
+ private:
+  foreign(P p, std::size_t home) noexcept : p_(std::move(p)), home_(home) {}
+
+  static void send_home(P p, std::size_t home) noexcept {
+    if (!p) return;
+    auto* s = shards::current();
+    if (!s || home == shard_id() || home >= s->size()) return;  // at home, or no runtime: destroyed here
+    try {
+      s->send(home, [p = std::move(p)]() mutable { p.reset(); });  // destroyed at home, in message order
+    } catch (...) {  // the message could not be made: destroyed here rather than leaked
+    }
+  }
+
+  P p_;
+  std::size_t home_;
 };
 
 }  // namespace cbot

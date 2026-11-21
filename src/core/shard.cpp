@@ -35,6 +35,7 @@ shards::shards(shard_options o)
     : n_(o.threads ? o.threads : std::max(1u, std::thread::hardware_concurrency())),
       pin_(o.pin),
       idle_poll_(o.idle_poll),
+      drain_timeout_(o.drain_timeout),
       pool_(o.blocking_threads),
       loops_(n_),
       finished_(n_) {
@@ -113,14 +114,22 @@ void shards::shard_main(std::size_t i, body_fn& body, std::exception_ptr& err, s
     } catch (...) {
       if (!err) err = std::current_exception();
     }
-    // Cancel what is left on this shard while every shard keeps serving its inbox.
+    // Cancel what is left on this shard while every shard keeps serving its inbox. Tasks that do
+    // not end in time are destroyed here too, not later in ~event_loop: what their frames send
+    // home on the way out (a foreign<P> handle's object) must still be served (Seastar likewise
+    // waits for the background destruction of foreign_ptr).
     try {
       loop->cancel_all();
-      auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      auto deadline = std::chrono::steady_clock::now() + drain_timeout_;
       while (loop->live_tasks() > 0 && std::chrono::steady_clock::now() < deadline)
         loop->poll(std::chrono::milliseconds(10));
+      if (loop->live_tasks() > 0) {
+        log::warn("shard {}: {} task(s) did not stop in {}: destroying them", i, loop->live_tasks(), drain_timeout_);
+        loop->destroy_tasks();
+      }
       drained_.fetch_add(1);
       while (drained_.load() < n_) loop->poll(std::chrono::milliseconds(1));
+      loop->poll(std::chrono::milliseconds(0));  // what a shard sent just before the last fetch_add
     } catch (...) {
       log::exception(std::current_exception());
       drained_.fetch_add(1);

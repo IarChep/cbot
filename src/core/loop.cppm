@@ -161,6 +161,9 @@ class event_loop {
   void cancel_all() noexcept;
   // Children of the root and of every registered set that have not finished yet.
   std::size_t live_tasks() const noexcept;
+  // Destroys every task still suspended (root and registered sets) without waiting: their awaiters
+  // unregister themselves. The sets stay usable. Loop thread.
+  void destroy_tasks() noexcept;
 
   // One iteration that waits at most `max_wait` for I/O or timers.
   void poll(std::chrono::milliseconds max_wait);

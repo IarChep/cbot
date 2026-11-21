@@ -31,3 +31,11 @@ Rebuild them with the `openssl-asan` / `openssl-tsan` presets after plan 4a task
 so build under `CBOT_BUILD_ROOT=/mnt/pmb/cbot-build`, not on `/`.
 
 Offline config check without touching Telegram: `unshare -rn bot/build/openssl/cbot <config with token "0:fake">`.
+
+`ctrtmpl/` — GCC 16.2 drops `pre()` on templates across a module import (2026-11-21): the check of a
+function template or of a class template's member is not evaluated in the importer, while
+`contract_assert` in the body is. So templates in module interfaces check with `contract_assert`.
+
+    cd ctrtmpl && g++ -std=c++26 -fmodules -fcontracts -fcontract-evaluation-semantic=enforce -c m.cppm -o /tmp/ct_m.o && \
+      g++ -std=c++26 -fmodules -fcontracts -fcontract-evaluation-semantic=enforce main.cpp /tmp/ct_m.o -o /tmp/ct && \
+      (/tmp/ct a; echo "pre on template: $?"; /tmp/ct a b; echo "contract_assert: $?"; /tmp/ct; echo "pre on plain: $?"); rm -rf gcm.cache

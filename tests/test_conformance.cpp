@@ -698,6 +698,27 @@ void timeout_caller_stopped_during_offload() {
   expect(outcome == 2, std::format("timeout_caller_stopped_during_offload: outcome {} (want 2: stopped)", outcome));
 }
 
+// destroy_tasks with a scope inside a destroyed frame: the inner scope goes away while the loop
+// destroys the outer one's children (review fix during the transfer plan, task 4).
+task<void> nap_forever() { co_await sleep(1h); }
+task<void> nested_holder() {
+  scope inner(scope::errors::log);
+  inner.spawn(detail::unstoppable(nap_forever()));
+  co_await detail::unstoppable(nap_forever());
+}
+void destroy_tasks_with_nested_scope() {
+  long frames = live_frames();
+  {
+    event_loop loop;
+    scope outer(scope::errors::log);
+    outer.spawn(nested_holder());
+    loop.run(sleep(1ms));  // the outer child runs and the inner scope registers after the outer one
+    loop.destroy_tasks();
+    expect(loop.live_tasks() == 0 && outer.active() == 0, std::format("destroy_tasks_with_nested_scope: {} left", loop.live_tasks()));
+  }
+  if (frames >= 0) expect(live_frames() == frames, "destroy_tasks_with_nested_scope: no frame left");
+}
+
 }  // namespace
 
 int main() {
@@ -734,5 +755,6 @@ int main() {
   timeout_caller_stopped();
   timeout_over_offload_does_not_block();
   timeout_caller_stopped_during_offload();
+  destroy_tasks_with_nested_scope();
   return finish();
 }

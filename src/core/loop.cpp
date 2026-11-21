@@ -183,6 +183,19 @@ void event_loop::cancel_all() noexcept {
   for (auto* s : std::vector(sets_)) s->request_stop();  // a stop callback may create or end a scope
 }
 
+// One set at a time, taken off the live list: destroying a frame may destroy a scope it owns, and
+// that scope then forgets itself from this list (a copy of the list would keep its dangling pointer).
+// ponytail: O(sets^2) erase from the front; teardown only.
+void event_loop::destroy_tasks() noexcept {
+  while (!sets_.empty()) {
+    auto* s = sets_.front();
+    sets_.erase(sets_.begin());
+    s->loop_ = nullptr;  // a later spawn registers it again
+    s->destroy_all();
+  }
+  root_.destroy_all();
+}
+
 std::size_t event_loop::live_tasks() const noexcept {
   std::size_t n = root_.active();
   for (auto* s : sets_) n += s->active();
@@ -199,12 +212,7 @@ event_loop::~event_loop() {
   } catch (...) {
     log::exception(std::current_exception());
   }
-  // while the loop still exists: their awaiters unregister from it
-  for (auto* s : std::exchange(sets_, {})) {
-    s->destroy_all();
-    s->loop_ = nullptr;
-  }
-  root_.destroy_all();
+  destroy_tasks();  // while the loop still exists: their awaiters unregister from it
   own_pool_.reset();  // workers may still post completions; abandoned waiters ignore them
   {
     std::lock_guard lock(posted_mtx_);
