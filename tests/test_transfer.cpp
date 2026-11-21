@@ -248,6 +248,39 @@ task<int> shard_stop_suite(std::size_t i) {
   co_return 1;
 }
 
+// with_overtaken_by_delete_from_third_shard: shard 2 calls with() on an object at home 1, then hands
+// the handle to shard 0, which destroys it. The delete travels 0 -> 1 and the call 2 -> 1; home must
+// still run the call before the delete (the call was sent first).
+// with_overtaken_by_delete_at_home: the same, but shard 0 passes the handle on to its home, where it
+// is destroyed on the spot.
+std::atomic<bool> g_with_saw_dead{false};
+std::atomic<bool> g_with_sent{false};
+task<int> third_shard_suite(std::size_t i, bool via_home) {
+  if (i != 0) co_return 0;
+  auto f = co_await make_on(1, 7);
+  co_await on_shard(2, [](foreign<std::unique_ptr<resource>> h, bool home_last) -> task<void> {
+    // home is busy, and takes its inbox from shard 0 before shard 2 once it is back
+    post_to_shard(1, [] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); });
+    scope s(scope::errors::log);
+    s.spawn([](const foreign<std::unique_ptr<resource>>& r) -> task<void> {
+      g_with_sent = true;  // with() sends its call before this frame next suspends
+      (void)co_await r.with([](resource& x) {
+        if (g_resource_alive == 0) g_with_saw_dead = true;
+        return x.value;
+      });
+    }(h));
+    while (!g_with_sent) co_await yield();  // the call is in 2 -> 1 (any ready order)
+    if (home_last)
+      post_to_shard(0, [](foreign<std::unique_ptr<resource>> g) {
+        post_to_shard(1, [](foreign<std::unique_ptr<resource>>) {}, std::move(g));  // destroyed at home
+      }, std::move(h));
+    else
+      post_to_shard(0, [](foreign<std::unique_ptr<resource>>) {}, std::move(h));  // destroyed on shard 0
+    co_await s.join();
+  }, std::move(f), via_home);
+  co_return 1;
+}
+
 }  // namespace
 
 int main() {
@@ -292,6 +325,16 @@ int main() {
       co_return 0;
     });
     expect(g_resource_died_on.load() == g_shard_thread[3].load(), "destroyed_at_home: the destructor ran on shard 3's thread");
+  }
+  for (bool via_home : {true, false}) {  // with_overtaken_by_delete_from_third_shard / _at_home
+    g_resource_alive = 0;
+    g_with_saw_dead = false;
+    g_with_sent = false;
+    shards s({.threads = 3});
+    s.run<int>([&](std::size_t i) { return third_shard_suite(i, via_home); });
+    expect(!g_with_saw_dead && g_resource_alive == 0,
+           std::format("with_overtaken_by_delete_{}: with ran on a destroyed object {}, alive {}",
+                       via_home ? "at_home" : "from_third_shard", g_with_saw_dead.load(), g_resource_alive.load()));
   }
   {  // with_stopped_caller
     bool second_ok = false;

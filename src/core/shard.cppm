@@ -623,7 +623,8 @@ concept synchronous_on = std::invocable<F&, T&, A...> && !unwrap_task<std::invok
 // - with(fn, args...): fn(T&, args...) on the home shard (a direct call at home); fn must not capture
 //   and must be synchronous; args and the result must be able to move between shards.
 // - Destroyed or assigned away from home: the object goes home and is destroyed there (outside a
-//   running shard runtime, where it is).
+//   running shard runtime, where it is). It is destroyed only after every with() call already sent
+//   to it has run, whichever shard the handle dies on: the handle counts its calls in flight.
 // - copy() (shared_ptr only): a second handle to the same object, made right here: the count is atomic.
 template <class P>
   requires detail::owning_pointer<P>
@@ -632,16 +633,17 @@ class [[= shard_safe{}]] foreign {
   using element_type = typename P::element_type;
 
   explicit foreign(P p) noexcept : p_(std::move(p)), home_(shard_id()) {}
-  foreign(foreign&& o) noexcept : p_(std::move(o.p_)), home_(o.home_) {}
+  foreign(foreign&& o) noexcept : p_(std::move(o.p_)), c_(std::move(o.c_)), home_(o.home_) {}
   foreign& operator=(foreign&& o) noexcept {
     if (this != &o) {
-      send_home(std::move(p_), home_);
+      send_home(std::move(p_), std::move(c_), home_);
       p_ = std::move(o.p_);
+      c_ = std::move(o.c_);
       home_ = o.home_;
     }
     return *this;
   }
-  ~foreign() { send_home(std::move(p_), home_); }
+  ~foreign() { send_home(std::move(p_), std::move(c_), home_); }
 
   std::size_t home() const noexcept { return home_; }
   explicit operator bool() const noexcept { return bool(p_); }
@@ -659,9 +661,20 @@ class [[= shard_safe{}]] foreign {
     if constexpr (!std::is_void_v<R>)
       static_assert(shard_transferable<R>, detail::transfer_error<R>("foreign::with: result"));
     if (home_ == shard_id()) co_return fn(*p_, std::move(args)...);
+    // Counted before the call leaves this shard, so home sees it whatever path the delete takes
+    // (the handle itself only travels through the release/acquire inboxes).
+    if (!c_) c_ = std::make_unique<inflight>();
+    c_->calls.fetch_add(1, std::memory_order_relaxed);
     co_return co_await on_shard(
-        home_, [](std::uintptr_t obj, A... a) { return F{}(*reinterpret_cast<element_type*>(obj), std::move(a)...); },
-        reinterpret_cast<std::uintptr_t>(p_.get()), std::move(args)...);
+        home_,
+        [](std::uintptr_t obj, std::uintptr_t ctl, A... a) {
+          struct call_ended {
+            inflight* c;
+            ~call_ended() { inflight::ended(c); }
+          } guard{reinterpret_cast<inflight*>(ctl)};
+          return F{}(*reinterpret_cast<element_type*>(obj), std::move(a)...);
+        },
+        reinterpret_cast<std::uintptr_t>(p_.get()), reinterpret_cast<std::uintptr_t>(c_.get()), std::move(args)...);
   }
 
   foreign copy() const
@@ -673,17 +686,41 @@ class [[= shard_safe{}]] foreign {
  private:
   foreign(P p, std::size_t home) noexcept : p_(std::move(p)), home_(home) {}
 
-  static void send_home(P p, std::size_t home) noexcept {
+  // with() calls sent home and not yet run there. Made by the first remote with(); it travels with
+  // the handle, goes home with the object, and outlives it there while calls are in flight.
+  struct inflight {
+    std::atomic<std::uint32_t> calls{0};
+    P doomed;  // the object, once its handle is gone: the last call in flight destroys it
+
+    // Home thread: a call has run.
+    static void ended(inflight* c) noexcept {
+      if (c->calls.fetch_sub(1, std::memory_order_acq_rel) == 1 && c->doomed) delete c;
+    }
+  };
+
+  // Home thread (or no runtime): destroy the object now, or after the calls still on their way.
+  static void bury(P p, std::unique_ptr<inflight> c) noexcept {
+    if (c && c->calls.load(std::memory_order_acquire) > 0) {
+      c->doomed = std::move(p);
+      (void)c.release();  // owned by the last call now (inflight::ended)
+    }
+  }
+
+  static void send_home(P p, std::unique_ptr<inflight> c, std::size_t home) noexcept {
     if (!p) return;
     auto* s = shards::current();
-    if (!s || home == shard_id() || home >= s->size()) return;  // at home, or no runtime: destroyed here
+    if (!s || home == shard_id() || home >= s->size()) {  // at home, or no runtime
+      bury(std::move(p), std::move(c));
+      return;
+    }
     try {
-      s->send(home, [p = std::move(p)]() mutable { p.reset(); });  // destroyed at home, in message order
+      s->send(home, [p = std::move(p), c = std::move(c)]() mutable { bury(std::move(p), std::move(c)); });
     } catch (...) {  // the message could not be made: destroyed here rather than leaked
     }
   }
 
   P p_;
+  mutable std::unique_ptr<inflight> c_;
   std::size_t home_;
 };
 
