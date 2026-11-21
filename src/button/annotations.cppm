@@ -1,0 +1,31 @@
+// Annotations for button data (spec part D) and other user structs (command arguments, config):
+//   struct open_book { [[=cbot::range(1, 1'000'000)]] std::int32_t book; [[=cbot::max_len(20)]] std::string q; };
+//   struct [[=cbot::button_id(7), =cbot::signed_button{}]] approve { std::int64_t review; };
+export module cbot.button.annotations;
+import std;
+
+export namespace cbot {
+
+// An integer field (or the integers inside an optional/array field) takes values lo..hi.
+struct range {
+  std::int64_t lo, hi;
+};
+
+// A std::string field holds at most n bytes.
+struct max_len {
+  std::size_t n;
+};
+
+// A button type's id (1..65535) instead of the hash of its name: saves nothing, but survives a
+// rename and settles a clash of two hashed names.
+struct button_id {
+  std::uint16_t id;
+};
+
+// The button carries a 32-bit HMAC of its data (config button_secret): forged data is rejected.
+struct signed_button {};
+
+// The data must fit in callback_data: never stored on the server (spec D.5).
+struct inline_only {};
+
+}  // namespace cbot

@@ -39,6 +39,10 @@ cbot_add(cbot_lib
           src/tls/config.cppm
           src/tls/tls.cppm
           src/json/json.cppm
+          src/button/bignum.cppm
+          src/button/text.cppm
+          src/button/annotations.cppm
+          src/button/schema.cppm
           src/tg/input_file.cppm
           src/tg/gen/types.cppm
           src/tg/gen/methods.cppm
@@ -171,6 +175,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_gen CHAOS)
   cbot_test(test_shard CHAOS)
   cbot_test(test_transfer CHAOS)
+  cbot_test(test_button)
   cbot_test(test_contracts)
   cbot_test(test_socket)
   cbot_test(test_http_message)
