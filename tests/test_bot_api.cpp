@@ -63,7 +63,7 @@ int main() {
   out = run([](context& c) -> task<> { co_await c.reply("x", tg::remove_keyboard()); });
   expect(out.size() == 1 && out[0].json.contains(R"("remove_keyboard":true)"), "remove_keyboard");
   out = run([](context& c) -> task<> { co_await c.reply("x", tg::keyboard{}.button("-1", vote{-1})); });
-  expect(out.size() == 1 && out[0].json.contains(R"("callback_data":"vote:{\"delta\":-1}")"), "inline keyboard, typed data");
+  expect(out.size() == 1 && testing::callback_data(out[0]) == std::vector{encode_button(vote{-1})}, "inline keyboard, typed data");
 
   // quote, copy_to, reply(params)
   std::int64_t quoted = 0;
@@ -127,10 +127,10 @@ int main() {
   bot.language("en");
 
   // callbacks: typed data codec, explicit answer is not doubled
-  auto data = tg::encode_callback(vote{-1});
-  expect(data == R"(vote:{"delta":-1})", "encode_callback: " + data);
-  expect(tg::decode_callback<vote>(data)->delta == -1, "decode_callback roundtrip");
-  expect(!tg::decode_callback<other_cb>(data), "decode_callback: other type rejected");
+  auto data = encode_button(vote{-1});
+  expect(data.size() <= 64, "encode_button: fits callback_data");
+  expect(decode_button<vote>(data).value->delta == -1, "decode_button roundtrip");
+  expect(decode_button<other_cb>(data).status == button_status::invalid, "decode_button: other type rejected");
   r.on_callback([](context& c) -> task<> { co_await c.answer("ok"); });
   out = bot.press("x");
   expect(out.size() == 1 && out[0].json.contains(R"("text":"ok")"), "explicit answer() not doubled");

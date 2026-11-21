@@ -40,7 +40,7 @@ router& router::operator=(router&&) noexcept = default;
 router::router(const router& o)
     : descriptions_(o.descriptions_),
       state_keys_(o.state_keys_),
-      callback_prefixes_(o.callback_prefixes_),
+      button_ids_(o.button_ids_),
       on_error_(o.on_error_),
       username_(o.username_) {
   // scopes form a tree (included routers point to their parent): copy each one once
@@ -63,6 +63,7 @@ router::router(const router& o)
   state_rules_ = copy_rules(o.state_rules_);
   others_ = copy_rules(o.others_);
   for (auto& [name, rules] : o.commands_) commands_.emplace(name, copy_rules(rules));
+  for (auto& [id, r] : o.buttons_) buttons_.emplace(id, std::make_shared<rule>(r->match, r->h, copy_scope(r->owner), r->state));
 }
 
 router& router::operator=(const router& o) {
@@ -100,12 +101,19 @@ void router::add_state_key(std::string key, std::string type) {
     throw std::logic_error(std::format("two state enums map to the same key \"{}\"", key));
 }
 
-void router::add_callback_prefix(std::string prefix, std::string type) {
-  if (!callback_prefixes_.try_emplace(prefix, std::move(type)).second)
-    throw std::logic_error(std::format(
-        "on_callback: callback prefix \"{}\" is registered twice (two handlers for one type, or two types with "
-        "the same name: give one a `static constexpr std::string_view callback_prefix`)",
-        prefix));
+void router::add_button_id(std::uint16_t id, std::string type) {
+  auto [it, fresh] = button_ids_.try_emplace(id, type);
+  if (fresh) return;
+  if (it->second == type) throw std::logic_error(std::format("on_callback<{}>: registered twice", type));
+  throw std::logic_error(std::format("on_callback: {} and {} have the same button id {} (give one [[=cbot::button_id(n)]])",
+                                     it->second, type, id));
+}
+
+router& router::add_button(std::uint16_t id, std::string type, predicate when, handler h) {
+  add_button_id(id, std::move(type));
+  ++generation_;
+  buttons_.emplace(id, std::make_shared<rule>(std::move(when), std::move(h), scope_));
+  return *this;
 }
 
 router& router::add_middleware(middleware m) {
@@ -123,11 +131,12 @@ router& router::filter(predicate p) {
 router& router::include(router sub) {
   ++generation_;
   for (auto& [k, v] : sub.state_keys_) add_state_key(k, v);
-  for (auto& [k, v] : sub.callback_prefixes_) add_callback_prefix(k, v);
+  for (auto& [k, v] : sub.button_ids_) add_button_id(k, v);
   sub.scope_->parent = scope_;
   std::ranges::move(sub.state_rules_, std::back_inserter(state_rules_));
   std::ranges::move(sub.others_, std::back_inserter(others_));
   for (auto& [name, rules] : sub.commands_) std::ranges::move(rules, std::back_inserter(commands_[name]));
+  buttons_.merge(sub.buttons_);
   std::ranges::move(sub.descriptions_, std::back_inserter(descriptions_));
   return *this;
 }
@@ -214,6 +223,10 @@ task<void> router::route(context& ctx) {
       auto it = std::ranges::find_if(c->second, [&](auto& r) { return matches(*r, ctx); });
       if (it != c->second.end()) hit = it->get();
     }
+  }
+  if (!hit && !buttons_.empty() && ctx.callback() && ctx.callback()->data) {
+    if (auto tag = peek_tag(*ctx.callback()->data))  // one lookup by type id; raw strings fall through
+      if (auto b = buttons_.find(tag->id); b != buttons_.end() && matches(*b->second, ctx)) hit = b->second.get();
   }
   if (!hit) {
     auto it = std::ranges::find_if(others_, [&](auto& r) { return matches(*r, ctx); });

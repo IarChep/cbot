@@ -8,6 +8,7 @@ import cbot.storage;
 export import cbot.storage.database;
 export import cbot.bot.i18n;
 export import cbot.bot.jobs;
+export import cbot.button;  // typed button data (ask<T>, keyboard::button)
 import cbot.bot.update_info;
 
 export namespace cbot {
@@ -307,10 +308,9 @@ std::optional<T> context::answer_of() {
     if (ec != std::errc() || p != t.data() + t.size()) return std::nullopt;
     return v;
   } else {
-    static_assert(json::serializable<T> && std::is_class_v<T>,
-                  "ask<T>: T must be std::string, a number, tg::message or a button data struct");
+    static_assert(button_data<T>, "ask<T>: T must be std::string, a number, tg::message or a button data struct");
     if (!u.callback_query) return std::nullopt;
-    return tg::decode_callback<T>(u.callback_query->data.value_or(""));
+    return decode_button<T>(u.callback_query->data.value_or("")).value;
   }
 }
 

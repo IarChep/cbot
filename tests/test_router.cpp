@@ -24,8 +24,17 @@ struct press {
   int n = 0;
 };
 struct cnt {
-  static constexpr std::string_view callback_prefix = "cnt";
-  int delta = 0;
+  [[=cbot::range(-1, 1)]] int delta = 0;
+};
+struct [[=cbot::button_id(501)]] old_cnt {  // an older schema of the same button
+  bool up;
+};
+struct [[=cbot::button_id(501)]] new_cnt {
+  bool up;
+  [[=cbot::range(0, 9)]] int step;
+};
+struct [[=cbot::button_id(501)]] clash {  // another type, the same id
+  int z;
 };
 struct user_role {
   std::string name;
@@ -158,17 +167,28 @@ int main() {
   {
     testing::fake_bot bot;
     int got = 0;
+    std::string raw;
     bot.routes().on_callback<cnt>([&](context&, cnt c) { got = c.delta; });
-    auto out = bot.press(R"(cnt:{"delta":-1})");
+    bot.routes().on_callback<new_cnt>([&](context&, new_cnt c) { got = 10 + c.step; });
+    bot.routes().on_callback([&](context& c) { raw = c.callback()->data.value_or(""); });
+    auto out = bot.press(encode_button(cnt{-1}));
     expect(got == -1, "on_callback<T> routes and decodes");
     expect(out.size() == 1 && out[0].method == "answerCallbackQuery", "unanswered callback answered automatically");
+    bot.press(encode_button(new_cnt{true, 7}));
+    expect(got == 17, "a second typed button");
     got = 0;
-    out = bot.press(R"(cnt:{"delta":"x"})");
-    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery", "Review Focus 4: wrong type");
-    out = bot.press(R"(cnt:{)");
-    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery", "Review Focus 4: cut data");
+    out = bot.press(encode_button(old_cnt{true}));
+    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery" && out[0].json.contains("out of date"),
+           "a button of an older schema: answered as out of date, not decoded");
+    out = bot.press("yes");
+    expect(got == 0 && raw == "yes" && out.size() == 1, "raw callback data goes to on_callback(f)");
+    raw.clear();
+    out = bot.press(std::string(64, 'z'));  // any UTF-8 is some number; its type id is not a registered one
+    expect(got == 0 && raw == std::string(64, 'z') && out.size() == 1, "long raw data goes to on_callback(f) untouched");
     expect_throws<std::logic_error>([&] { bot.routes().on_callback<cnt>([](context&, cnt) {}); },
-                                    "two on_callback<T> with one prefix");
+                                    "two on_callback<T> for one type");
+    expect_throws<std::logic_error>([&] { bot.routes().on_callback<clash>([](context&, clash) {}); },
+                                    "two types with one button id");
     router r2;
     r2.on_state(a::step::one, [](context&) {});
     r2.on_state(b::step::one, [](context&) {});  // qualified keys: no clash

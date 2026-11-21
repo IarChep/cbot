@@ -2,32 +2,9 @@ export module cbot.tg.api:keyboard;
 import std;
 import cbot.json;
 import cbot.tg.types;
+import cbot.button;
 
 export namespace cbot::tg {
-
-// Typed callback data: any reflectable struct becomes "<type>:<json>", e.g. vote{-1} -> vote:{"delta":-1}.
-// Define `static constexpr std::string_view callback_prefix = "v";` in the struct to save bytes
-// (Telegram allows 64 bytes of callback_data).
-template <class T>
-consteval std::string_view callback_prefix_of() {
-  if constexpr (requires { T::callback_prefix; })
-    return T::callback_prefix;
-  else
-    return json::type_name<T>();
-}
-
-template <class T>
-std::string encode_callback(const T& data) {
-  return std::format("{}:{}", callback_prefix_of<T>(), json::serialize(data));
-}
-
-template <class T>
-std::optional<T> decode_callback(std::string_view raw) {
-  constexpr auto prefix = callback_prefix_of<T>();
-  if (raw.size() <= prefix.size() || !raw.starts_with(prefix) || raw[prefix.size()] != ':') return std::nullopt;
-  auto v = json::parse<T>(raw.substr(prefix.size() + 1));
-  return v ? std::optional<T>(std::move(*v)) : std::nullopt;
-}
 
 // Fluent inline-keyboard builder; chains on temporaries too:
 //   keyboard{}.button("Yes", "yes").button("-1", vote{-1}).row().url("Docs", "https://...")
@@ -43,14 +20,12 @@ class keyboard {
     current().push_back({.text = std::move(text), .callback_data = std::move(callback_data)});
     return *this;
   }
-  // Typed data, routed back with router::on_callback<T>.
+  // Typed data (spec part D: packed to the limit of 64 bytes), routed back with
+  // router::on_callback<T>. Data that does not fit: std::length_error (it depends on run-time values).
   template <class T>
-    requires(!std::convertible_to<const T&, std::string> && json::serializable<T>)
+    requires(!std::convertible_to<const T&, std::string> && cbot::button_data<T>)
   keyboard& button(std::string text, const T& data) {
-    auto encoded = encode_callback(data);  // its size depends on run-time values: an exception, not a contract
-    if (encoded.size() > 64)
-      throw std::invalid_argument(std::format("callback_data is {} bytes, limit is 64", encoded.size()));
-    return button(std::move(text), std::move(encoded));
+    return button(std::move(text), cbot::encode_button(data));
   }
   keyboard& url(std::string text, std::string url) {
     current().push_back({.text = std::move(text), .url = std::move(url)});

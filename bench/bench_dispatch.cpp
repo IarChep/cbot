@@ -8,13 +8,13 @@ import cbot.testing.bot;
 using namespace cbot;
 
 namespace bench {
-// named, non-template types: router::on_callback<T> needs a qualified name for T
+// named, non-template types: a button type id is the hash of the qualified name
 enum class bench_state { browsing };
-struct b0 { static constexpr std::string_view callback_prefix = "p0"; int v = 0; };
-struct b1 { static constexpr std::string_view callback_prefix = "p1"; int v = 0; };
-struct b2 { static constexpr std::string_view callback_prefix = "p2"; int v = 0; };
-struct b3 { static constexpr std::string_view callback_prefix = "p3"; int v = 0; };
-struct b4 { static constexpr std::string_view callback_prefix = "p4"; int v = 0; };
+struct b0 { int v = 0; };
+struct b1 { int v = 0; };
+struct b2 { int v = 0; };
+struct b3 { int v = 0; };
+struct b4 { int v = 0; };
 }  // namespace bench
 using namespace bench;
 
@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < chats; ++i) {  // pool: one update per chat and kind
     auto chat = 1 + i;
     cmd_raw.push_back(message_json(id++, chat, "/c19"));
-    btn_raw.push_back(callback_json(id++, chat, tg::encode_callback(b4{i})));
+    btn_raw.push_back(callback_json(id++, chat, encode_button(b4{i})));
     state_raw.push_back(message_json(id++, 100'000 + chat, "in_state"));
     text_raw.push_back(message_json(id++, chat, "hello"));
   }

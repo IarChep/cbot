@@ -104,15 +104,16 @@ int main() {
     });
     bot.routes().command("choose", [&](context& c) -> task<> { chosen = co_await c.choose("?", {"A", "B"}); });
     auto out = bot.text("/pick");
-    expect(out.size() == 1 && out[0].json.contains("press:"), "ask<T> shows the keyboard");
+    expect(out.size() == 1 && testing::callback_data(out[0]) == std::vector{encode_button(press{1})}, "ask<T> shows the keyboard");
     out = bot.text("typing instead");
     expect(last_text(out) == "\"That doesn't look right, please try again.\"", "text instead of a press -> retry");
-    out = bot.press(R"(press:{"n":1})");
+    out = bot.press(encode_button(press{1}));
     expect(got == 1, "ask<T> returns the pressed data");
     expect(std::ranges::count(out, std::string("answerCallbackQuery"), &testing::sent::method) == 1,
            "the press is answered once");
-    bot.text("/choose");
-    bot.press(R"(cbot.choice:{"i":1})");
+    auto shown = bot.text("/choose");
+    expect(shown.size() == 1 && testing::callback_data(shown[0]).size() == 2, "choose shows one button per option");
+    bot.press(testing::callback_data(shown[0]).at(1));
     expect(chosen == 1, "choose returns the index");
   }
 

@@ -336,6 +336,19 @@ std::vector<sent> fake_bot::text(std::string text, std::int64_t chat, std::int64
   return settle();
 }
 
+std::vector<std::string> callback_data(const sent& s) {
+  struct with_keyboard {
+    std::optional<tg::inline_keyboard_markup> reply_markup;
+  };
+  std::vector<std::string> out;
+  auto m = json::parse<with_keyboard>(s.json);
+  if (!m || !m->reply_markup) return out;
+  for (auto& row : m->reply_markup->inline_keyboard)
+    for (auto& b : row)
+      if (b.callback_data) out.push_back(*b.callback_data);
+  return out;
+}
+
 std::vector<sent> fake_bot::press(std::string callback_data, std::int64_t chat, std::int64_t user) {
   p_->clear_log();
   auto id = p_->next_id++;

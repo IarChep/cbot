@@ -16,6 +16,7 @@ std::string_view builtin(std::string_view lang, std::string_view key) {
       {"cbot.retry", "That doesn't look right, please try again.", "Не подходит, попробуйте ещё раз."},
       {"cbot.cancelled", "Cancelled.", "Отменено."},
       {"cbot.nothing_to_cancel", "Nothing to cancel.", "Нечего отменять."},
+      {"cbot.button_stale", "This button is out of date.", "Кнопка устарела."},
   };
   for (auto& t : texts)
     if (t.key == key) return lang == "ru" ? t.ru : t.en;

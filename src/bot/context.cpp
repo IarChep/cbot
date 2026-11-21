@@ -197,7 +197,6 @@ task<void> context::edit(std::string text, std::optional<tg::inline_keyboard_mar
 
 namespace {
 struct choice {
-  static constexpr std::string_view callback_prefix = "cbot.choice";
   std::size_t i = 0;
 };
 }  // namespace

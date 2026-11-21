@@ -20,6 +20,9 @@ struct sent {
   std::string json;    // the request body
 };
 
+// The callback_data of every inline button in a sent message's keyboard, row by row.
+std::vector<std::string> callback_data(const sent& s);
+
 // CBOT_TEST_THREADS, or 1.
 std::size_t test_threads();
 

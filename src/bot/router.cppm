@@ -54,8 +54,8 @@ using error_handler = std::copyable_function<task<void>(context&, std::exception
 // "what()" of an exception_ptr, for error handlers.
 std::string describe(std::exception_ptr e);
 
-// Which rule handles an update: rules of the current FSM state first, then commands, then the
-// other rules in registration order (first match wins). command / on_text / on_media / on_state
+// Which rule handles an update: rules of the current FSM state first, then commands, then typed
+// buttons (by the type id in the data), then the other rules in registration order (first match wins). command / on_text / on_media / on_state
 // see new messages only; edits and channel posts go to on_edited / on_channel_post.
 // Every registration takes an optional filter as its last argument.
 class router {
@@ -96,7 +96,8 @@ class router {
   router& on_callback(Fn f, predicate p = {}) {
     return add(F::callback() && std::move(p), make_handler(std::move(f)));
   }
-  // Typed button data (keyboard::button(text, T{...})): f(context&, T).
+  // Typed button data (keyboard::button(text, T{...})): f(context&, T). A button of an older schema
+  // of T is answered "out of date" (cbot.button_stale) and not handed to f.
   template <class T, class Fn>
     requires std::invocable<Fn&, context&, T>
   router& on_callback(Fn f, predicate p = {});
@@ -169,7 +170,8 @@ class router {
   router& add(predicate when, handler h);
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);
-  void add_callback_prefix(std::string prefix, std::string type);
+  router& add_button(std::uint16_t id, std::string type, predicate when, handler h);
+  void add_button_id(std::uint16_t id, std::string type);
   task<void> run_rule(rule& r, context& ctx);
   task<void> report(context& ctx, std::exception_ptr e);
   bool matches(const rule& r, const context& c) const;
@@ -177,8 +179,10 @@ class router {
   std::shared_ptr<scope> scope_;
   std::vector<std::shared_ptr<rule>> state_rules_, others_;
   std::unordered_map<std::string, std::vector<std::shared_ptr<rule>>> commands_;
+  std::unordered_map<std::uint16_t, std::shared_ptr<rule>> buttons_;  // by button type id
   std::vector<std::pair<std::string, std::string>> descriptions_;
-  std::unordered_map<std::string, std::string> state_keys_, callback_prefixes_;  // -> type, for clashes
+  std::unordered_map<std::string, std::string> state_keys_;  // -> type, for clashes
+  std::unordered_map<std::uint16_t, std::string> button_ids_;  // -> type, for clashes
   error_handler on_error_;
   std::string username_;
   std::uint64_t generation_ = 0;
@@ -187,18 +191,21 @@ class router {
 template <class T, class Fn>
   requires std::invocable<Fn&, context&, T>
 router& router::on_callback(Fn f, predicate p) {
-  constexpr auto prefix = tg::callback_prefix_of<T>();
-  add_callback_prefix(std::string(prefix), typeid(T).name());
-  return add(F::callback_data_starts_with(std::format("{}:", prefix)) && std::move(p),
-             [f = std::move(f)](context& c) mutable -> task<void> {
-               auto raw = c.callback()->data.value_or("");
-               auto data = tg::decode_callback<T>(raw);
-               if (!data) {  // an old button, or data that no longer fits T: the router answers it
-                 log::warn("button data '{}' does not parse as {}", raw, json::qualified_name<T>());
-                 co_return;
-               }
-               co_await detail::deliver(c, [&] { return f(c, std::move(*data)); });
-             });
+  static_assert(button_data<T>, button_schema::error<T>());
+  return add_button(button_tag<T>().id, std::string(json::qualified_name<T>()), std::move(p),
+                    [f = std::move(f)](context& c) mutable -> task<void> {
+                      auto d = decode_button<T>(c.callback()->data.value_or(""));
+                      if (d.status == button_status::stale) {  // pressed under an older schema of T
+                        log::info("out-of-date button for {}", json::qualified_name<T>());
+                        co_await c.answer(c.tr("cbot.button_stale"));
+                        co_return;
+                      }
+                      if (!d.value) {  // T's id but forged (a bad signature): the router answers the spinner
+                        log::warn("rejected button data for {}", json::qualified_name<T>());
+                        co_return;
+                      }
+                      co_await detail::deliver(c, [&] { return f(c, std::move(*d.value)); });
+                    });
 }
 
 }  // namespace cbot
