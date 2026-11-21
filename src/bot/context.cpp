@@ -190,6 +190,26 @@ task<void> context::answer(std::string toast, bool alert) {
   co_await api().answer_callback_query(std::move(p));
 }
 
+task<void> store_buttons(storage::database& db, const tg::keyboard& kb) {
+  for (auto& s : kb.stores()) co_await db.set(s.key, s.record, button_store_ttl);
+  kb.mark_stored();
+}
+
+task<tg::sent_message> context::reply(std::string text, tg::keyboard kb) {
+  if (!kb.stores().empty()) co_await store_buttons(db(), kb);
+  co_return co_await reply(std::move(text), markup(kb.build()));
+}
+
+task<tg::sent_message> context::quote(std::string text, tg::keyboard kb) {
+  if (!kb.stores().empty()) co_await store_buttons(db(), kb);
+  co_return co_await quote(std::move(text), markup(kb.build()));
+}
+
+task<void> context::edit(std::string text, tg::keyboard kb) {
+  if (!kb.stores().empty()) co_await store_buttons(db(), kb);
+  co_await edit(std::move(text), std::optional(kb.build()));
+}
+
 task<void> context::edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard) {
   tg::sent_message target(api(), msg());  // lives in this frame while the edit runs
   co_await target.edit_text(std::move(text), std::move(keyboard));

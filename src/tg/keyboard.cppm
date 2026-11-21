@@ -21,18 +21,39 @@ class keyboard {
     return *this;
   }
   // Typed data (spec part D: packed to the limit of 64 bytes), routed back with
-  // router::on_callback<T>. Data that does not fit: std::length_error (it depends on run-time values).
+  // router::on_callback<T>. A value that does not fit is stored on the server when the keyboard is
+  // sent through a context (reply, quote, edit) or cbot::store_buttons; [[=cbot::inline_only]] types
+  // throw std::length_error instead.
   template <class T>
     requires(!std::convertible_to<const T&, std::string> && cbot::button_data<T>)
   keyboard& button(std::string text, const T& data) {
-    return button(std::move(text), cbot::encode_button(data));
+    if constexpr (cbot::button_may_overflow<T>()) {
+      std::string encoded;
+      try {
+        encoded = cbot::encode_button(data);
+      } catch (const std::length_error&) {
+        if constexpr (!std::meta::annotations_of_with_type(^^T, ^^cbot::inline_only).empty()) throw;
+        auto s = cbot::store_button(data);
+        encoded = s.data;
+        stores_.push_back(std::move(s));
+      }
+      return button(std::move(text), std::move(encoded));
+    } else {
+      return button(std::move(text), cbot::encode_button(data));
+    }
   }
+  // Records of buttons whose data is stored on the server; written before the keyboard is sent.
+  const std::vector<cbot::stored_button>& stores() const noexcept { return stores_; }
+  void mark_stored() const noexcept { stored_ = true; }
   keyboard& url(std::string text, std::string url) {
     current().push_back({.text = std::move(text), .url = std::move(url)});
     return *this;
   }
 
   inline_keyboard_markup build() const {
+    // a button that refers to a record nobody wrote would only ever answer "out of date": send a
+    // keyboard with stored data through a context, or call cbot::store_buttons first
+    contract_assert(stores_.empty() || stored_);
     inline_keyboard_markup m;
     for (auto& r : rows_)
       if (!r.empty()) m.inline_keyboard.push_back(r);
@@ -46,6 +67,8 @@ class keyboard {
     return rows_.back();
   }
   std::vector<std::vector<inline_keyboard_button>> rows_;
+  std::vector<cbot::stored_button> stores_;
+  mutable bool stored_ = false;
 };
 
 // Keyboard that replaces the user's letter keyboard; pressing a button sends its text:

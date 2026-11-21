@@ -225,8 +225,21 @@ task<void> router::route(context& ctx) {
     }
   }
   if (!hit && !buttons_.empty() && ctx.callback() && ctx.callback()->data) {
-    if (auto tag = peek_tag(*ctx.callback()->data))  // one lookup by type id; raw strings fall through
-      if (auto b = buttons_.find(tag->id); b != buttons_.end() && matches(*b->second, ctx)) hit = b->second.get();
+    auto tag = peek_tag(*ctx.callback()->data);  // one lookup by type id; raw strings fall through
+    std::uint16_t id = tag ? tag->id : 0;
+    if (tag && id == 0 && ctx.env().db) {  // data stored on the server (spec D.5)
+      if (auto key = stored_button_key(*ctx.callback()->data)) {
+        auto record = co_await ctx.db().get<std::string>(*key);
+        if (!record) {  // expired
+          co_await ctx.answer(ctx.tr("cbot.button_stale"));
+          co_return;
+        }
+        id = stored_record_id(*record).value_or(0);
+        ctx.set(detail::stored_record{std::move(*record)});
+      }
+    }
+    if (id != 0)
+      if (auto b = buttons_.find(id); b != buttons_.end() && matches(*b->second, ctx)) hit = b->second.get();
   }
   if (!hit) {
     auto it = std::ranges::find_if(others_, [&](auto& r) { return matches(*r, ctx); });

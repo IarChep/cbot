@@ -212,24 +212,20 @@ consteval std::string describe() {
 // ---- bits of the tail ---------------------------------------------------------------------------
 
 struct bit_writer {
-  big u{1};  // the leading 1, then the bits in order
-  void put(std::uint64_t v, std::size_t bits) {
-    while (bits > 32) {  // high part first
-      bits -= 32;
-      u = u.mul_add(std::uint64_t(1) << 32, (v >> bits) & 0xFFFF'FFFFu);
-    }
-    if (bits) u = u.mul_add(std::uint64_t(1) << bits, v & ((std::uint64_t(1) << bits) - 1));
+  std::vector<std::uint8_t> bits;  // one 0/1 per entry, in order
+  void put(std::uint64_t v, std::size_t n) {
+    for (std::size_t i = n; i-- > 0;) bits.push_back(std::uint8_t((v >> i) & 1));
   }
 };
 
 struct bit_reader {
-  big u;
-  std::size_t left;  // bits not read yet (below the leading 1)
-  explicit bit_reader(big x) : u(x), left(x.is_zero() ? 0 : x.bit_length() - 1) {}
-  std::optional<std::uint64_t> get(std::size_t bits) {
-    if (bits > left) return std::nullopt;
+  std::span<const std::uint8_t> bits;
+  std::size_t pos = 0;
+  std::size_t left() const noexcept { return bits.size() - pos; }
+  std::optional<std::uint64_t> get(std::size_t n) {
+    if (n > left()) return std::nullopt;
     std::uint64_t v = 0;
-    for (std::size_t i = 0; i < bits; ++i) v = (v << 1) | (u.bit(--left) ? 1 : 0);
+    for (std::size_t i = 0; i < n; ++i) v = (v << 1) | bits[pos++];
     return v;
   }
 };
@@ -488,17 +484,43 @@ consteval std::string_view text() {
   return std::define_static_string(detail::describe<T, ^^void>());
 }
 
-// The value as one number M = V + D * U. std::out_of_range / std::length_error /
-// std::invalid_argument for a value that breaks the schema (outside a range, a string too long).
+// The value in two parts: the bounded number V and the tail bits.
+struct parts {
+  cbot::detail::big bounded;
+  std::vector<std::uint8_t> tail;  // 0/1 each
+};
+
 template <class T>
-cbot::detail::big pack(const T& v) {
+parts pack_parts(const T& v) {
   static_assert(button_data<T>, error<T>());
   detail::bit_writer w;
   auto idx = detail::enc<T, ^^void>(v, w);
-  if constexpr (tail_bits<T>() == 0)
-    return idx;
-  else
-    return idx + domain<T>().mul(w.u);
+  return {idx, std::move(w.bits)};
+}
+
+template <class T>
+std::optional<T> unpack_parts(const cbot::detail::big& bounded, std::span<const std::uint8_t> tail) {
+  static_assert(button_data<T>, error<T>());
+  if (!(bounded < domain<T>())) return std::nullopt;
+  detail::bit_reader rd{tail};
+  T out{};
+  if (!detail::dec<T, ^^void>(out, bounded, rd) || rd.left() != 0) return std::nullopt;
+  return out;
+}
+
+// The value as one number M = V + D * U (U: a leading 1, then the tail bits; no U for a type
+// without a tail). std::out_of_range / std::length_error / std::invalid_argument for a value that
+// breaks the schema (outside a range, a string too long) or does not fit in 512 bits.
+template <class T>
+cbot::detail::big pack(const T& v) {
+  auto p = pack_parts(v);
+  if constexpr (tail_bits<T>() == 0) {
+    return p.bounded;
+  } else {
+    cbot::detail::big u(1);
+    for (auto b : p.tail) u = u.mul_add(2, b);
+    return p.bounded + domain<T>().mul(u);
+  }
 }
 
 // The value of M, or nullopt when M is not one.
@@ -506,19 +528,15 @@ template <class T>
 std::optional<T> unpack(const cbot::detail::big& m) {
   static_assert(button_data<T>, error<T>());
   constexpr auto d = domain<T>();
-  cbot::detail::big idx = m, tail;
   if constexpr (tail_bits<T>() == 0) {
-    if (!(m < d)) return std::nullopt;
+    return unpack_parts<T>(m, {});
   } else {
-    auto [q, r] = m.divmod(d);
-    if (q.is_zero()) return std::nullopt;  // the tail has a leading 1
-    idx = r;
-    tail = q;
+    auto [u, idx] = m.divmod(d);
+    if (u.is_zero()) return std::nullopt;  // the tail has a leading 1
+    std::vector<std::uint8_t> bits(u.bit_length() - 1);
+    for (std::size_t i = 0; i < bits.size(); ++i) bits[i] = u.bit(bits.size() - 1 - i) ? 1 : 0;
+    return unpack_parts<T>(idx, bits);
   }
-  detail::bit_reader rd(tail);
-  T out{};
-  if (!detail::dec<T, ^^void>(out, idx, rd) || rd.left != 0) return std::nullopt;
-  return out;
 }
 
 }  // namespace cbot::button_schema

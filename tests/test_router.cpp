@@ -36,6 +36,9 @@ struct [[=cbot::button_id(501)]] new_cnt {
 struct [[=cbot::button_id(501)]] clash {  // another type, the same id
   int z;
 };
+struct note {  // up to 200 bytes: a long one does not fit in callback_data
+  [[=cbot::max_len(200)]] std::string text;
+};
 struct user_role {
   std::string name;
 };
@@ -193,6 +196,34 @@ int main() {
     r2.on_state(a::step::one, [](context&) {});
     r2.on_state(b::step::one, [](context&) {});  // qualified keys: no clash
     expect(true, "same enum name in two namespaces");
+  }
+
+  // ---- button data stored on the server (spec D.5) ----
+  {
+    testing::fake_bot bot;
+    std::string got;
+    bot.routes().command("notes", [](context& c) -> task<> {
+      co_await c.reply("notes", tg::keyboard{}.button("short", note{"hi"}).button("long", note{std::string(200, 'x')}));
+    });
+    bot.routes().on_callback<note>([&](context&, note n) { got = n.text; });
+    auto out = bot.text("/notes");
+    auto data = out.empty() ? std::vector<std::string>{} : testing::callback_data(out.back());
+    expect(data.size() == 2 && data[0].size() <= 64 && data[1].size() <= 64,
+           std::format("both buttons fit in callback_data: {} sent, last {}", out.size(), out.empty() ? "" : out.back().json.substr(0, 300)));
+    if (data.size() == 2) {
+      bot.press(data[0]);
+      expect(got == "hi", "a short value travels in the button");
+      bot.press(data[1]);
+      expect(got == std::string(200, 'x'), "a long value comes back from the store");
+      got.clear();
+      auto key = stored_button_key(data[1]);
+      expect(key.has_value(), "the long button refers to a stored record");
+      if (key) bot.run(bot.db().remove(*key));  // the record expired
+      out = bot.press(data[1]);
+      expect(got.empty() && out.size() == 1 && out[0].json.contains("out of date"), "an expired record: out of date");
+    }
+    expect_throws<std::length_error>([] { (void)encode_button(note{std::string(200, 'x')}); },
+                                     "encode_button alone: the long value does not fit");
   }
 
   // ---- errors through middleware, next() twice, context data, sub-routers ----

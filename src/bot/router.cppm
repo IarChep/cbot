@@ -8,6 +8,13 @@ export import cbot.bot.context;
 export import cbot.bot.filters;
 export import cbot.bot.handler;
 
+export namespace cbot::detail {
+// The record of a button whose data is stored on the server, found by the router (spec D.5).
+struct stored_record {
+  std::string text;
+};
+}  // namespace cbot::detail
+
 export namespace cbot {
 
 // Command names are checked at compile time: 1..32 chars of [a-z0-9_].
@@ -194,7 +201,8 @@ router& router::on_callback(Fn f, predicate p) {
   static_assert(button_data<T>, button_schema::error<T>());
   return add_button(button_tag<T>().id, std::string(json::qualified_name<T>()), std::move(p),
                     [f = std::move(f)](context& c) mutable -> task<void> {
-                      auto d = decode_button<T>(c.callback()->data.value_or(""));
+                      auto* stored = c.find<detail::stored_record>();
+                      auto d = stored ? decode_stored<T>(stored->text) : decode_button<T>(c.callback()->data.value_or(""));
                       if (d.status == button_status::stale) {  // pressed under an older schema of T
                         log::info("out-of-date button for {}", json::qualified_name<T>());
                         co_await c.answer(c.tr("cbot.button_stale"));

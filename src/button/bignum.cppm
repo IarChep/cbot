@@ -30,6 +30,24 @@ class big {
     for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::uint8_t(w_[i / 8] >> (8 * (i % 8)));
     return out;
   }
+  // Lowercase hex without leading zeros ("0" for zero), and back (nullopt: not hex, too long).
+  std::string to_hex() const {
+    if (is_zero()) return "0";
+    std::string out;
+    for (std::size_t nib = (bit_length() + 3) / 4; nib-- > 0;)
+      out += "0123456789abcdef"[(w_[nib / 16] >> (4 * (nib % 16))) & 0xF];
+    return out;
+  }
+  static std::optional<big> from_hex(std::string_view s) {
+    if (s.empty() || s.size() > words * 16) return std::nullopt;
+    big r;
+    for (char c : s) {
+      int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+      if (v < 0) return std::nullopt;
+      r = r.mul_add(16, std::uint64_t(v));
+    }
+    return r;
+  }
   // The low word (the whole value when it is below 2^64).
   constexpr std::uint64_t low() const noexcept { return w_[0]; }
 

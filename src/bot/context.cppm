@@ -91,6 +91,10 @@ struct services {
 using markup = std::variant<std::monostate, tg::inline_keyboard_markup, tg::reply_keyboard_markup,
                             tg::reply_keyboard_remove, tg::force_reply>;
 
+// Writes the records of a keyboard's buttons whose data did not fit (spec D.5) and marks it ready
+// to send; context::reply/quote/edit do it themselves. For keyboards sent another way (jobs, api()).
+task<void> store_buttons(storage::database& db, const tg::keyboard& kb);
+
 // Escapes & < > for parse_mode "HTML": c.reply("<b>" + html(name) + "</b>").
 std::string html(std::string_view text);
 
@@ -163,6 +167,8 @@ class context {
 
   // --- sending to this chat ---
   task<tg::sent_message> reply(std::string text, markup m = {});
+  // Same; button data stored on the server (spec D.5) is written first.
+  task<tg::sent_message> reply(std::string text, tg::keyboard kb);
   // Anything that returns a Message, chat_id filled in: reply(tg::send_dice{}).
   template <tg::api_params P>
     requires std::same_as<typename P::result_type, tg::message>
@@ -171,6 +177,7 @@ class context {
     return api().send(std::move(params));  // serialized before returning: nothing dangles
   }
   task<tg::sent_message> quote(std::string text, markup m = {});  // a reply to this message
+  task<tg::sent_message> quote(std::string text, tg::keyboard kb);
   task<tg::sent_message> reply_photo(tg::input_file f, std::optional<std::string> caption = {});
   task<tg::sent_message> reply_document(tg::input_file f, std::optional<std::string> caption = {});
   task<tg::sent_message> reply_video(tg::input_file f, std::optional<std::string> caption = {});
@@ -182,6 +189,7 @@ class context {
   task<tg::sent_message> copy_to(std::int64_t chat);
   // Edits the message under the pressed button (or this update's message).
   task<void> edit(std::string text, std::optional<tg::inline_keyboard_markup> keyboard = {});
+  task<void> edit(std::string text, tg::keyboard kb);
   // Stops a button's spinner (optionally with a toast / alert); done automatically if not called.
   task<void> answer(std::string toast = {}, bool alert = false);
   bool answered() const noexcept { return answered_; }

@@ -146,4 +146,94 @@ decoded_button<T> decode_button(std::string_view data, alphabet a = button_alpha
   return {button_status::ok, std::move(v)};
 }
 
+// ---- data stored on the server (spec D.5) -------------------------------------------------------
+//
+// A value too long for callback_data goes to the KV store under a random 96-bit key; the button
+// carries id 0 and the key. The record is "<id>.<check>.<bounded part hex>.<tail bits>.<tail hex>".
+
+inline constexpr std::chrono::seconds button_store_ttl = std::chrono::days(30);
+
+struct stored_button {
+  std::string data;    // callback_data: id 0 + key
+  std::string key;     // KV key "btn:<key hex>"
+  std::string record;  // KV value
+};
+
+namespace button_detail {
+inline constexpr std::uint64_t key_space_bits = 96;
+
+inline std::string key_name(const cbot::detail::big& k) { return "btn:" + k.to_hex(); }
+
+template <class T>
+consteval bool is_inline_only() {
+  return !std::meta::annotations_of_with_type(^^T, ^^cbot::inline_only).empty();
+}
+}  // namespace button_detail
+
+// Whether some value of T may not fit in 64 bytes of the smallest alphabet (printable, 420 bits).
+template <button_data T>
+consteval bool button_may_overflow() {
+  return button_schema::max_bits<T>() + 28 + (button_detail::is_signed_button<T>() ? 32 : 0) > 420;
+}
+
+// A stored record for `v` and the button that refers to it. The key comes from std::random_device:
+// keys are seen by users, so they must not predict each other's (as mt19937's output would let them).
+template <button_data T>
+stored_button store_button(const T& v, alphabet a = button_alphabet()) {
+  constexpr auto tag = button_tag<T>();
+  std::random_device rd;
+  cbot::detail::big key;
+  for (int i = 0; i < 3; ++i) key = key.mul_add(std::uint64_t(1) << 32, rd());
+  auto p = button_schema::pack_parts(v);
+  std::string tail;  // the tail bits as hex, 4 per digit
+  for (std::size_t i = 0; i < p.tail.size(); i += 4) {
+    unsigned nib = 0;
+    for (std::size_t j = 0; j < 4; ++j) nib = nib << 1 | (i + j < p.tail.size() ? p.tail[i + j] : 0u);
+    tail += "0123456789abcdef"[nib];
+  }
+  auto record = std::format("{}.{}.{}.{}.{}", tag.id, tag.check, p.bounded.to_hex(), p.tail.size(), tail);
+  return {button_text::encode(key.mul_add(button_id_space, 0), a), button_detail::key_name(key), std::move(record)};
+}
+
+// The KV key of a button that refers to a stored record (id 0), else nullopt.
+inline std::optional<std::string> stored_button_key(std::string_view data, alphabet a = button_alphabet()) {
+  auto n = button_text::decode(data, a);
+  if (!n) return std::nullopt;
+  auto [key, id] = n->divmod(button_id_space);
+  if (id != 0 || key.bit_length() > button_detail::key_space_bits) return std::nullopt;
+  return button_detail::key_name(key);
+}
+
+// The type id a stored record is for (to route it).
+inline std::optional<std::uint16_t> stored_record_id(std::string_view record) {
+  std::uint16_t id = 0;
+  auto [p, ec] = std::from_chars(record.data(), record.data() + record.size(), id);
+  if (ec != std::errc() || p == record.data() + record.size() || *p != '.') return std::nullopt;
+  return id;
+}
+
+template <button_data T>
+decoded_button<T> decode_stored(std::string_view record) {
+  constexpr auto tag = button_tag<T>();
+  std::vector<std::string_view> f;
+  for (auto part : std::views::split(record, '.')) f.emplace_back(part.begin(), part.end());
+  if (f.size() != 5 || stored_record_id(record) != tag.id) return {button_status::invalid, std::nullopt};
+  if (f[1] != std::format("{}", tag.check)) return {button_status::stale, std::nullopt};
+  auto bounded = cbot::detail::big::from_hex(f[2]);
+  std::size_t nbits = 0;
+  auto [p, ec] = std::from_chars(f[3].data(), f[3].data() + f[3].size(), nbits);
+  if (!bounded || ec != std::errc() || p != f[3].data() + f[3].size() || f[4].size() != (nbits + 3) / 4)
+    return {button_status::invalid, std::nullopt};
+  std::vector<std::uint8_t> bits;
+  bits.reserve(nbits);
+  for (char c : f[4]) {
+    int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    if (v < 0) return {button_status::invalid, std::nullopt};
+    for (int j = 3; j >= 0 && bits.size() < nbits; --j) bits.push_back(std::uint8_t((v >> j) & 1));
+  }
+  auto v = button_schema::unpack_parts<T>(*bounded, bits);
+  if (!v) return {button_status::stale, std::nullopt};
+  return {button_status::ok, std::move(v)};
+}
+
 }  // namespace cbot
