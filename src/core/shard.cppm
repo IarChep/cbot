@@ -123,6 +123,14 @@ T shards::run(std::function<task<T>(std::size_t)> f) {
 }  // namespace cbot
 
 // ---- moving work between shards ---------------------------------------------------------------
+//
+// What crosses shards, and how (spec B.3a):
+// - an owning value (std::string, std::vector, structs of them): moved; shard_transferable<T>;
+// - std::string_view / std::span<const T> arguments: copied, the callee sees a view of the copy;
+// - a shared immutable value: freeze(std::move(v)) -> frozen<T>, read by every shard at once;
+// - an object that must stay home (a socket, a driver handle): foreign<P>, with() runs fn there;
+// - a value every shard updates: shared<T> (a mutex; synchronous functions only);
+// - a type that synchronises itself: [[=cbot::shard_safe{}]], the user vouches for it.
 
 namespace cbot::detail {
 

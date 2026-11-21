@@ -138,7 +138,7 @@ task<long> frozen_suite(std::size_t i, std::array<long, 3>& sums) {
   scope s;
   for (std::size_t j = 1; j < 4; ++j)
     s.spawn([](std::size_t to, frozen<cfg> f, long& out) -> task<> {
-      out = co_await on_shard(to, [](frozen<cfg> f) { return read_frozen(shard_id(), f); }, f);
+      out = co_await on_shard(to, [](frozen<cfg> fz) { return read_frozen(shard_id(), fz); }, f);
     }(j, c, sums[j - 1]));
   co_await s.join();
   co_return c.use_count() == 1 ? 1 : 0;
