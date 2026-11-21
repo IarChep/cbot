@@ -122,6 +122,35 @@ T shards::run(std::function<task<T>(std::size_t)> f) {
 
 namespace cbot::detail {
 
+// Standard owning types that are judged by their type arguments (the field walk does not work for
+// them: std::string holds a raw pointer, std::vector keeps its fields in a base class). ^^ cannot
+// name templates the std module re-exports with using-declarations: take each one from a sample
+// specialization instead.
+consteval std::vector<std::meta::info> owning_by_arguments() {
+  using namespace std::meta;
+  return {
+      template_of(dealias(^^std::string)),
+      template_of(dealias(^^std::vector<int>)),
+      template_of(dealias(^^std::deque<int>)),
+      template_of(dealias(^^std::list<int>)),
+      template_of(dealias(^^std::array<int, 1>)),
+      template_of(dealias(^^std::optional<int>)),
+      template_of(dealias(^^std::variant<int>)),
+      template_of(dealias(^^std::tuple<int>)),
+      template_of(dealias(^^std::pair<int, int>)),
+      template_of(dealias(^^std::map<int, int>)),
+      template_of(dealias(^^std::multimap<int, int>)),
+      template_of(dealias(^^std::set<int>)),
+      template_of(dealias(^^std::multiset<int>)),
+      template_of(dealias(^^std::unordered_map<int, int>)),
+      template_of(dealias(^^std::unordered_multimap<int, int>)),
+      template_of(dealias(^^std::unordered_set<int>)),
+      template_of(dealias(^^std::unordered_multiset<int>)),
+      template_of(dealias(^^std::unique_ptr<int>)),
+      template_of(dealias(^^std::chrono::seconds)),
+      template_of(dealias(^^std::chrono::steady_clock::time_point))};
+}
+
 // Why a value of type `t` may not move to another shard ("" if it may). Standard owning wrappers
 // are judged by their type arguments, other classes field by field (bases too, private included).
 consteval std::string shard_offender(std::meta::info t, std::vector<std::meta::info>& seen) {
@@ -144,33 +173,13 @@ consteval std::string shard_offender(std::meta::info t, std::vector<std::meta::i
       template_of(dealias(^^std::string_view)), template_of(dealias(^^std::span<int>)),
       template_of(dealias(^^std::reference_wrapper<int>)), template_of(dealias(^^std::shared_ptr<int>)),
       template_of(dealias(^^std::weak_ptr<int>))};
-  static constexpr auto by_arguments = std::array{
-      template_of(dealias(^^std::string)),
-      template_of(dealias(^^std::vector<int>)),
-      template_of(dealias(^^std::deque<int>)),
-      template_of(dealias(^^std::list<int>)),
-      template_of(dealias(^^std::array<int, 1>)),
-      template_of(dealias(^^std::optional<int>)),
-      template_of(dealias(^^std::variant<int>)),
-      template_of(dealias(^^std::tuple<int>)),
-      template_of(dealias(^^std::pair<int, int>)),
-      template_of(dealias(^^std::map<int, int>)),
-      template_of(dealias(^^std::multimap<int, int>)),
-      template_of(dealias(^^std::set<int>)),
-      template_of(dealias(^^std::multiset<int>)),
-      template_of(dealias(^^std::unordered_map<int, int>)),
-      template_of(dealias(^^std::unordered_multimap<int, int>)),
-      template_of(dealias(^^std::unordered_set<int>)),
-      template_of(dealias(^^std::unordered_multiset<int>)),
-      template_of(dealias(^^std::unique_ptr<int>)),
-      template_of(dealias(^^std::chrono::seconds)),
-      template_of(dealias(^^std::chrono::steady_clock::time_point))};
+
   if (has_template_arguments(t))
     for (auto w : not_owning)
       if (template_of(t) == w) return name() + " does not own its data";
   seen.push_back(t);
   if (has_template_arguments(t))
-    for (auto w : by_arguments)
+    for (auto w : owning_by_arguments())
       if (template_of(t) == w) {
         for (auto a : template_arguments_of(t))
           if (is_type(a))
@@ -191,6 +200,85 @@ consteval std::string shard_offender(std::meta::info t) {
   return shard_offender(t, seen);
 }
 
+// Why a value of type `t` may not be frozen, that is shared by every shard read-only for good (""
+// if it may): nothing inside can change through a const object, and nothing inside is reachable
+// by anyone else. Rules (Pony val, Dart deeply immutable, spec research part 3):
+// - no mutable members, pointers, references, views, shard_local types, function wrappers;
+// - no std::shared_ptr, not even of const U: another owner may hold the object as shared_ptr<U>;
+//   share inside a frozen value with a nested frozen<U> instead;
+// - std::unique_ptr<const U> only, U freezable, and U final or not polymorphic (an heir behind the
+//   pointer could add mutable state); T itself and fields held by value may be polymorphic, since
+//   freeze builds an object of exactly that type;
+// - standard containers are judged by their type arguments ([res.on.data.races]: concurrent calls of
+//   their const members are not data races);
+// - [[=cbot::shard_safe]] types (frozen<U> among them) are taken as they are.
+consteval std::string freeze_offender(std::meta::info t, std::vector<std::meta::info>& seen) {
+  using namespace std::meta;
+  t = dealias(remove_cv(t));
+  auto name = [&] { return std::string(display_string_of(t)); };
+  if (is_reference_type(t)) return name() + " is a reference";
+  if (is_pointer_type(t) || is_member_pointer_type(t)) return name() + " is a pointer";
+  if (is_arithmetic_type(t) || is_enum_type(t)) return "";
+  if (is_array_type(t)) return freeze_offender(remove_all_extents(t), seen);
+  if (!is_class_type(t) && !is_union_type(t)) return name() + " is not a value type";
+  for (auto s : seen)
+    if (s == t) return "";  // recursive type: judged where it started
+  if (!is_complete_type(t)) return name() + " is incomplete";
+  if (!annotations_of_with_type(t, ^^cbot::shard_safe).empty()) return "";
+  if (!annotations_of_with_type(t, ^^cbot::shard_local).empty()) return name() + " is [[=cbot::shard_local]]";
+  static constexpr auto not_frozen = std::array{
+      template_of(dealias(^^std::string_view)), template_of(dealias(^^std::span<int>)),
+      template_of(dealias(^^std::reference_wrapper<int>)), template_of(dealias(^^std::weak_ptr<int>))};
+  static constexpr auto calls = std::array{
+      template_of(dealias(^^std::function<void()>)), template_of(dealias(^^std::move_only_function<void()>)),
+      template_of(dealias(^^std::copyable_function<void()>)), template_of(dealias(^^std::function_ref<void()>))};
+  if (has_template_arguments(t)) {
+    auto tmpl = template_of(t);
+    for (auto w : not_frozen)
+      if (tmpl == w) return name() + " does not own its data";
+    for (auto w : calls)
+      if (tmpl == w) return name() + " is a function wrapper (a call may change what it captured)";
+    if (tmpl == template_of(dealias(^^std::shared_ptr<int>)))
+      return name() + " shares an object another owner may change (nest a frozen<U> instead)";
+    if (tmpl == template_of(dealias(^^std::unique_ptr<int>))) {
+      auto args = template_arguments_of(t);
+      auto u = args[0];
+      if (!is_const_type(u)) return name() + " points to a mutable object (use std::unique_ptr<const U>)";
+      if (is_polymorphic_type(remove_cv(u)) && !is_final_type(remove_cv(u)))
+        return name() + " may point to an heir that adds mutable state (make the class final)";
+      seen.push_back(t);
+      for (auto a : args)
+        if (is_type(a))
+          if (auto e = freeze_offender(a, seen); !e.empty()) return e;
+      return "";
+    }
+    seen.push_back(t);
+    for (auto w : owning_by_arguments())
+      if (tmpl == w) {
+        for (auto a : template_arguments_of(t))
+          if (is_type(a))
+            if (auto e = freeze_offender(a, seen); !e.empty()) return e;
+        return "";
+      }
+  } else {
+    seen.push_back(t);
+  }
+  auto ctx = access_context::unchecked();
+  for (auto b : bases_of(t, ctx))
+    if (auto e = freeze_offender(type_of(b), seen); !e.empty()) return e;
+  for (auto m : nonstatic_data_members_of(t, ctx)) {
+    if (is_mutable_member(m)) return name() + "::" + std::string(identifier_of(m)) + " is mutable";
+    if (auto e = freeze_offender(type_of(m), seen); !e.empty())
+      return name() + "::" + std::string(identifier_of(m)) + ": " + e;
+  }
+  return "";
+}
+
+consteval std::string freeze_offender(std::meta::info t) {
+  std::vector<std::meta::info> seen;
+  return freeze_offender(t, seen);
+}
+
 }  // namespace cbot::detail
 
 export namespace cbot {
@@ -199,6 +287,53 @@ export namespace cbot {
 // [[=cbot::shard_local]] types anywhere inside it.
 template <class T>
 concept shard_transferable = detail::shard_offender(^^T).empty();
+
+// A value that may be frozen: shared read-only by every shard (see detail::freeze_offender).
+template <class T>
+concept freezable = detail::freeze_offender(^^T).empty();
+
+// A deeply immutable value shared by every shard (Pony's val): made once by freeze(), then only
+// read, from any shard at once. Copying it costs one atomic increment; the last copy destroys the
+// value, on whatever shard that is. A slice of a big frozen value keeps the whole value alive.
+template <class T>
+class [[= shard_safe{}]] frozen {
+ public:
+  const T& operator*() const noexcept { return *p_; }
+  const T* operator->() const noexcept { return p_.get(); }
+  const T& get() const noexcept { return *p_; }
+  std::size_t use_count() const noexcept { return std::size_t(p_.use_count()); }
+
+ private:
+  template <class U>
+    requires(!std::is_lvalue_reference_v<U>)
+  friend frozen<std::remove_cvref_t<U>> freeze(U&& v);
+  explicit frozen(std::shared_ptr<const T> p) noexcept : p_(std::move(p)) {}
+  std::shared_ptr<const T> p_;
+};
+
+}  // namespace cbot
+
+namespace cbot::detail {
+
+template <class T>
+consteval std::string_view freeze_error() {
+  return std::define_static_string("freeze: type '" + std::string(std::meta::display_string_of(^^T)) +
+                                   "' is not freezable: " + freeze_offender(^^T));
+}
+
+}  // namespace cbot::detail
+
+export namespace cbot {
+
+// freeze(std::move(v)): takes the only owner of `v` and makes it immutable for good (an isolated
+// value becomes a shared immutable one: MSR's "recover", Pony's iso -> val).
+template <class U>
+  requires(!std::is_lvalue_reference_v<U>)
+frozen<std::remove_cvref_t<U>> freeze(U&& v) {
+  using T = std::remove_cvref_t<U>;
+  static_assert(freezable<T>, detail::freeze_error<T>());
+  return frozen<T>(std::make_shared<const T>(std::move(v)));
+}
 
 }  // namespace cbot
 
