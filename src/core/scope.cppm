@@ -36,9 +36,9 @@ class scope {
   // failure. join() starts even when the joiner is already stopped (it is shielded).
   task<void> join();
   // Asks every child to stop: their waits stop them. Loop thread only.
-  void request_stop() noexcept { set_.request_stop(); }
-  stop_token token() noexcept { return set_.token(); }
-  std::size_t active() const noexcept { return set_.active(); }
+  inline void request_stop() noexcept { set_.request_stop(); }
+  inline stop_token token() noexcept { return set_.token(); }
+  inline std::size_t active() const noexcept { return set_.active(); }
 
   // Runs f(scope&) and joins the scope. A stopped caller or body stops the scope, waits for the
   // children and only then stops the caller (the children never outlive this frame).
@@ -61,7 +61,7 @@ namespace cbot::detail {
 // Forwards a stop request of an outer token to a scope.
 struct scope_link {
   scope* s;
-  void operator()() noexcept { s->request_stop(); }
+  inline void operator()() noexcept { s->request_stop(); }
 };
 
 }  // namespace cbot::detail
@@ -95,7 +95,7 @@ export namespace cbot {
 
 // timeout() ran out before the task finished.
 struct timeout_error : std::exception {
-  const char* what() const noexcept override { return "timeout"; }
+  inline const char* what() const noexcept override { return "timeout"; }
 };
 
 }  // namespace cbot

@@ -14,7 +14,7 @@ long live_frames() noexcept;
 // shards::run) and the frames in between are destroyed (P2300 set_stopped, P3552). Only the
 // synchronous boundaries, event_loop::run and shards::run, report a stopped task by throwing this.
 struct cancelled : std::exception {
-  const char* what() const noexcept override { return "cancelled"; }
+  inline const char* what() const noexcept override { return "cancelled"; }
 };
 
 // Stop tokens of coroutines: like std::stop_source/stop_token/stop_callback, but for one loop
@@ -63,7 +63,7 @@ class stop_source {
   inline bool stop_requested() const noexcept { return stopped_; }
   // Runs every callback once, in registration order reversed; a callback may register or remove
   // others. Loop thread only.
-  bool request_stop() noexcept {
+  inline bool request_stop() noexcept {
     if (stopped_) return false;
     stopped_ = true;
     while (auto* c = head_) {
@@ -129,8 +129,8 @@ struct promise_base;
 std::coroutine_handle<> stopped_unwind(promise_base* p) noexcept;
 
 struct promise_base {
-  static void* operator new(std::size_t n) { return frame_alloc(n); }
-  static void operator delete(void* p, std::size_t n) noexcept { frame_free(p, n); }
+  inline static void* operator new(std::size_t n) { return frame_alloc(n); }
+  inline static void operator delete(void* p, std::size_t n) noexcept { frame_free(p, n); }
 
   std::coroutine_handle<> continuation = std::noop_coroutine();
   std::exception_ptr exc;
@@ -143,19 +143,19 @@ struct promise_base {
   bool shielded = false;     // starts even after a stop request (scope::join)
   bool unstoppable = false;  // ...and does not take the awaiting coroutine's stop token
 
-  std::suspend_always initial_suspend() noexcept { return {}; }
+  inline std::suspend_always initial_suspend() noexcept { return {}; }
 
   struct final_awaiter {
-    bool await_ready() noexcept { return false; }
+    inline bool await_ready() noexcept { return false; }
     // symmetric transfer: jump straight to whoever awaited us, stack stays flat
     template <class P>
     std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
       return h.promise().continuation;
     }
-    void await_resume() noexcept {}
+    inline void await_resume() noexcept {}
   };
-  final_awaiter final_suspend() noexcept { return {}; }
-  void unhandled_exception() noexcept { exc = std::current_exception(); }
+  inline final_awaiter final_suspend() noexcept { return {}; }
+  inline void unhandled_exception() noexcept { exc = std::current_exception(); }
 };
 
 template <class T>
@@ -173,8 +173,8 @@ struct promise : promise_base {
 template <>
 struct promise<void> : promise_base {
   task<void> get_return_object() noexcept;
-  void return_void() noexcept {}
-  void result() {
+  inline void return_void() noexcept {}
+  inline void result() {
     if (exc) std::rethrow_exception(exc);
   }
 };
@@ -311,13 +311,13 @@ promise_base* base_of(std::coroutine_handle<P> h) noexcept {
 
 // co_await just_stopped(): ends the calling coroutine as stopped.
 struct just_stopped_awaiter {
-  bool await_ready() const noexcept { return false; }
+  inline bool await_ready() const noexcept { return false; }
   template <class P>
   std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
     auto r = stopped_unwind(base_of(h));
     return r ? r : std::noop_coroutine();
   }
-  void await_resume() noexcept {}  // never resumed
+  inline void await_resume() noexcept {}  // never resumed
 };
 
 // The stop token of the coroutine behind `h` (empty for foreign coroutine types).
@@ -350,13 +350,13 @@ using stop_registration = std::optional<stop_callback<stop_hook<Self>>>;
 
 struct stop_token_awaiter {
   stop_token tok;
-  bool await_ready() const noexcept { return false; }
+  inline bool await_ready() const noexcept { return false; }
   template <class P>
   bool await_suspend(std::coroutine_handle<P> h) noexcept {
     tok = token_of(h);
     return false;  // never actually suspends
   }
-  stop_token await_resume() noexcept { return tok; }
+  inline stop_token await_resume() noexcept { return tok; }
 };
 
 }  // namespace detail

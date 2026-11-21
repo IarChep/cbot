@@ -72,7 +72,6 @@ cbot_add(cbot_lib
           src/cbot.cppm
   SOURCES src/core/task.cpp
           src/core/loop.cpp
-          src/core/sync.cpp
           src/core/scope.cpp
           src/core/gen.cpp
           src/core/shard.cpp

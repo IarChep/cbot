@@ -33,10 +33,10 @@ class task_set {
   ~task_set();
 
   void spawn(task<void> t);  // starts on the next loop turn
-  std::size_t active() const noexcept { return count_; }
-  void request_stop() noexcept { src_.request_stop(); }
-  stop_token token() noexcept { return src_.get_token(); }
-  bool stop_requested() const noexcept { return src_.stop_requested(); }
+  inline std::size_t active() const noexcept { return count_; }
+  inline void request_stop() noexcept { src_.request_stop(); }
+  inline stop_token token() noexcept { return src_.get_token(); }
+  inline bool stop_requested() const noexcept { return src_.stop_requested(); }
   void destroy_all() noexcept;
 
   std::move_only_function<void(std::exception_ptr)> on_error;  // a child threw (cancelled included)
@@ -47,14 +47,14 @@ class task_set {
  private:
   friend class cbot::event_loop;
   stop_source src_;
-  void link(task_node* n) noexcept {
+  inline void link(task_node* n) noexcept {
     n->prev = nullptr;
     n->next = first_;
     if (first_) first_->prev = n;
     first_ = n;
     ++count_;
   }
-  void unlink(task_node* n) noexcept {
+  inline void unlink(task_node* n) noexcept {
     (n->prev ? n->prev->next : first_) = n->next;
     if (n->next) n->next->prev = n->prev;
     --count_;
@@ -129,7 +129,7 @@ class event_loop {
   template <class T>
   T run(task<T> t);
 
-  void stop() noexcept { stopped_ = true; }
+  inline void stop() noexcept { stopped_ = true; }
   // Like stop(), but safe from a signal handler or another thread.
   void interrupt() noexcept {
     interrupted_.store(true);
@@ -143,9 +143,9 @@ class event_loop {
   // Thread-safe: queue `fn` to run on the loop thread.
   void post(std::move_only_function<void()> fn);
   // Loop thread only: resume `h` on the next iteration.
-  void schedule(std::coroutine_handle<> h) { ready_.push_back(h); }
+  inline void schedule(std::coroutine_handle<> h) { ready_.push_back(h); }
   // Loop thread only: forget a scheduled resumption (its frame is being destroyed). Rare: O(ready).
-  void unschedule(std::coroutine_handle<> h) noexcept { std::erase(ready_, h); }
+  inline void unschedule(std::coroutine_handle<> h) noexcept { std::erase(ready_, h); }
 
   timer_id add_timer(clock::time_point when, std::move_only_function<void()> fn);
   // Drops the timer (its callback never runs); unknown or already fired ids are ignored.
@@ -153,10 +153,10 @@ class event_loop {
   // Timer entries held right now, cancelled ones not yet compacted included (tests).
   std::size_t pending_timers() const noexcept { return timers_.size(); }
   // Coroutines resumed from the ready queue so far (tests: wake-up counts).
-  std::uint64_t resumed() const noexcept { return resumed_; }
+  inline std::uint64_t resumed() const noexcept { return resumed_; }
 
   // The loop's own task set: cbot::spawn() puts tasks here; the destructor cancels and drains it.
-  detail::task_set& root() noexcept { return root_; }
+  inline detail::task_set& root() noexcept { return root_; }
   // Loop thread: asks the root and every task set registered here (scopes) to stop.
   void cancel_all() noexcept;
   // Children of the root and of every registered set that have not finished yet.
@@ -174,18 +174,18 @@ class event_loop {
   // blocked waiting (no system call while it is busy).
   // Dekker with turn(): push (seq_cst store) then load the flag here; turn() stores the flag, then
   // loads the queues. All four are seq_cst, so at least one side sees the other.
-  void wake_if_sleeping() noexcept {
+  inline void wake_if_sleeping() noexcept {
     if (sleeping_.load(std::memory_order_seq_cst)) wake_platform();
   }
 
   // Platform handle (IOCP HANDLE / epoll fd) for the socket layer.
   void* native_handle() const noexcept { return native_; }
 
-  static event_loop& current();
-  static event_loop* try_current() noexcept;  // nullptr if this thread has no loop
+  inline static event_loop& current();
+  inline static event_loop* try_current() noexcept;  // nullptr if this thread has no loop
 
   // Time for timers: steady_clock, or the manual clock after use_manual_time().
-  clock::time_point now() const noexcept { return manual_ ? *manual_ : clock::now(); }
+  inline clock::time_point now() const noexcept { return manual_ ? *manual_ : clock::now(); }
   // Tests: freeze time on this loop; from now on it only moves with advance().
   void use_manual_time() { manual_ = clock::now(); }
   // Tests: move manual time forward by `d`, stopping at each timer's due time in order, and run
@@ -204,7 +204,7 @@ class event_loop {
     timer_id id;
     std::move_only_function<void()> fn;
     // ids grow with every add_timer: equal deadlines fire in the order they were armed
-    bool operator>(const timer& o) const { return when > o.when || (when == o.when && id > o.id); }
+    inline bool operator>(const timer& o) const { return when > o.when || (when == o.when && id > o.id); }
   };
   void compact_timers();  // drop cancelled entries once they outnumber live ones
 
@@ -253,6 +253,23 @@ class event_loop {
   std::vector<detail::task_set*> sets_;  // registered sets (scopes), see task_set
   detail::task_set root_;  // drained and destroyed explicitly in ~event_loop, before the pool is joined
 };
+
+}  // namespace cbot
+
+namespace cbot {
+// The calling thread's loop. Declared here (module linkage, not exported) so that current(), which
+// every awaiter calls, inlines into importers; constinit: no TLS wrapper call.
+extern constinit thread_local event_loop* t_current;
+[[noreturn]] void no_loop_on_thread();
+}  // namespace cbot
+
+export namespace cbot {
+
+inline event_loop* event_loop::try_current() noexcept { return t_current; }
+inline event_loop& event_loop::current() {
+  if (!t_current) [[unlikely]] no_loop_on_thread();
+  return *t_current;
+}
 
 // Time on the calling thread's loop (manual in tests); steady_clock::now() if the thread has no loop.
 clock::time_point now() noexcept;

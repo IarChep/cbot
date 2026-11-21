@@ -58,7 +58,7 @@ class event {
   event(const event&) = delete;
   event& operator=(const event&) = delete;
 
-  void set();
+  inline void set();
   inline void reset() noexcept { set_ = false; }
   inline bool is_set() const noexcept { return set_; }
   inline detail::event_wait wait() noexcept { return detail::event_wait(*this); }
@@ -230,18 +230,18 @@ class async_mutex {
   using lock_awaiter = detail::grant_awaiter<async_mutex>;
   using timed_awaiter = detail::try_grant_awaiter<async_mutex>;
 
-  lock_awaiter lock() noexcept { return lock_awaiter{*this}; }
+  inline lock_awaiter lock() noexcept { return lock_awaiter{*this}; }
   // if (co_await m.lock_for(30s)) { ...; m.unlock(); }
-  timed_awaiter lock_for(std::chrono::milliseconds timeout) noexcept { return timed_awaiter{*this, timeout}; }
-  void unlock();
+  inline timed_awaiter lock_for(std::chrono::milliseconds timeout) noexcept { return timed_awaiter{*this, timeout}; }
+  inline void unlock();
 
   // Unlocks in its destructor.
   class [[nodiscard]] guard {
    public:
-    explicit guard(async_mutex& m) noexcept : m_(&m) {}
-    guard(guard&& o) noexcept : m_(std::exchange(o.m_, nullptr)) {}
+    inline explicit guard(async_mutex& m) noexcept : m_(&m) {}
+    inline guard(guard&& o) noexcept : m_(std::exchange(o.m_, nullptr)) {}
     guard& operator=(guard&&) = delete;
-    ~guard() {
+    inline ~guard() {
       if (m_) m_->unlock();
     }
 
@@ -250,23 +250,23 @@ class async_mutex {
   };
   struct scoped_awaiter : lock_awaiter {
     using lock_awaiter::grant_awaiter;
-    guard await_resume() {
+    inline guard await_resume() {
       lock_awaiter::await_resume();
       return guard(owner);
     }
   };
   // auto g = co_await m.scoped();
-  scoped_awaiter scoped() noexcept { return scoped_awaiter{*this}; }
-  bool locked() const noexcept { return locked_; }
+  inline scoped_awaiter scoped() noexcept { return scoped_awaiter{*this}; }
+  inline bool locked() const noexcept { return locked_; }
 
  private:
   friend lock_awaiter;
-  bool try_take() noexcept {
+  inline bool try_take() noexcept {
     if (locked_) return false;
     locked_ = true;
     return true;
   }
-  void give_back() { unlock(); }
+  inline void give_back() { unlock(); }
 
   bool locked_ = false;
   std::deque<lock_awaiter*> waiters_;
@@ -278,26 +278,61 @@ class semaphore {
  public:
   using acquire_awaiter = detail::grant_awaiter<semaphore>;
 
-  explicit semaphore(std::size_t n) noexcept : count_(n) {}
+  inline explicit semaphore(std::size_t n) noexcept : count_(n) {}
   semaphore(const semaphore&) = delete;
   semaphore& operator=(const semaphore&) = delete;
 
-  acquire_awaiter acquire() noexcept { return acquire_awaiter{*this}; }
-  void release();
-  std::size_t available() const noexcept { return count_; }
+  inline acquire_awaiter acquire() noexcept { return acquire_awaiter{*this}; }
+  inline void release();
+  inline std::size_t available() const noexcept { return count_; }
 
  private:
   friend acquire_awaiter;
-  bool try_take() noexcept {
+  inline bool try_take() noexcept {
     if (count_ == 0) return false;
     --count_;
     return true;
   }
-  void give_back() { release(); }
+  inline void give_back() { release(); }
 
   std::size_t count_;
   std::deque<acquire_awaiter*> waiters_;
 };
+
+// set() wakes every waiter. It walks the list in place and clears it, keeping its capacity: the
+// next wait does not allocate (exchanging the vector away did, once per set/wait cycle). schedule()
+// and cancel_timer() run no callbacks, so the list does not change meanwhile.
+inline void event::set() {
+  set_ = true;
+  if (waiters_.empty()) return;
+  auto& loop = event_loop::current();
+  for (auto* w : waiters_) {
+    w->fired = true;
+    if (w->timer) loop.cancel_timer(w->timer);
+    loop.schedule(w->h);
+  }
+  waiters_.clear();
+}
+
+inline void async_mutex::unlock() {
+  if (waiters_.empty()) {
+    locked_ = false;
+    return;
+  }
+  auto* w = waiters_.front();  // ownership passes straight to the next waiter
+  waiters_.pop_front();
+  w->finish(lock_awaiter::outcome::granted, true);
+}
+
+inline void semaphore::release() {
+  if (waiters_.empty()) {
+    ++count_;
+    return;
+  }
+  auto* w = waiters_.front();
+  waiters_.pop_front();
+  w->finish(acquire_awaiter::outcome::granted, true);
+}
 
 namespace detail {
 

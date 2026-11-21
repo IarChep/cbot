@@ -4,7 +4,9 @@ import cbot.log;
 
 namespace cbot {
 
-thread_local event_loop* t_current = nullptr;
+constinit thread_local event_loop* t_current = nullptr;
+
+void no_loop_on_thread() { throw std::logic_error("no event_loop on this thread"); }
 
 #ifdef CBOT_CHAOS
 // Test builds: CBOT_TEST_SHUFFLE=<seed> runs each turn's ready coroutines in a random order (Trio
@@ -215,12 +217,6 @@ event_loop::~event_loop() {
   t_current = nullptr;
 }
 
-event_loop* event_loop::try_current() noexcept { return t_current; }
-
-event_loop& event_loop::current() {
-  if (!t_current) throw std::logic_error("no event_loop on this thread");
-  return *t_current;
-}
 
 void event_loop::post(std::move_only_function<void()> fn) {
   {
