@@ -168,4 +168,12 @@ int main(int argc, char** argv) {
     s.run<long>([n](std::size_t i) { return round_trips(i, n); });
     report("on_shard round trip (2 shards)", n, t0);
   }
+  {  // the same without polling before sleep: every message wakes a sleeping shard (as Tokio's
+     // current_thread runtimes, which park at once)
+    long n = 200'000 * scale;
+    shards s({.threads = 2, .idle_poll = std::chrono::microseconds(0)});
+    auto t0 = bench_clock::now();
+    s.run<long>([n](std::size_t i) { return round_trips(i, n); });
+    report("on_shard round trip (no idle poll)", n, t0);
+  }
 }

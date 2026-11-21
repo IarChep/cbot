@@ -28,6 +28,14 @@ fn main() {
         report("spawn: 1e6 alive at once", n, t0);
     });
 
+    rt().block_on(async {  // without JoinSet (its bookkeeping costs ~20%)
+        let t0 = Instant::now();
+        let mut hs = Vec::with_capacity(n as usize);
+        for _ in 0..n { hs.push(tokio::spawn(noop())); }
+        for h in hs { h.await.unwrap(); }
+        report("spawn: 1e6 alive (JoinHandle)", n, t0);
+    });
+
     rt().block_on(async {
         let t0 = Instant::now();
         let mut i = 0;
