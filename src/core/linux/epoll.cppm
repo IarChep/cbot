@@ -10,6 +10,7 @@ export namespace cbot::linux_ {
 struct waiter {
   std::coroutine_handle<> h;
   bool fired = false;
+  std::uint32_t revents = 0;  // the epoll events that fired
 };
 
 }  // namespace cbot::linux_

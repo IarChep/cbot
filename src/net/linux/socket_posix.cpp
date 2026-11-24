@@ -93,15 +93,28 @@ struct readiness {
     if (timer) event_loop::current().cancel_timer(timer);
     detail::schedule_stopped(p);
   }
-  void await_resume() {
+  std::uint32_t await_resume() {
     resumed = true;
     stop.reset();
     if (timer && !timed_out) event_loop::current().cancel_timer(timer);
     if (timed_out) throw net_error("socket", std::make_error_code(std::errc::timed_out));
+    return w.revents;
   }
 };
 
 }  // namespace
+
+task<io> wait_fd(std::intptr_t fd, io want, std::chrono::milliseconds timeout) {
+  std::uint32_t events = 0;
+  if ((want & io::read) == io::read) events |= EPOLLIN;
+  if ((want & io::write) == io::write) events |= EPOLLOUT;
+  std::uint32_t got = co_await readiness{int(fd), events, timeout};
+  if (got & (EPOLLERR | EPOLLHUP)) co_return want;  // the owner's next call reports it
+  io out{};
+  if (got & (EPOLLIN | EPOLLRDHUP | EPOLLPRI)) out = out | io::read;
+  if (got & EPOLLOUT) out = out | io::write;
+  co_return out & want;
+}
 
 task<std::vector<endpoint>> resolve(std::string host, std::uint16_t port) {
   co_return co_await run_blocking([host = std::move(host), port] {

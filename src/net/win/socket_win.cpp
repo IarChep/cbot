@@ -212,6 +212,26 @@ task<void> tcp_socket::write_all(std::string_view data) {
   }
 }
 
+// ponytail: a pool thread blocks in WSAPoll for the wait (not cancellable: a stop waits for readiness
+// or the timeout); an AFD-poll registration on the IOCP if Windows database drivers ever matter.
+task<io> wait_fd(std::intptr_t fd, io want, std::chrono::milliseconds timeout) {
+  short events = 0;
+  if ((want & io::read) == io::read) events |= POLLRDNORM;
+  if ((want & io::write) == io::write) events |= POLLWRNORM;
+  short got = co_await offload([fd, events, timeout] {
+    WSAPOLLFD p{SOCKET(fd), events, 0};
+    int n = WSAPoll(&p, 1, timeout.count() > 0 ? int(timeout.count()) : -1);
+    if (n == 0) return short(-1);
+    return p.revents;
+  });
+  if (got == -1) throw net_error("socket", std::make_error_code(std::errc::timed_out));
+  if (got & (POLLERR | POLLHUP | POLLNVAL)) co_return want;
+  io out{};
+  if (got & POLLRDNORM) out = out | io::read;
+  if (got & POLLWRNORM) out = out | io::write;
+  co_return out & want;
+}
+
 bool tcp_socket::idle_alive() const noexcept {
   if (s_ == invalid) return false;
   WSAPOLLFD p{static_cast<SOCKET>(s_), POLLRDNORM, 0};

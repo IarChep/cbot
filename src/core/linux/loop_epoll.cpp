@@ -81,6 +81,7 @@ void event_loop::wait_platform(std::chrono::milliseconds timeout) {
     auto* w = static_cast<linux_::waiter*>(events[i].data.ptr);
     if (w->fired) continue;
     w->fired = true;
+    w->revents = events[i].events;
     ready_.push_back(w->h);
   }
 }

@@ -10,6 +10,17 @@ struct endpoint {
   int len = 0;
 };
 
+// What a descriptor is ready for (bit flags).
+enum class io : unsigned { read = 1, write = 2 };
+constexpr io operator|(io a, io b) noexcept { return io(unsigned(a) | unsigned(b)); }
+constexpr io operator&(io a, io b) noexcept { return io(unsigned(a) & unsigned(b)); }
+
+// Suspends until `fd` (a socket another library owns: libpq, MariaDB) is ready for `want`; returns
+// what is ready (an error or hang-up counts as everything wanted, so the owner reads the error).
+// A timeout (0 = none) throws net_error(errc::timed_out); a stop ends the wait (stopped). One
+// waiter per descriptor at a time, and not one a tcp_socket is waiting on.
+task<io> wait_fd(std::intptr_t fd, io want, std::chrono::milliseconds timeout = {});
+
 // Blocking getaddrinfo runs on the thread pool.
 task<std::vector<endpoint>> resolve(std::string host, std::uint16_t port);
 
