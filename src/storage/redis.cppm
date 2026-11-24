@@ -34,6 +34,7 @@ struct redis_config {
 class redis final : public kv_store {
  public:
   explicit redis(redis_config cfg) : cfg_(std::move(cfg)) {}
+  std::uint32_t capabilities() const noexcept override { return std::uint32_t(capability::ttl); }
 
   // Raw command, e.g. command({"INCR", "counter"}). An error reply throws storage_error.
   task<resp_value> command(std::vector<std::string> args);

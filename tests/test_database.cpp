@@ -136,12 +136,41 @@ int main() {
   for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
   std::string err;
   try {
-    loop.run(storage::open_storage("mysql://user:secret@h/db"));
+    loop.run(storage::open_storage("nosuchdb://user:secret@h/db"));
   } catch (const config_error& e) {
     err = e.what();
   }
-  expect(err.contains("memory") && err.contains("mysql") && !err.contains("secret"),
-         "unknown kind -> config_error listing kinds, without the URL's password: " + err);
+  expect(err.contains("memory") && err.contains("sqlite") && err.contains("nosuchdb") && !err.contains("secret"),
+         "unknown scheme -> config_error listing the schemes, without the URL's password: " + err);
+
+  // --- provider contract (spec E.1): URLs, the scheme registry, capabilities ---
+  auto u = storage::parse_url("postgres://u:p%40ss@h:5433/db?pool=4&sslmode=disable");
+  expect(u.scheme == "postgres" && u.user == "u" && u.password == "p@ss" && u.host == "h" && u.port == 5433 &&
+             u.path == "db" && u.query.at("pool") == "4" && u.query.at("sslmode") == "disable",
+         "parse_url: every part, percent-decoded");
+  auto sq = storage::parse_url("sqlite:data/bot.db");
+  expect(sq.scheme == "sqlite" && sq.path == "data/bot.db" && sq.host.empty(), "parse_url: sqlite:<path>");
+  expect(storage::parse_url("memory").scheme == "memory" && storage::parse_url("tiered:cache+persistent").path == "cache+persistent",
+         "parse_url: memory, tiered:a+b");
+  std::string perr;
+  try {
+    storage::parse_url("postgres://u:secret@h:port/db");
+  } catch (const config_error& e) {
+    perr = e.what();
+  }
+  expect(perr.contains("port") && !perr.contains("secret"), "parse_url: an error names the part, not the password: " + perr);
+  int opened_custom = 0;
+  storage::register_scheme("mydb", [&](const storage::url& x) -> task<storage::provider> {
+    opened_custom += x.host == "here";
+    co_return storage::provider{.kv = storage::make_memory_kv(1)};
+  });
+  auto custom = loop.run(storage::open_storage("mydb://here"));
+  expect(opened_custom == 1 && !custom.has_sql() && loop.run(custom.incr("k")) == 1, "register_scheme: a custom provider");
+  expect(std::ranges::contains(storage::storage_schemes(), std::string("mydb")) &&
+             std::ranges::contains(storage::storage_schemes(), std::string("redis")),
+         "storage_schemes: built-in and custom");
+  expect_throws<std::logic_error>([] { storage::register_scheme("mydb", {}); }, "register_scheme: a scheme twice");
+  expect((custom.kv().capabilities() & std::uint32_t(storage::capability::ttl)) != 0, "memory KV: capability ttl");
   auto r = storage::parse_redis_url("redis://:pw@h:7000/2?prefix=b:");
   expect(r.host == "h" && r.port == 7000 && r.password == "pw" && r.db == 2 && r.prefix == "b:", "parse_redis_url: full");
   auto r2 = storage::parse_redis_url("redis://h");

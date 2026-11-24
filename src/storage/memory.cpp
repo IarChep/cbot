@@ -75,6 +75,7 @@ class memory_partition {
 class memory_kv final : public kv_store {
  public:
   explicit memory_kv(std::size_t partitions) : parts_(std::max<std::size_t>(partitions, 1)) {}
+  std::uint32_t capabilities() const noexcept override { return std::uint32_t(capability::ttl); }
 
   task<std::optional<std::string>> get(std::string key, kv_opts o = {}) override {
     auto p = owner(key, o);

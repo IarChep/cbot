@@ -14,10 +14,18 @@ struct kv_opts {
   std::optional<std::int64_t> shard_hint;
 };
 
+// Optional abilities of a store, as bits of kv_store::capabilities().
+enum class capability : std::uint32_t {
+  ttl = 1,     // set(..., ttl) expires keys
+  cas = 2,     // get_versioned / compare_and_set
+  pubsub = 4,  // publish / subscribe (Redis)
+};
+
 // Key -> JSON value store (fits Redis, SQL tables, files, ...).
 class kv_store {
  public:
   virtual ~kv_store() = default;
+  virtual std::uint32_t capabilities() const noexcept { return 0; }
   virtual task<std::optional<std::string>> get(std::string key, kv_opts o = {}) = 0;  // expired = absent
   // ttl 0 = forever
   virtual task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}, kv_opts o = {}) = 0;

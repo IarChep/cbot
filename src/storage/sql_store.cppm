@@ -23,6 +23,7 @@ class sql_store final : public sql_database, public kv_store {
  public:
   explicit sql_store(std::unique_ptr<sql_backend> b);
   ~sql_store() override;
+  std::uint32_t capabilities() const noexcept override { return std::uint32_t(capability::ttl); }
 
   // Creates/upgrades cbot_kv and, on shard 0 (one per process for a shared file), starts the purge of
   // expired keys in the store's own scope: it ends with the store.

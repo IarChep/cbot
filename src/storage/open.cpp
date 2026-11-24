@@ -16,80 +16,181 @@ import cbot.storage.postgres;
 // The only place that knows which storage backends are compiled in.
 namespace cbot::storage {
 
-std::vector<std::string_view> storage_kinds() {
-  std::vector<std::string_view> out{"memory"};
-#ifdef CBOT_WITH_SQLITE
-  out.push_back("sqlite");
-#endif
-#ifdef CBOT_WITH_POSTGRES
-  out.push_back("postgres");
-#endif
-  out.push_back("redis");
+namespace {
+
+// Error texts name the part that is wrong, never the URL itself: it may hold a password.
+config_error bad_url(std::string_view why) { return config_error(std::format("storage URL: {}", why)); }
+
+std::string decode(std::string_view s, std::string_view part) {
+  std::string out;
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if (s[i] != '%') {
+      out += s[i];
+      continue;
+    }
+    unsigned v = 0;
+    if (i + 2 >= s.size()) throw bad_url(std::format("bad %-escape in the {}", part));
+    auto [p, ec] = std::from_chars(s.data() + i + 1, s.data() + i + 3, v, 16);
+    if (ec != std::errc() || p != s.data() + i + 3) throw bad_url(std::format("bad %-escape in the {}", part));
+    out += char(v);
+    i += 2;
+  }
   return out;
 }
 
-redis_config parse_redis_url(std::string_view url) {
-  // error texts name the part that is wrong, never the URL itself: it may hold a password
-  auto bad = [](std::string_view why) { return config_error(std::format("storage redis URL: {}", why)); };
-  if (!url.starts_with("redis://")) throw bad("expected redis://");
-  auto rest = url.substr(8);
-  redis_config c;
-  if (auto q = rest.find('?'); q != rest.npos) {
-    auto query = rest.substr(q + 1);
-    rest = rest.substr(0, q);
-    if (!query.starts_with("prefix=")) throw bad("the only option is ?prefix=");
-    c.prefix = query.substr(7);
-  }
-  if (auto at = rest.rfind('@'); at != rest.npos) {
-    auto user = rest.substr(0, at);
-    rest = rest.substr(at + 1);
-    if (auto colon = user.find(':'); colon != user.npos) user = user.substr(colon + 1);
-    c.password = user;
-  }
-  auto number = [&](std::string_view s, auto& out, std::string_view what) {
-    auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
-    if (s.empty() || ec != std::errc() || p != s.data() + s.size()) throw bad(std::format("bad {}", what));
+struct registry {
+  std::mutex m;
+  std::map<std::string, provider_factory> factories;
+};
+
+provider_factory both(auto open) {
+  return [open](const url& u) -> task<provider> {
+    auto s = co_await open(u);
+    co_return provider{.kv = s, .sql = s};
   };
-  if (auto slash = rest.find('/'); slash != rest.npos) {
-    if (slash + 1 < rest.size()) number(rest.substr(slash + 1), c.db, "database number");
+}
+
+registry& schemes() {
+  static registry r;
+  static const bool built_in = [] {  // once, thread-safe (a function-local static)
+    auto& out = r;
+    out.factories["memory"] = [](const url&) -> task<provider> {
+#ifdef CBOT_WITH_SQLITE
+      // KV in the in-process store (a partition per shard), SQL in SQLite :memory:. The same at every
+      // shard count; other shards reach the SQL with storage::shard_view. KV inside db.tx is not
+      // part of the SQL transaction.
+      auto s = co_await open_sqlite(":memory:");
+      co_return provider{.kv = make_memory_kv(), .sql = s};
+#else
+      co_return provider{.kv = make_memory_kv()};
+#endif
+    };
+#ifdef CBOT_WITH_SQLITE
+    out.factories["sqlite"] = both([](const url& u) { return open_sqlite(u.path); });
+#endif
+#ifdef CBOT_WITH_POSTGRES
+    out.factories["postgres"] = out.factories["postgresql"] = both([](const url& u) { return open_postgres(u.text); });
+#endif
+    out.factories["redis"] = [](const url& u) -> task<provider> {
+      co_return provider{.kv = open_redis(parse_redis_url(u.text))};
+    };
+    return true;
+  }();
+  (void)built_in;
+  return r;
+}
+
+}  // namespace
+
+url parse_url(std::string_view text) {
+  url u;
+  u.text = std::string(text);
+  auto sep = text.find("://");
+  if (sep == text.npos) {  // memory | sqlite:<path> | tiered:<a>+<b>
+    auto colon = text.find(':');
+    u.scheme = std::string(text.substr(0, colon));
+    if (colon != text.npos) u.path = std::string(text.substr(colon + 1));
+    if (u.scheme.empty()) throw bad_url("no scheme");
+    return u;
+  }
+  u.scheme = std::string(text.substr(0, sep));
+  if (u.scheme.empty()) throw bad_url("no scheme");
+  auto rest = text.substr(sep + 3);
+  if (auto q = rest.find('?'); q != rest.npos) {
+    for (auto kv : std::views::split(rest.substr(q + 1), '&')) {
+      std::string_view item(kv.begin(), kv.end());
+      if (item.empty()) continue;
+      auto eq = item.find('=');
+      u.query[decode(item.substr(0, eq), "query")] = eq == item.npos ? "" : decode(item.substr(eq + 1), "query");
+    }
+    rest = rest.substr(0, q);
+  }
+  auto slash = rest.find('/');
+  if (slash != rest.npos) {
+    u.path = decode(rest.substr(slash + 1), "path");
     rest = rest.substr(0, slash);
   }
-  if (auto colon = rest.rfind(':'); colon != rest.npos) {
-    number(rest.substr(colon + 1), c.port, "port");
-    rest = rest.substr(0, colon);
+  if (auto at = rest.rfind('@'); at != rest.npos) {
+    auto info = rest.substr(0, at);
+    rest = rest.substr(at + 1);
+    auto colon = info.find(':');
+    u.user = decode(info.substr(0, colon), "user");
+    if (colon != info.npos) u.password = decode(info.substr(colon + 1), "password");
   }
-  if (!rest.empty()) c.host = rest;
+  std::string_view port;
+  if (rest.starts_with('[')) {  // [IPv6]:port
+    auto close = rest.find(']');
+    if (close == rest.npos) throw bad_url("unclosed [ in the host");
+    u.host = std::string(rest.substr(1, close - 1));
+    auto after = rest.substr(close + 1);
+    if (!after.empty() && after[0] != ':') throw bad_url("bad host");
+    if (!after.empty()) port = after.substr(1);
+  } else {
+    auto colon = rest.rfind(':');
+    u.host = std::string(rest.substr(0, colon));
+    if (colon != rest.npos) port = rest.substr(colon + 1);
+  }
+  if (!port.empty()) {
+    auto [p, ec] = std::from_chars(port.data(), port.data() + port.size(), u.port);
+    if (ec != std::errc() || p != port.data() + port.size() || u.port == 0) throw bad_url("bad port");
+  }
+  return u;
+}
+
+redis_config parse_redis_url(std::string_view text) {
+  auto u = parse_url(text);
+  if (u.scheme != "redis") throw bad_url("expected redis://");
+  redis_config c;
+  for (auto& [k, v] : u.query) {
+    if (k != "prefix") throw bad_url("the only redis option is ?prefix=");
+    c.prefix = v;
+  }
+  c.password = u.password;
+  if (!u.path.empty()) {
+    auto [p, ec] = std::from_chars(u.path.data(), u.path.data() + u.path.size(), c.db);
+    if (ec != std::errc() || p != u.path.data() + u.path.size()) throw bad_url("bad database number");
+  }
+  if (u.port) c.port = u.port;
+  if (!u.host.empty()) c.host = u.host;
   return c;
 }
 
+void register_scheme(std::string scheme, provider_factory f) {
+  auto& r = schemes();
+  std::lock_guard lock(r.m);
+  if (!r.factories.try_emplace(scheme, std::move(f)).second)
+    throw std::logic_error(std::format("storage scheme \"{}\" is registered twice", scheme));
+}
+
+std::vector<std::string> storage_schemes() {
+  auto& r = schemes();
+  std::lock_guard lock(r.m);
+  std::vector<std::string> out;
+  for (auto& [name, f] : r.factories) out.push_back(name);
+  return out;
+}
+
+task<provider> open_provider(std::string_view text) {
+  auto u = parse_url(text);
+  provider_factory f;
+  {
+    auto& r = schemes();
+    std::lock_guard lock(r.m);
+    if (auto it = r.factories.find(u.scheme); it != r.factories.end()) f = it->second;
+  }
+  if (!f) {
+    std::string list;
+    for (auto& s : storage_schemes()) list += list.empty() ? s : ", " + s;
+    throw config_error(std::format("storage \"{}\" is not available ({})", u.scheme, list));
+  }
+  auto p = co_await f(u);
+  if (!p.kv) throw config_error(std::format("storage \"{}\": the provider gave no KV store", u.scheme));
+  co_return p;
+}
+
 task<database> open_storage(std::string url) {
-  if (url == "memory") {
-#ifdef CBOT_WITH_SQLITE
-    // KV in the in-process store (a partition per shard), SQL in SQLite :memory:. The same at every
-    // shard count; other shards reach the SQL with storage::shard_view. KV inside db.tx is not
-    // part of the SQL transaction.
-    auto s = co_await open_sqlite(":memory:");
-    co_return database(make_memory_kv(), s);
-#else
-    co_return database(make_memory_kv());
-#endif
-  }
-#ifdef CBOT_WITH_SQLITE
-  if (url.starts_with("sqlite:")) {
-    auto s = co_await open_sqlite(url.substr(7));
-    co_return database(s, s);
-  }
-#endif
-#ifdef CBOT_WITH_POSTGRES
-  if (url.starts_with("postgres://") || url.starts_with("postgresql://")) {
-    auto s = co_await open_postgres(url);
-    co_return database(s, s);
-  }
-#endif
-  if (url.starts_with("redis://")) co_return database(open_redis(parse_redis_url(url)));
-  std::string kinds;
-  for (auto k : storage_kinds()) kinds += kinds.empty() ? std::string(k) : std::format(", {}", k);
-  throw config_error(std::format("storage \"{}\" is not available ({})", url.substr(0, url.find(':')), kinds));
+  auto p = co_await open_provider(url);
+  co_return database(std::move(p.kv), std::move(p.sql));
 }
 
 }  // namespace cbot::storage
