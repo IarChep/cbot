@@ -49,6 +49,31 @@ struct shard_state {
 
 thread_local shard_state* t_state = nullptr;  // the calling shard's (threads > 1)
 
+// std::latch over a mutex. libstdc++ 16 waits on a std::latch (a ptrdiff_t counter, no futex) through
+// a proxy inside libstdc++.so, which TSan does not instrument: when the waiter really sleeps (under
+// load) TSan loses the happens-before of count_down() -> wait() and reports a race on what the latch
+// publishes (the router copy of a shard). A mutex and a condition variable it sees.
+class visible_latch {
+ public:
+  explicit visible_latch(std::ptrdiff_t n) : n_(n) {}
+  void count_down() {
+    {
+      std::lock_guard lock(m_);
+      --n_;
+    }
+    cv_.notify_all();
+  }
+  void wait() {
+    std::unique_lock lock(m_);
+    cv_.wait(lock, [this] { return n_ <= 0; });
+  }
+
+ private:
+  std::mutex m_;
+  std::condition_variable cv_;
+  std::ptrdiff_t n_;
+};
+
 // Before a shard's state goes: cancel its handlers and jobs and wait until they have ended.
 task<void> close_state(shard_state& st) {
   co_await st.disp.close(std::chrono::milliseconds(0));
@@ -84,10 +109,10 @@ struct fake_bot::impl {
 
   // threads > 1
   std::optional<storage::database> memory;  // shard 0's "memory" storage, as in cbot::bot; outlives every shard
-  std::latch memory_open{1};
+  visible_latch memory_open{1};
   std::vector<shard_state*> states;
   std::vector<event_loop*> loops;
-  std::latch started;
+  visible_latch started;
   std::optional<shards> rt;
   std::jthread runner;
   std::exception_ptr failed;
