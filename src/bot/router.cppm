@@ -204,6 +204,9 @@ class router {
 
   // Runs middleware and the matching rule; errors go to on_error (or the log), never out.
   task<void> dispatch(context& ctx);
+  // A failure outside dispatch (a handler stopped for running out of time): on_error, or the log
+  // and a "something went wrong" reply.
+  task<void> report_failure(context& ctx, std::exception_ptr e);
   // Same middleware and error handling, `last` instead of rule selection (the dispatcher: answers to ask()).
   task<void> dispatch(context& ctx, std::move_only_function<task<void>(context&)> last);
   // Rule selection and the rule's own middleware, without the root's middleware.

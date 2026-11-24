@@ -282,6 +282,19 @@ void fake_bot::configure(std::function<void(cbot::services&)> f) {
   for (std::size_t i = 0; i < p_->n; ++i) p_->on_shard_thread(i, [&f] { f(t_state->env); });
 }
 
+void fake_bot::on_each_shard(std::function<task<void>(std::size_t, cbot::services&)> f) {
+  if (p_->n == 1) {
+    p_->loop->run(f(0, p_->single->env));
+    return;
+  }
+  for (std::size_t i = 0; i < p_->n; ++i) {
+    std::promise<void> done;
+    auto finished = done.get_future();
+    p_->on_shard_thread(i, [&f, &done, i] { spawn(fulfil(f(i, t_state->env), done)); });
+    finished.get();  // rethrows a failure
+  }
+}
+
 cbot::dispatcher& fake_bot::dispatch() {
   if (p_->n != 1) throw std::logic_error("fake_bot::dispatch(): one thread only (use in_flight / shutdown)");
   return p_->single->disp;
@@ -336,10 +349,23 @@ std::vector<sent> fake_bot::text(std::string text, std::int64_t chat, std::int64
   return settle();
 }
 
+// The inline keyboard of a sent message (one type for both readers below: GCC 16's reflection mixes
+// up two local classes of the same name).
+struct with_keyboard {
+  std::optional<tg::inline_keyboard_markup> reply_markup;
+};
+
+std::vector<std::pair<std::string, std::string>> buttons(const sent& s) {
+  std::vector<std::pair<std::string, std::string>> out;
+  auto m = json::parse<with_keyboard>(s.json);
+  if (!m || !m->reply_markup) return out;
+  for (auto& row : m->reply_markup->inline_keyboard)
+    for (auto& b : row)
+      if (b.callback_data) out.emplace_back(b.text, *b.callback_data);
+  return out;
+}
+
 std::vector<std::string> callback_data(const sent& s) {
-  struct with_keyboard {
-    std::optional<tg::inline_keyboard_markup> reply_markup;
-  };
   std::vector<std::string> out;
   auto m = json::parse<with_keyboard>(s.json);
   if (!m || !m->reply_markup) return out;

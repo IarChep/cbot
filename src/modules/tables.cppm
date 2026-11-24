@@ -41,6 +41,12 @@ consteval info method_of_kind(info m, kind k) {
   return ^^void;
 }
 
+// [[=cbot::timeout(d)]] on a handler, in ms; -1 = none.
+consteval std::int64_t timeout_of(info f) {
+  auto a = std::meta::annotations_of_with_type(f, ^^cbot::timeout_t);
+  return a.empty() ? -1 : std::meta::extract<cbot::timeout_t>(a[0]).ms;
+}
+
 consteval std::vector<info> all_guards(info m, info f) {
   auto g = guards_of(m);
   for (auto x : guards_of(f)) g.push_back(x);
@@ -183,6 +189,7 @@ task<void> body(M& m, context& c) {
 template <class Set, class M, info F, kind K>
 task<void> call(void* s, context& c) {
   M& m = self<Set, M>(s);
+  if constexpr (timeout_of(F) >= 0) c.set_time_limit(std::chrono::milliseconds(timeout_of(F)));
   // (no local constexpr info: a reflection variable cannot live in a function that runs)
   constexpr bool has_mw = method_of_kind(^^M, kind::middleware) != ^^void;
   constexpr bool has_error = method_of_kind(^^M, kind::error) != ^^void;

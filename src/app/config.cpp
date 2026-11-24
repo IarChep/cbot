@@ -15,6 +15,7 @@ void validate(const config& c) {
   if (!std::ranges::contains(modes, std::string_view(c.parse_mode)))
     throw config_error(std::format("config: parse_mode \"{}\" (expected HTML, Markdown, MarkdownV2 or empty)", c.parse_mode));
   if (c.dialog_timeout_s < 0) throw config_error("config: dialog_timeout_s must be >= 0");
+  if (c.handler_timeout_s < 0) throw config_error("config: handler_timeout_s must be >= 0");
   if (auto* s = std::get_if<std::string>(&c.threads); s && *s != "auto")
     throw config_error(std::format("config: threads \"{}\" (expected \"auto\" or a number 1..256)", *s));
   if (auto* n = std::get_if<std::int64_t>(&c.threads); n && (*n < 1 || *n > 256))

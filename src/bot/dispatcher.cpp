@@ -30,12 +30,51 @@ struct dispatcher::session final : dialog_hooks {
   bool done = false;
   std::weak_ptr<session> self;
 
+  // The limit of active time (spec I.5): a loop timer stops the handler's scope; while it waits in
+  // ask() the timer is off and the time left is kept.
+  scope* handler_scope = nullptr;
+  timer_id timer = 0;
+  clock::time_point deadline{};
+  clock::duration left{};
+  bool limited = false;
+  bool timed_out = false;
+
   session(dispatcher& disp, services& s, tg::update u, std::string raw) : d(&disp), ctx(s, std::move(u), std::move(raw)) {}
+  ~session() { disarm(); }
 
   key my_key() const { return key(ctx.chat_id(), ctx.user().id); }
 
+  void arm() {
+    if (!limited || timer || !handler_scope) return;
+    auto& loop = event_loop::current();
+    deadline = loop.now() + left;
+    timer = loop.add_timer(deadline, [this] {
+      timer = 0;
+      timed_out = true;
+      if (handler_scope) handler_scope->request_stop();
+    });
+  }
+  void disarm() {
+    if (!timer) return;
+    auto& loop = event_loop::current();
+    loop.cancel_timer(timer);
+    timer = 0;
+    left = std::max(clock::duration::zero(), deadline - loop.now());
+  }
+  void set_time_limit(std::chrono::milliseconds limit) override {
+    disarm();
+    limited = limit.count() > 0;
+    left = limit;
+    arm();
+  }
+
   task<void> next_update() override {
     if (cancelled) throw dialog_cancelled(*cancelled);
+    disarm();  // waiting for the user is not the handler's time
+    struct rearm {
+      session* s;
+      ~rearm() { s->arm(); }
+    } on_return{this};
     auto k = my_key();
     d->waiters_[k] = self.lock();
     resume.reset();
@@ -94,7 +133,18 @@ void dispatcher::push(tg::update u, std::string raw) {
 }
 
 task<void> dispatcher::run_session(std::shared_ptr<session> s) {
-  (void)co_await stopped_as_optional(root_->dispatch(s->ctx));  // stopped: closing
+  s->limited = s_->handler_timeout.count() > 0;
+  s->left = s_->handler_timeout;
+  // the handler runs in its own scope, so its time limit stops it alone (stopped, not an exception)
+  bool ran = co_await stopped_as_optional(scope::run([this, s](scope& sc) -> task<void> {
+    s->handler_scope = &sc;
+    s->arm();
+    sc.spawn(root_->dispatch(s->ctx));
+    co_return;
+  }));
+  s->disarm();
+  s->handler_scope = nullptr;
+  if (ran && s->timed_out) co_await root_->report_failure(s->ctx, std::make_exception_ptr(handler_timeout()));
   s->done = true;
   s->changed.set();
 }

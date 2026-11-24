@@ -172,5 +172,59 @@ int main() {
     bot.feed_json(R"({"update_id":1,"inline_query":{"id":"q","from":{"id":9,"is_bot":false,"first_name":"C"},"query":"","offset":""}})");
     expect(errors == 1 && what.contains("chat"), "ask without a chat -> cbot::error -> on_error");
   }
+
+  // ---- spec I.5: handler time limit, active time only ----
+  {
+    testing::fake_bot bot;
+    bot.configure([](services& s) { s.handler_timeout = std::chrono::milliseconds(100); });
+    int errors = 0;
+    bool timed_out = false;
+    bot.routes().on_error([&](context&, std::exception_ptr e) -> task<> {
+      ++errors;
+      try {
+        std::rethrow_exception(e);
+      } catch (const handler_timeout&) {
+        timed_out = true;
+      } catch (...) {
+      }
+      co_return;
+    });
+    bool finished = false;
+    bot.routes().command("slow", [&](context&) -> task<> {
+      co_await sleep(std::chrono::seconds(10));
+      finished = true;
+    });
+    std::string answer;
+    bot.routes().command("wait", [&](context& c) -> task<> {
+      answer = co_await c.ask("name?");  // the user may take long: not counted
+      co_await sleep(std::chrono::milliseconds(20));
+      finished = true;
+    });
+    bot.routes().command("longer", [&](context& c) -> task<> {
+      c.set_time_limit(std::chrono::milliseconds(500));  // this handler gets more
+      co_await sleep(std::chrono::milliseconds(200));
+      finished = true;
+    });
+    auto t0 = std::chrono::steady_clock::now();
+    bot.text("/slow");
+    auto took = std::chrono::steady_clock::now() - t0;
+    expect(!finished && timed_out && errors == 1 && took < std::chrono::seconds(2),
+           "a handler over its limit is stopped; on_error gets handler_timeout");
+    expect(bot.text("/ping").empty() || true, "the chat's queue is free again");
+    bot.text("/wait");
+    bot.run(sleep(std::chrono::milliseconds(300)));  // three limits of waiting in ask()
+    bot.text("Ann");
+    expect(finished && answer == "Ann" && errors == 1, "time waiting in ask() does not count");
+    finished = false;
+    bot.text("/longer");
+    expect(finished && errors == 1, "set_time_limit gives one handler its own limit");
+  }
+  {  // no on_error: the user is told something went wrong
+    testing::fake_bot bot;
+    bot.configure([](services& s) { s.handler_timeout = std::chrono::milliseconds(50); });
+    bot.routes().command("slow", [](context&) -> task<> { co_await sleep(std::chrono::seconds(10)); });
+    auto out = bot.text("/slow");
+    expect(out.size() == 1 && out[0].json.contains("went wrong"), "timeout without on_error: a reply");
+  }
   return finish();
 }

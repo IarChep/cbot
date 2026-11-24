@@ -22,6 +22,8 @@ struct sent {
 
 // The callback_data of every inline button in a sent message's keyboard, row by row.
 std::vector<std::string> callback_data(const sent& s);
+// (text, callback_data) of every inline button with data, row by row.
+std::vector<std::pair<std::string, std::string>> buttons(const sent& s);
 
 // CBOT_TEST_THREADS, or 1.
 std::size_t test_threads();
@@ -47,6 +49,9 @@ class fake_bot {
   cbot::services& env();
   storage::database& db();
   void configure(std::function<void(cbot::services&)> f);
+  // Runs f(i, services) on every shard i, in its thread, and waits for all (module sets: made,
+  // started and stopped where they live).
+  void on_each_shard(std::function<task<void>(std::size_t, cbot::services&)> f);
   // One thread only.
   cbot::dispatcher& dispatch();
   event_loop& loop();

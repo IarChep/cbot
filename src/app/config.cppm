@@ -17,6 +17,7 @@ struct config {
   std::string storage = "memory";           // memory | sqlite:<path> | postgres://... | redis://...; or CBOT_STORAGE
   std::string parse_mode = {};              // "", "HTML", "Markdown", "MarkdownV2": default for every send
   int dialog_timeout_s = 600;               // ask() and FSM states; 0 = never expire
+  int handler_timeout_s = 60;               // active time of one handler (not ask() waits); 0 = no limit
   std::string log_level = "info";           // debug | info | warn | error
   std::string ca_file = {};                 // TLS roots; empty = the platform's
   // Shards (threads with a chat pinned to each): "auto" = one per CPU, or a number 1..256.

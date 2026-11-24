@@ -18,6 +18,7 @@ std::string_view builtin(std::string_view lang, std::string_view key) {
       {"cbot.nothing_to_cancel", "Nothing to cancel.", "Нечего отменять."},
       {"cbot.button_stale", "This button is out of date.", "Кнопка устарела."},
       {"cbot.help_title", "Commands:", "Команды:"},
+      {"cbot.failed", "Something went wrong, please try again.", "Что-то пошло не так, попробуйте ещё раз."},
       {"cbot.help_unknown", "No such command: /{}", "Нет такой команды: /{}"},
   };
   for (auto& t : texts)

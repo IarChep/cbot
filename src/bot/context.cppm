@@ -66,10 +66,17 @@ struct dialog_cancelled : error {
         reason(w) {}
 };
 
+// A handler ran longer than its limit of active time (spec I.5): it was stopped, and on_error gets
+// this. Time waiting in ask() does not count.
+struct handler_timeout : error {
+  handler_timeout() : error("the handler ran out of time") {}
+};
+
 // How ask() waits for the next update of its (chat, user); implemented by the dispatcher.
 class dialog_hooks {
  public:
   virtual task<void> next_update() = 0;  // the context now shows it; throws dialog_cancelled
+  virtual void set_time_limit(std::chrono::milliseconds limit) = 0;  // from now on, active time only
 
  protected:
   ~dialog_hooks() = default;
@@ -120,6 +127,7 @@ struct services {
   std::chrono::seconds dialog_timeout{600};   // ask() and FSM states; 0 = forever
   std::string cancel_command = "cancel";      // ends a running ask(); "" = only other commands do
   void* modules = nullptr;                    // this shard's module instances (cbot::app), for the router
+  std::chrono::milliseconds handler_timeout{60'000};  // active time of one handler; 0 = no limit
 };
 
 // What reply() can show under a message; keyboard / reply_keyboard / remove_keyboard() convert.
@@ -228,6 +236,10 @@ class context {
   // Stops a button's spinner (optionally with a toast / alert); done automatically if not called.
   task<void> answer(std::string toast = {}, bool alert = false);
   bool answered() const noexcept { return answered_; }
+  // This handler's limit of active time, counted from now (instead of config handler_timeout_s).
+  void set_time_limit(std::chrono::milliseconds limit) {
+    if (dialog_) dialog_->set_time_limit(limit);
+  }
 
   // --- dialogs: the handler waits for the user's next message (or button press) ---
   // T: std::string (text), integers / double (the whole text parsed), tg::message (any message), or a

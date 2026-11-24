@@ -384,6 +384,15 @@ task<void> router::run_rule(rule& r, context& ctx) {
   co_await next::run(ch, 0);
 }
 
+task<void> router::report_failure(context& ctx, std::exception_ptr e) {
+  if (on_error_) {
+    co_await report(ctx, e);
+    co_return;
+  }
+  log::exception(e);
+  if (ctx.has_chat()) co_await ctx.reply(ctx.tr("cbot.failed"));
+}
+
 task<void> router::report(context& ctx, std::exception_ptr e) {
   try {
     std::rethrow_exception(e);

@@ -4,6 +4,7 @@ import cbot.testing;
 import cbot;
 import cbot.test.modfix;
 import cbot.testing.bot;
+import cbot.testing.harness;
 
 using namespace cbot;
 
@@ -60,6 +61,8 @@ struct [[=cbot::module("shop"), =cbot::priority(1)]] shop {
   [[=cbot::on::command("buy", "Buy something")]] std::string buy(context&, std::string what) { return "bought " + what; }
   [[=cbot::on::button]] std::string show(context&, page p) { return std::format("page {}", p.n); }
   [[=cbot::on::command("ask")]] task<> ask(context& c);
+  [[=cbot::on::command("menu")]] task<> menu(context& c);
+  [[=cbot::on::command("quiz")]] task<> quiz(context& c);
   [[=cbot::on::state(mode::asking)]] task<> asked(context& c);
   [[=cbot::on::text]] std::string any(context&) { return "shop text"; }  // priority 1: before admin's
   [[=cbot::on::middleware]] task<> around(context& c, next n);
@@ -77,10 +80,16 @@ struct [[=cbot::module("admin")]] admin {
     return std::format("banned {}", who);
   }
   [[=cbot::on::command("boom")]] void boom(context&) { throw std::runtime_error("boom"); }
+  [[=cbot::on::command("nap"), =cbot::timeout(std::chrono::milliseconds(50))]] task<> nap(context& c);
   [[=cbot::on::text]] std::string any(context&) { return "admin text"; }
   [[=cbot::on::error]] task<> failed(context& c, std::exception_ptr e);
 };
 task<> shop::ask(context& c) { co_await c.state().set(mode::asking); }
+task<> shop::menu(context& c) { co_await c.reply("menu", tg::keyboard{}.button("Five", page{5}).button("Six", page{6})); }
+task<> shop::quiz(context& c) {
+  auto a = co_await c.ask("2+2?");
+  co_await c.reply("you said " + a);
+}
 task<> shop::asked(context& c) {
   co_await c.state().clear();
   co_await c.reply("asked");
@@ -92,6 +101,10 @@ task<> shop::around(context& c, next n) {
   (void)c;
 }
 task<> admin::failed(context& c, std::exception_ptr e) { co_await c.reply("admin failed: " + describe(e)); }
+task<> admin::nap(context& c) {
+  co_await sleep(std::chrono::seconds(5));
+  co_await c.reply("woke up");
+}
 }  // namespace dm
 
 // ---- task 13: module texts ----
@@ -286,7 +299,7 @@ bool replied(const std::vector<testing::sent>& out, std::string_view text) {
 void dispatch() {
   using rules = modules::tables<^^dm>;
   static_assert(rules::clash.empty());
-  static_assert(rules::commands.size() == 5 && rules::buttons.size() == 1 && rules::states.size() == 1 && rules::others.size() == 2);
+  static_assert(rules::commands.size() == 8 && rules::buttons.size() == 1 && rules::states.size() == 1 && rules::others.size() == 2);
   for (std::string json : {std::string(), std::string(R"({"admin":{"enabled":false}})")}) {
     bool admin_on = json.empty();
     testing::fake_bot fb;
@@ -307,6 +320,8 @@ void dispatch() {
     expect(replied(fb.text("/ban 3", 1, 1), "shop text"), "guard refuses: selection goes on, as with a filter");
     expect(replied(fb.text("/boom"), admin_on ? "admin failed: boom" : "shop text"), "the module's on::error");
     if (admin_on) {
+      auto napped = fb.text("/nap");
+      expect(!replied(napped, "woke up") && replied(napped, "went wrong"), "[[=cbot::timeout]] stops a module handler");
       expect(replied(fb.text("/grant 5 3"), "granted 5 3"), "module command with struct arguments");
       auto u = fb.text("/grant 5 30");
       expect(replied(u, "/grant <who> [level]") && replied(u, "who gets it"), "struct usage with field help (range)");
@@ -359,6 +374,31 @@ void texts() {
          "start check: placeholders differ from the default text");
 }
 
+void bench() {
+  for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
+    testing::harness<^^dm> t({.threads = n});
+    t.bot().routes().command("ping", [](context&) { return "pong"; });
+    t.user(1).send("/buy milk");
+    expect(t.replied("bought milk"), std::format("harness N={}: a module command", n));
+    t.user(2).press(dm::page{7});
+    expect(t.replied("page 7"), "harness: a press by data");
+    t.user(3).send("/menu");
+    t.user(3).press("Six");
+    expect(t.replied("page 6"), "harness: a press by the button's text");
+    t.user(4).send("/ping");
+    expect(t.replied("pong"), "harness: the simple API next to the modules");
+    std::set<dm::shop*> shops;
+    for (std::size_t i = 0; i < n; ++i) shops.insert(t.modules(i).get<dm::shop>());
+    expect(shops.size() == n, "one instance of a module per shard");
+  }
+  testing::harness<^^dm> t({.threads = 1, .virtual_time = true});
+  t.user(5).send("/quiz");
+  expect(t.replied("2+2?"), "harness: a dialog asks");
+  t.advance(std::chrono::minutes(11));  // dialog_timeout is 10 min
+  t.user(5).send("4");
+  expect(t.replied("shop text") && !t.replied("you said"), "virtual time: the dialog expired, the text goes to the rules");
+}
+
 }  // namespace
 
 int main() {
@@ -368,5 +408,6 @@ int main() {
   injection();
   dispatch();
   texts();
+  bench();
   return finish();
 }

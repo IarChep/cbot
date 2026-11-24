@@ -235,7 +235,8 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
                          .jobs = s.jobs,
                          .owner = this,
                          .dialog_timeout = std::chrono::seconds(cfg.dialog_timeout_s),
-                         .cancel_command = cancel_command});
+                         .cancel_command = cancel_command,
+                         .handler_timeout = std::chrono::seconds(cfg.handler_timeout_s)});
   if (hooks_.start) {
     co_await hooks_.start(i, *s.env);  // modules made and started before this shard takes updates
     s.hooked = true;

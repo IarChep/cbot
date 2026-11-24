@@ -1,0 +1,115 @@
+// A test bench for an app's modules and the simple API next to them (spec I.4), on fake_bot: a fake
+// Bot API that records what the bot sends, memory storage, one shard or several.
+//   cbot::testing::harness<^^shop> t;
+//   t.bot().routes().command("ping", ...);       // the simple API, as on cbot::app
+//   auto out = t.user(1).send("/catalog");
+//   expect(t.replied("Books"));
+//   t.user(1).press(open_book{.book = 7});       // a button by its data (the codec of part D)
+//   t.user(1).press("Back");                     // or by its text on the last keyboard sent
+//   t.advance(10min);                            // virtual time (harness_options::virtual_time)
+export module cbot.testing.harness;
+import std;
+import cbot.core;
+import cbot.button;
+import cbot.bot.context;
+import cbot.bot.router;
+import cbot.modules;
+export import cbot.testing.bot;
+
+export namespace cbot::testing {
+
+struct harness_options {
+  std::size_t threads = test_threads();
+  std::string modules_json = {};  // config.json "modules": {...}
+  bool virtual_time = false;      // one thread only: time moves with advance()
+};
+
+template <auto... Roots>
+class harness {
+ public:
+  using set_type = modules::shard_set<Roots...>;
+
+  explicit harness(harness_options o = {}) : bot_(fake_bot_options{.threads = o.threads}) {
+    if (o.virtual_time) bot_.loop().use_manual_time();
+    sets_.resize(bot_.threads());
+    bot_.routes().use_modules(&modules::tables<Roots...>::rules);
+    bot_.on_each_shard([this, json = o.modules_json](std::size_t i, services& s) -> task<void> {
+      sets_[i] = std::make_unique<set_type>(modules::shard_env{.shard = i, .api = &s.api, .db = s.db, .modules_json = json});
+      s.modules = sets_[i].get();
+      return sets_[i]->start();
+    });
+  }
+  ~harness() {
+    try {
+      bot_.on_each_shard([this](std::size_t i, services& s) -> task<void> {
+        s.modules = nullptr;
+        std::vector<modules::detail::step> steps;
+        steps.emplace_back([this, i] { return sets_[i]->stop(); });
+        steps.emplace_back([this, i] {
+          sets_[i].reset();  // in the shard's thread, as cbot::app does
+          return modules::detail::run_steps({});
+        });
+        return modules::detail::run_steps(std::move(steps));
+      });
+    } catch (...) {
+    }
+  }
+  harness(const harness&) = delete;
+  harness& operator=(const harness&) = delete;
+
+  // The fake bot: routes() for the simple API, run(), configure(), language(), reply_with().
+  fake_bot& bot() noexcept { return bot_; }
+  // Shard i's modules.
+  set_type& modules(std::size_t i = 0) { return *sets_.at(i); }
+
+  class user_t {
+   public:
+    // A message in the user's private chat (chat id = user id).
+    const std::vector<sent>& send(std::string text) { return h_->keep(h_->bot_.text(std::move(text), id_, id_)); }
+    // A press of a button with this data.
+    template <cbot::button_data T>
+    const std::vector<sent>& press(const T& data) {
+      return h_->keep(h_->bot_.press(encode_button(data), id_, id_));
+    }
+    // A press of the button with this text on the last keyboard the bot sent.
+    const std::vector<sent>& press(std::string_view button_text) {
+      for (auto it = h_->keyboards_.rbegin(); it != h_->keyboards_.rend(); ++it)
+        for (auto& [text, data] : *it)
+          if (text == button_text) return h_->keep(h_->bot_.press(data, id_, id_));
+      throw std::logic_error(std::format("harness: no button \"{}\" on the keyboards sent", button_text));
+    }
+
+   private:
+    friend class harness;
+    user_t(harness* h, std::int64_t id) : h_(h), id_(id) {}
+    harness* h_;
+    std::int64_t id_;
+  };
+  user_t user(std::int64_t id) { return user_t(this, id); }
+
+  // What the bot sent for the last action.
+  const std::vector<sent>& last() const noexcept { return last_; }
+  // Something the bot sent for the last action contains `part` (sendMessage, edits, answers).
+  bool replied(std::string_view part) const {
+    return std::ranges::any_of(last_, [&](const sent& s) { return s.json.contains(part); });
+  }
+  bool silent() const noexcept { return last_.empty(); }
+
+  // Virtual time moves on (timers, jobs, dialog and handler timeouts fire).
+  void advance(std::chrono::milliseconds d) { bot_.loop().advance(d); }
+
+ private:
+  const std::vector<sent>& keep(std::vector<sent> out) {
+    last_ = std::move(out);
+    for (auto& s : last_)
+      if (auto b = buttons(s); !b.empty()) keyboards_.push_back(std::move(b));
+    return last_;
+  }
+
+  fake_bot bot_;
+  std::vector<std::unique_ptr<set_type>> sets_;
+  std::vector<sent> last_;
+  std::vector<std::vector<std::pair<std::string, std::string>>> keyboards_;
+};
+
+}  // namespace cbot::testing
