@@ -50,7 +50,8 @@ task<void> deliver(context& c, Call call) {
 
 }  // namespace cbot::detail
 
-namespace cbot::detail {
+// exported: module command handlers (cbot.modules.tables) parse arguments the same way
+export namespace cbot::detail {
 
 template <class T> inline constexpr bool is_optional = false;
 template <class T> inline constexpr bool is_optional<std::optional<T>> = true;

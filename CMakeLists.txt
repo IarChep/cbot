@@ -68,6 +68,7 @@ cbot_add(cbot_lib
           src/modules/rules.cppm
           src/modules/scan.cppm
           src/modules/inject.cppm
+          src/modules/tables.cppm
           src/bot/dispatcher.cppm
           src/testing/fake_bot.cppm
           src/bot/queue.cppm

@@ -1,0 +1,299 @@
+// The dispatch tables of cbot::app (spec C.6): made at compile time from the modules' annotated
+// methods. Each entry holds a generated function that takes this shard's module instance and calls
+// the method directly; guards are a second generated function, so a refused rule lets selection
+// go on, as a filter of the simple API does. Commands, button types and states are unique across
+// modules (a compile error naming both).
+export module cbot.modules.tables;
+import std;
+import cbot.core;
+import cbot.log;
+import cbot.json;
+import cbot.button;
+import cbot.tg.api;
+import cbot.bot.router;
+export import cbot.modules.inject;
+
+namespace cbot::modules::detail {
+
+using std::meta::info;
+
+struct handler_info {
+  info module;
+  info method;
+  kind k;
+  std::uint32_t index;  // the module's index in the app
+  info annotation;
+};
+
+consteval std::vector<handler_info> handlers_of(std::span<const info> list) {
+  std::vector<handler_info> out;
+  for (std::uint32_t i = 0; i < list.size(); ++i)
+    for (auto f : std::meta::members_of(list[i], std::meta::access_context::unchecked()))
+      if (std::meta::is_function(f))
+        if (auto ons = on_of(f); !ons.empty()) out.push_back({list[i], f, kind_of(ons[0]), i, ons[0]});
+  return out;
+}
+
+consteval info method_of_kind(info m, kind k) {
+  for (auto f : std::meta::members_of(m, std::meta::access_context::unchecked()))
+    if (std::meta::is_function(f))
+      if (auto ons = on_of(f); !ons.empty() && kind_of(ons[0]) == k) return f;
+  return ^^void;
+}
+
+consteval std::vector<info> all_guards(info m, info f) {
+  auto g = guards_of(m);
+  for (auto x : guards_of(f)) g.push_back(x);
+  return g;
+}
+
+consteval std::string param_list(info f) {
+  std::string out;
+  auto ps = std::meta::parameters_of(f);
+  for (std::size_t i = 1; i < ps.size(); ++i) {
+    std::string name = std::meta::has_identifier(ps[i]) ? std::string(std::meta::identifier_of(ps[i])) : "arg";
+    auto t = plain(std::meta::remove_reference(std::meta::type_of(ps[i])));
+    bool opt = is_spec_of(t, std::meta::template_of(^^std::optional<int>));
+    out += (out.empty() ? "" : " ") + (opt ? "[" + name + "]" : "<" + name + ">");
+  }
+  return out;
+}
+
+template <class Set, class M>
+M& self(void* s) {
+  return *static_cast<Set*>(s)->template get<M>();
+}
+
+template <auto P>
+bool update_has(const context& c) {
+  return (c.update().*P).has_value();
+}
+inline bool new_message(const context& c) { return c.update().message.has_value(); }
+inline bool new_text(const context& c) {
+  return c.update().message.has_value() && c.has_msg() && !c.callback() && c.msg().text.has_value();
+}
+inline bool new_media(const context& c) {
+  return c.update().message.has_value() && c.has_msg() && !c.callback() && cbot::kind_of(c.msg()).has_value();
+}
+template <media_kind K>
+bool new_media_of(const context& c) {
+  return c.update().message.has_value() && c.has_msg() && !c.callback() && cbot::kind_of(c.msg()) == K;
+}
+inline bool edited(const context& c) { return c.update().edited_message.has_value(); }
+inline bool channel_post(const context& c) { return c.update().channel_post.has_value(); }
+inline bool inline_query(const context& c) { return c.update().inline_query.has_value(); }
+
+// The guards of the module and of the method, in that order: all must pass. (Recursion by index,
+// not `template for` over reflections: those would become variables of the coroutine frame, and a
+// reflection cannot live at run time.)
+template <class M, info F, std::size_t I>
+task<bool> guards_from(M& m, context& c) {
+  if constexpr (I == all_guards(^^M, F).size()) {
+    co_return true;
+  } else {
+    constexpr auto f = [:std::meta::template_arguments_of(plain(std::meta::type_of(all_guards(^^M, F)[I])))[0]:];
+    bool ok;
+    if constexpr (std::is_member_function_pointer_v<decltype(f)>) {
+      if constexpr (std::same_as<decltype((m.*f)(c)), task<bool>>)
+        ok = co_await (m.*f)(c);
+      else
+        ok = (m.*f)(c);
+    } else {
+      if constexpr (std::same_as<decltype(f(c)), task<bool>>)
+        ok = co_await f(c);
+      else
+        ok = f(c);
+    }
+    if (!ok) co_return false;
+    co_return co_await guards_from<M, F, I + 1>(m, c);
+  }
+}
+
+template <class Set, class M, info F>
+task<bool> check(void* s, context& c) {
+  return guards_from<M, F, 0>(self<Set, M>(s), c);
+}
+
+template <class M, info F, std::size_t... I>
+task<void> command_body(M& m, context& c, std::index_sequence<I...>) {
+  auto parsed = cbot::detail::parse_args<std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[I + 1]):]>...>(
+      c.args());
+  if (!parsed) {
+    constexpr std::string_view params = std::define_static_string(param_list(F));
+    co_await c.reply(c.tr("cbot.usage", c.command(), params));
+    co_return;
+  }
+  co_await cbot::detail::deliver(c, [&] { return std::apply([&](auto&... a) { return m.[:F:](c, std::move(a)...); }, *parsed); });
+}
+
+template <class M, info F, kind K>
+task<void> body(M& m, context& c) {
+  if constexpr (K == kind::command && std::meta::parameters_of(F).size() > 1) {
+    co_await command_body<M, F>(m, c, std::make_index_sequence<std::meta::parameters_of(F).size() - 1>());
+  } else if constexpr (K == kind::button) {
+    using T = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[1]):]>;
+    auto* stored = c.find<cbot::detail::stored_record>();
+    auto d = stored ? decode_stored<T>(stored->text) : decode_button<T>(c.callback()->data.value_or(""));
+    if (d.status == button_status::stale) {  // pressed under an older schema of T
+      log::info("out-of-date button for {}", json::qualified_name<T>());
+      co_await c.answer(c.tr("cbot.button_stale"));
+      co_return;
+    }
+    if (!d.value) {
+      log::warn("rejected button data for {}", json::qualified_name<T>());
+      co_return;
+    }
+    co_await cbot::detail::deliver(c, [&] { return m.[:F:](c, std::move(*d.value)); });
+  } else {
+    co_await cbot::detail::deliver(c, [&] { return m.[:F:](c); });
+  }
+}
+
+// One handler: the module's on::middleware around it, the module's on::error after a failure.
+template <class Set, class M, info F, kind K>
+task<void> call(void* s, context& c) {
+  M& m = self<Set, M>(s);
+  // (no local constexpr info: a reflection variable cannot live in a function that runs)
+  constexpr bool has_mw = method_of_kind(^^M, kind::middleware) != ^^void;
+  constexpr bool has_error = method_of_kind(^^M, kind::error) != ^^void;
+  std::exception_ptr failed;
+  try {
+    if constexpr (has_mw) {
+      std::copyable_function<task<void>(context&, next)> around = [&m](context& x, next n) {
+        return m.[:method_of_kind(^^M, kind::middleware):](x, n);
+      };
+      co_await next::around(c, around, [&m, &c] { return body<M, F, K>(m, c); });
+    } else {
+      co_await body<M, F, K>(m, c);
+    }
+  } catch (const dialog_cancelled&) {
+    throw;  // not a failure
+  } catch (...) {
+    if constexpr (!has_error) throw;
+    failed = std::current_exception();
+  }
+  if constexpr (has_error)
+    if (failed) co_await m.[:method_of_kind(^^M, kind::error):](c, failed);
+}
+
+template <class Set, handler_info H>
+consteval module_rules::entry make_entry() {
+  using M = [:H.module:];
+  module_rules::entry e{};
+  e.module = H.index;
+  e.call = &call<Set, M, H.method, H.k>;
+  if constexpr (!all_guards(H.module, H.method).empty()) e.check = &check<Set, M, H.method>;
+  e.what = std::define_static_string(str(module_name<M>()) + "::" + std::string(std::meta::identifier_of(H.method)));
+  if constexpr (H.k == kind::command) {
+    auto a = std::meta::extract<cbot::on::command_t>(H.annotation);
+    e.key = a.name;
+    e.description = a.description;
+  } else if constexpr (H.k == kind::button) {
+    using T = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(H.method)[1]):]>;
+    e.button = button_tag<T>().id;
+  } else if constexpr (H.k == kind::state) {
+    using A = [:plain(std::meta::type_of(H.annotation)):];
+    constexpr auto v = std::meta::extract<A>(H.annotation).value;
+    e.key = std::define_static_string(str(json::qualified_name<std::remove_cv_t<decltype(v)>>()) + "." +
+                                      str(json::enum_name(v)));
+    e.match = &new_message;
+  } else if constexpr (H.k == kind::text) {
+    e.match = &new_text;
+  } else if constexpr (H.k == kind::media) {
+    constexpr auto a = std::meta::extract<cbot::on::media_t>(H.annotation);
+    if constexpr (a.any)
+      e.match = &new_media;
+    else
+      e.match = &new_media_of<a.kind>;
+  } else if constexpr (H.k == kind::edited) {
+    e.match = &edited;
+  } else if constexpr (H.k == kind::channel_post) {
+    e.match = &channel_post;
+  } else if constexpr (H.k == kind::inline_query) {
+    e.match = &inline_query;
+  } else if constexpr (H.k == kind::update) {
+    using A = [:plain(std::meta::type_of(H.annotation)):];
+    e.match = &update_has<std::meta::extract<A>(H.annotation).field>;
+  }
+  return e;
+}
+
+consteval bool is_rule(kind k) { return k != kind::middleware && k != kind::error; }
+consteval bool keyed(kind k) { return k == kind::command || k == kind::button || k == kind::state; }
+
+}  // namespace cbot::modules::detail
+
+export namespace cbot::modules {
+
+template <auto... Roots>
+struct tables {
+  using set_type = shard_set<Roots...>;
+  static constexpr std::span<const std::meta::info> list = scan<Roots...>();
+  static constexpr auto handlers = std::define_static_array(detail::handlers_of(list));
+
+  template <kind K>
+  static consteval std::size_t count_of() {
+    std::size_t n = 0;
+    for (auto& h : handlers) n += h.k == K;
+    return n;
+  }
+  static consteval std::size_t count_others() {
+    std::size_t n = 0;
+    for (auto& h : handlers) n += detail::is_rule(h.k) && !detail::keyed(h.k);
+    return n;
+  }
+
+  template <kind K, std::size_t N>
+  static constexpr std::array<module_rules::entry, N> keyed_entries() {
+    std::array<module_rules::entry, N> a{};
+    std::size_t j = 0;
+    template for (constexpr auto h : handlers) {
+      if constexpr (h.k == K) a[j++] = detail::make_entry<set_type, h>();
+    }
+    if constexpr (K == kind::button)
+      std::ranges::sort(a, {}, &module_rules::entry::button);
+    else
+      std::ranges::sort(a, {}, &module_rules::entry::key);
+    return a;
+  }
+
+  static constexpr auto commands = keyed_entries<kind::command, count_of<kind::command>()>();
+  static constexpr auto buttons = keyed_entries<kind::button, count_of<kind::button>()>();
+  static constexpr auto states = keyed_entries<kind::state, count_of<kind::state>()>();
+  static constexpr auto others = [] {
+    std::array<module_rules::entry, count_others()> a{};
+    std::size_t j = 0;
+    template for (constexpr auto h : handlers) {
+      if constexpr (detail::is_rule(h.k) && !detail::keyed(h.k)) a[j++] = detail::make_entry<set_type, h>();
+    }
+    return a;
+  }();
+  static constexpr auto names = [] {
+    std::array<std::string_view, list.size()> a{};
+    for (std::size_t i = 0; i < list.size(); ++i) a[i] = module_name_of(list[i]);
+    return a;
+  }();
+
+  // Two modules with one command, button type or state: the first such pair.
+  static constexpr std::string_view clash = []() -> std::string_view {
+    auto dup = [](std::string_view what, const module_rules::entry& a, const module_rules::entry& b) {
+      return detail::str(what) + " is handled by two modules: " + detail::str(a.what) + " and " + detail::str(b.what);
+    };
+    for (std::size_t i = 1; i < commands.size(); ++i)
+      if (commands[i].key == commands[i - 1].key)
+        return std::define_static_string(dup("command '" + detail::str(commands[i].key) + "'", commands[i - 1], commands[i]));
+    for (std::size_t i = 1; i < buttons.size(); ++i)
+      if (buttons[i].button == buttons[i - 1].button)
+        return std::define_static_string(dup("a button type id", buttons[i - 1], buttons[i]));
+    for (std::size_t i = 1; i < states.size(); ++i)
+      if (states[i].key == states[i - 1].key)
+        return std::define_static_string(dup("state '" + detail::str(states[i].key) + "'", states[i - 1], states[i]));
+    return std::string_view();
+  }();
+
+  static bool enabled(void* s, std::uint32_t i) { return static_cast<set_type*>(s)->enabled(i); }
+
+  static constexpr module_rules rules{commands, buttons, states, others, names, &enabled};
+};
+
+}  // namespace cbot::modules

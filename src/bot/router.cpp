@@ -33,6 +33,21 @@ std::string describe(std::exception_ptr e) {
   }
 }
 
+namespace {
+
+using mentry = module_rules::entry;
+
+const mentry* find_key(std::span<const mentry> es, std::string_view key) {
+  auto it = std::ranges::lower_bound(es, key, {}, &mentry::key);
+  return it != es.end() && it->key == key ? &*it : nullptr;
+}
+const mentry* find_button(std::span<const mentry> es, std::uint16_t id) {
+  auto it = std::ranges::lower_bound(es, id, {}, &mentry::button);
+  return it != es.end() && it->button == id ? &*it : nullptr;
+}
+
+}  // namespace
+
 router::router() : scope_(std::make_shared<scope>()) {}
 router::router(router&&) noexcept = default;
 router& router::operator=(router&&) noexcept = default;
@@ -42,6 +57,7 @@ router::router(const router& o)
       state_keys_(o.state_keys_),
       button_ids_(o.button_ids_),
       on_error_(o.on_error_),
+      modules_(o.modules_),
       username_(o.username_) {
   // scopes form a tree (included routers point to their parent): copy each one once
   std::unordered_map<const scope*, std::shared_ptr<scope>> copies;
@@ -152,10 +168,16 @@ void router::set_bot_username(std::string username) {
   username_ = std::move(username);
 }
 
-bool router::has_command(std::string_view name) const { return commands_.contains(std::string(name)); }
+bool router::has_command(std::string_view name) const {
+  return commands_.contains(std::string(name)) || (modules_ && find_key(modules_->commands, name));
+}
 
-task<void> router::publish_commands(tg::api& api) {
+task<void> router::publish_commands(tg::api& api, void* shard_modules) {
   tg::set_my_commands p;
+  if (modules_)
+    for (auto& e : modules_->commands)
+      if (!e.description.empty() && (!shard_modules || !modules_->enabled || modules_->enabled(shard_modules, e.module)))
+        p.commands.push_back({.command = std::string(e.key), .description = std::string(e.description)});
   for (auto& [name, desc] : descriptions_) p.commands.push_back({.command = name, .description = desc});
   co_await api.set_my_commands(std::move(p));
 }
@@ -164,6 +186,16 @@ task<void> next::operator()() const {
   if (*called_) throw std::logic_error("next() called twice");
   *called_ = true;
   co_await run(*ch_, i_);
+}
+
+task<void> next::around(context& c, const std::copyable_function<task<void>(context&, next)>& mw,
+                        std::move_only_function<task<void>()> last) {
+  chain ch;
+  auto copy = mw;  // the chain holds non-const pointers
+  ch.mw.push_back(&copy);
+  ch.last = std::move(last);
+  ch.c = &c;
+  co_await run(ch, 0);
 }
 
 task<void> next::run(chain& ch, std::size_t i) {
@@ -206,25 +238,45 @@ task<void> router::dispatch(context& ctx, std::move_only_function<task<void>(con
   }
 }
 
+// A module entry that takes this update: its module is on in this shard, it matches, its guards pass.
+static task<bool> module_takes(const module_rules& m, void* mods, const mentry& e, context& ctx) {
+  if (m.enabled && !m.enabled(mods, e.module)) co_return false;
+  if (e.match && !e.match(ctx)) co_return false;
+  if (e.check && !co_await e.check(mods, ctx)) co_return false;
+  co_return true;
+}
+
 task<void> router::route(context& ctx) {
   detail::context_access::parse_command(ctx, username_);
   rule* hit = nullptr;
+  const mentry* mhit = nullptr;  // a module's rule (spec C.6: at each stage the modules come first)
+  void* mods = ctx.env().modules;
+  const module_rules* mr = mods ? modules_ : nullptr;
   // the cancel command wins over state rules: it must be able to leave any state
   bool cancel = !ctx.command().empty() && ctx.command() == ctx.env().cancel_command;
-  if (!cancel && !state_rules_.empty() && ctx.has_chat() && ctx.has_user() && ctx.env().db) {
+  bool module_states = mr && !mr->states.empty();
+  if (!cancel && (!state_rules_.empty() || module_states) && ctx.has_chat() && ctx.has_user() && ctx.env().db) {
     auto state = co_await ctx.state().current();
     if (!state.empty()) {
-      auto it = std::ranges::find_if(state_rules_, [&](auto& r) { return r->state == state && matches(*r, ctx); });
-      if (it != state_rules_.end()) hit = it->get();
+      if (module_states)
+        if (auto* e = find_key(mr->states, state); e && co_await module_takes(*mr, mods, *e, ctx)) mhit = e;
+      if (!mhit) {
+        auto it = std::ranges::find_if(state_rules_, [&](auto& r) { return r->state == state && matches(*r, ctx); });
+        if (it != state_rules_.end()) hit = it->get();
+      }
     }
   }
-  if (!hit && !ctx.command().empty()) {
-    if (auto c = commands_.find(std::string(ctx.command())); c != commands_.end()) {
-      auto it = std::ranges::find_if(c->second, [&](auto& r) { return matches(*r, ctx); });
-      if (it != c->second.end()) hit = it->get();
-    }
+  if (!hit && !mhit && !ctx.command().empty()) {
+    if (mr)
+      if (auto* e = find_key(mr->commands, ctx.command()); e && co_await module_takes(*mr, mods, *e, ctx)) mhit = e;
+    if (!mhit)
+      if (auto c = commands_.find(std::string(ctx.command())); c != commands_.end()) {
+        auto it = std::ranges::find_if(c->second, [&](auto& r) { return matches(*r, ctx); });
+        if (it != c->second.end()) hit = it->get();
+      }
   }
-  if (!hit && !buttons_.empty() && ctx.callback() && ctx.callback()->data) {
+  bool module_buttons = mr && !mr->buttons.empty();
+  if (!hit && !mhit && (!buttons_.empty() || module_buttons) && ctx.callback() && ctx.callback()->data) {
     auto tag = peek_tag(*ctx.callback()->data);  // one lookup by type id; raw strings fall through
     std::uint16_t id = tag ? tag->id : 0;
     if (tag && id == 0 && ctx.env().db) {  // data stored on the server (spec D.5)
@@ -238,14 +290,39 @@ task<void> router::route(context& ctx) {
         ctx.set(detail::stored_record{std::move(*record)});
       }
     }
-    if (id != 0)
+    if (id != 0 && module_buttons)
+      if (auto* e = find_button(mr->buttons, id); e && co_await module_takes(*mr, mods, *e, ctx)) mhit = e;
+    if (id != 0 && !mhit)
       if (auto b = buttons_.find(id); b != buttons_.end() && matches(*b->second, ctx)) hit = b->second.get();
   }
-  if (!hit) {
+  if (!hit && !mhit && mr)
+    for (auto& e : mr->others)
+      if (co_await module_takes(*mr, mods, e, ctx)) {
+        mhit = &e;
+        break;
+      }
+  if (!hit && !mhit) {
     auto it = std::ranges::find_if(others_, [&](auto& r) { return matches(*r, ctx); });
     if (it != others_.end()) hit = it->get();
   }
-  if (hit) co_await run_rule(*hit, ctx);
+  if (mhit)
+    co_await mhit->call(mods, ctx);
+  else if (hit)
+    co_await run_rule(*hit, ctx);
+}
+
+void router::check_module_clashes() const {
+  if (!modules_) return;
+  auto clash = [](std::string_view what, std::string_view key, std::string_view module) {
+    throw std::logic_error(std::format("{} '{}' is handled both by module rule {} and by a rule of the bot (b.{}...)", what,
+                                       key, module, what == "command" ? "command" : what == "button" ? "on_callback" : "on_state"));
+  };
+  for (auto& e : modules_->commands)
+    if (commands_.contains(std::string(e.key))) clash("command", e.key, e.what);
+  for (auto& e : modules_->buttons)
+    if (auto it = button_ids_.find(e.button); it != button_ids_.end()) clash("button", it->second, e.what);
+  for (auto& e : modules_->states)
+    if (std::ranges::any_of(state_rules_, [&](auto& r) { return r->state == e.key; })) clash("state", e.key, e.what);
 }
 
 task<void> router::run_rule(rule& r, context& ctx) {

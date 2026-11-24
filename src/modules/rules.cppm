@@ -18,6 +18,15 @@ export namespace cbot::modules::detail {
 
 using std::meta::info;
 
+// std::string from a define_static_string pointer, char by char: under -fsanitize=undefined GCC
+// keeps null-pointer checks, and std::string(ptr) then compares such a pointer with 0, which is not
+// a constant expression (probe lib/tools/probes/phase4b/ubsan_consteval.cpp).
+consteval std::string str(std::string_view s) {
+  std::string r;
+  for (char c : s) r += c;
+  return r;
+}
+
 consteval info plain(info t) { return std::meta::dealias(std::meta::remove_cv(t)); }
 
 consteval bool is_spec_of(info t, info tmpl) {
@@ -130,7 +139,7 @@ template <class M>
 consteval std::string rules_error_of() {
   using namespace std::meta;
   using detail::info;
-  std::string name(module_name<M>());
+  std::string name = detail::str(module_name<M>());
   if (name.empty())
     return "class '" + std::string(display_string_of(^^M)) + "' is not a module: mark it [[=cbot::module(\"name\")]]";
   std::string pre = "module '" + name + "': ";
@@ -185,7 +194,7 @@ consteval std::string rules_error_of() {
             using T = std::remove_cvref_t<typename[:type_of(params[1]):]>;
             if constexpr (!cbot::button_data<T>)
               err = h + "'" + detail::type_name(type_of(params[1])) + "' is not button data: " +
-                    std::string(cbot::button_schema::error<T>());
+                    detail::str(cbot::button_schema::error<T>());
           }
         } else if (k == kind::command) {
           for (std::size_t i = 1; i < params.size(); ++i)

@@ -9,7 +9,7 @@ import std;
 import cbot.core;
 import cbot.bot.context;
 export import cbot.app;
-export import cbot.modules.inject;
+export import cbot.modules.tables;
 
 export namespace cbot {
 
@@ -18,6 +18,7 @@ class app : public bot {
   static_assert(sizeof...(Roots) > 0, "cbot::app needs a root: cbot::app<^^your_namespace>");
   static_assert(modules::app_error<Roots...>().empty(), modules::app_error<Roots...>());
   static_assert(modules::cycle_error<Roots...>().empty(), modules::cycle_error<Roots...>());
+  static_assert(modules::tables<Roots...>::clash.empty(), modules::tables<Roots...>::clash);
 
  public:
   using shard_modules = modules::shard_set<Roots...>;
@@ -41,6 +42,7 @@ class app : public bot {
 
  private:
   void install() {
+    use_modules(&modules::tables<Roots...>::rules);  // checked first at every stage of rule selection
     hooks_.prepare = [this](std::size_t n) {
       sets_.clear();
       sets_.resize(n);  // before the shards start: each then touches only its own slot
@@ -52,6 +54,7 @@ class app : public bot {
                                                                     .bot = this,
                                                                     .modules_json = settings().modules.text,
                                                                     .provided = &provided_});
+      s.modules = sets_[i].get();  // the router finds this shard's modules here
       return sets_[i]->start();
     };
     hooks_.stop = [this](std::size_t i) -> task<void> { return stop_and_drop(i); };

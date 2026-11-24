@@ -48,6 +48,45 @@ task<> alpha::stop() {
 }
 }  // namespace di
 
+// ---- task 11: dispatch tables ----
+namespace dm {
+std::vector<std::string> g_seen;
+struct page {
+  [[=cbot::range(1, 99)]] int n;
+};
+enum class mode { asking };
+
+struct [[=cbot::module("shop"), =cbot::priority(1)]] shop {
+  [[=cbot::on::command("buy", "Buy something")]] std::string buy(context&, std::string what) { return "bought " + what; }
+  [[=cbot::on::button]] std::string show(context&, page p) { return std::format("page {}", p.n); }
+  [[=cbot::on::command("ask")]] task<> ask(context& c);
+  [[=cbot::on::state(mode::asking)]] task<> asked(context& c);
+  [[=cbot::on::text]] std::string any(context&) { return "shop text"; }  // priority 1: before admin's
+  [[=cbot::on::middleware]] task<> around(context& c, next n);
+};
+struct [[=cbot::module("admin")]] admin {
+  bool ok(const context& c) const { return c.has_user() && c.user().id == 7; }
+  [[=cbot::on::command("ban"), =cbot::guard<&admin::ok>{}]] std::string ban(context&, std::int64_t who) {
+    return std::format("banned {}", who);
+  }
+  [[=cbot::on::command("boom")]] void boom(context&) { throw std::runtime_error("boom"); }
+  [[=cbot::on::text]] std::string any(context&) { return "admin text"; }
+  [[=cbot::on::error]] task<> failed(context& c, std::exception_ptr e);
+};
+task<> shop::ask(context& c) { co_await c.state().set(mode::asking); }
+task<> shop::asked(context& c) {
+  co_await c.state().clear();
+  co_await c.reply("asked");
+}
+task<> shop::around(context& c, next n) {
+  g_seen.push_back("in");
+  co_await n();
+  g_seen.push_back("out");
+  (void)c;
+}
+task<> admin::failed(context& c, std::exception_ptr e) { co_await c.reply("admin failed: " + describe(e)); }
+}  // namespace dm
+
 namespace cyc {
 struct b_mod;
 struct [[=cbot::module("a")]] a_mod {
@@ -172,7 +211,7 @@ static_assert(!modules::valid_module<bad_button> && modules::valid_module<good>)
 
 consteval std::string names(std::span<const std::meta::info> ms) {
   std::string out;
-  for (auto m : ms) out += std::string(out.empty() ? "" : ",") + std::string(modules::module_name_of(m));
+  for (auto m : ms) out += std::string(out.empty() ? "" : ",") + modules::detail::str(modules::module_name_of(m));
   return out;
 }
 static_assert(names(modules::scan<^^fx>()) == "aaa_first,admin,notes", "priority first, then names; disabled left out");
@@ -221,6 +260,40 @@ void injection() {
                               "a module config that does not parse");
 }
 
+bool replied(const std::vector<testing::sent>& out, std::string_view text) {
+  return std::ranges::any_of(out, [&](auto& s) { return s.json.contains(text); });
+}
+
+void dispatch() {
+  using rules = modules::tables<^^dm>;
+  static_assert(rules::clash.empty());
+  static_assert(rules::commands.size() == 4 && rules::buttons.size() == 1 && rules::states.size() == 1 && rules::others.size() == 2);
+  for (std::string json : {std::string(), std::string(R"({"admin":{"enabled":false}})")}) {
+    bool admin_on = json.empty();
+    testing::fake_bot fb;
+    modules::shard_set<^^dm> set(modules::shard_env{.api = &fb.env().api, .db = &fb.db(), .modules_json = json});
+    fb.routes().use_modules(&rules::rules);
+    fb.routes().command("ping", [](context&) { return "pong"; });
+    fb.configure([&](services& sv) { sv.modules = &set; });
+    dm::g_seen.clear();
+    expect(replied(fb.text("/buy milk"), "bought milk"), "module command with an argument");
+    expect(dm::g_seen == std::vector<std::string>{"in", "out"}, "the module's middleware wraps its handler");
+    expect(replied(fb.text("/buy"), "/buy <what>"), "missing argument: usage from the parameter names");
+    expect(replied(fb.press(encode_button(dm::page{5})), "page 5"), "module button");
+    expect(replied(fb.text("hello"), "shop text"), "catch-all rules by priority");
+    fb.text("/ask");
+    expect(replied(fb.text("anything"), "asked"), "module FSM state");
+    expect(replied(fb.text("/ping"), "pong"), "the simple API next to the modules");
+    expect(replied(fb.text("/ban 3", 1, 7), admin_on ? "banned 3" : "shop text"), "guard passes (or the module is off)");
+    expect(replied(fb.text("/ban 3", 1, 1), "shop text"), "guard refuses: selection goes on, as with a filter");
+    expect(replied(fb.text("/boom"), admin_on ? "admin failed: boom" : "shop text"), "the module's on::error");
+  }
+  testing::fake_bot clash;
+  clash.routes().use_modules(&rules::rules);
+  clash.routes().command("buy", [](context&) { return "mine"; });
+  expect_throws<std::logic_error>([&] { clash.routes().check_module_clashes(); }, "a module and the simple API with one command");
+}
+
 }  // namespace
 
 int main() {
@@ -228,5 +301,6 @@ int main() {
   cbot::app<^^fx> a(std::string("0:test"));  // builds; run() is not called
   expect(a.settings().token == "0:test", "app<Roots...> is a bot");
   injection();
+  dispatch();
   return finish();
 }

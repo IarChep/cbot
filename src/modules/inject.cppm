@@ -91,8 +91,8 @@ consteval order_t dependency_order(std::span<const info> ms) {
     if (!r.error.empty() || state[i] == 2) return;
     if (state[i] == 1) {
       r.error = "modules depend on each other in a cycle:";
-      for (auto p : path) r.error += " " + std::string(module_name_of(ms[p])) + " ->";
-      r.error += " " + std::string(module_name_of(ms[i]));
+      for (auto p : path) r.error += " " + str(module_name_of(ms[p])) + " ->";
+      r.error += " " + str(module_name_of(ms[i]));
       return;
     }
     state[i] = 1;

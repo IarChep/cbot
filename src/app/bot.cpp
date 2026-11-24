@@ -218,11 +218,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
     set_bot_username(me_->username.value_or(""));
     if (!cancel_command.empty() && !has_command(cancel_command))
       add_command(cancel_command, {}, [](context& c) { return cancel_state(c); }, {});
-    try {
-      co_await publish_commands(api);  // the "/" menu in Telegram clients
-    } catch (const std::exception& e) {
-      log::warn("setMyCommands failed: {}", e.what());
-    }
+    check_module_clashes();  // a module and b.command(...) with one command: a start error
     for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: others clone it
   } else {
     s.own_jobs.emplace(jobs, jobs_t::fork_of);
@@ -242,6 +238,13 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   if (hooks_.start) {
     co_await hooks_.start(i, *s.env);  // modules made and started before this shard takes updates
     s.hooked = true;
+  }
+  if (i == 0) {
+    try {
+      co_await publish_commands(api, s.env->modules);  // the "/" menu, without switched-off modules
+    } catch (const std::exception& e) {
+      log::warn("setMyCommands failed: {}", e.what());
+    }
   }
   s.disp.emplace(routes, *s.env);
   auto& disp = *s.disp;

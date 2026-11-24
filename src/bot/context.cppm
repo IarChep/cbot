@@ -85,6 +85,7 @@ struct services {
   bot_base* owner = nullptr;
   std::chrono::seconds dialog_timeout{600};   // ask() and FSM states; 0 = forever
   std::string cancel_command = "cancel";      // ends a running ask(); "" = only other commands do
+  void* modules = nullptr;                    // this shard's module instances (cbot::app), for the router
 };
 
 // What reply() can show under a message; keyboard / reply_keyboard / remove_keyboard() convert.

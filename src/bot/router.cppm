@@ -29,12 +29,40 @@ struct command_name {
   }
 };
 
+// The rules of cbot::app's modules (spec C.6), made at compile time. The router checks them first
+// at each stage of rule selection; an entry calls the module's method directly through a generated
+// function (no std::function, no virtual call, no string search but a binary one over commands).
+struct module_rules {
+  using call_fn = task<void> (*)(void* shard_modules, context&);
+  using check_fn = task<bool> (*)(void* shard_modules, context&);  // the guards; nullptr = none
+  using match_fn = bool (*)(const context&);
+  struct entry {
+    std::string_view key;          // command name or state key, else ""
+    std::uint16_t button = 0;      // button data type id
+    std::uint32_t module = 0;      // index in names
+    match_fn match = nullptr;      // which updates (states and catch-all rules)
+    check_fn check = nullptr;
+    call_fn call = nullptr;
+    std::string_view description;  // a command's menu text
+    std::string_view what;         // for messages: "catalog::show"
+  };
+  std::span<const entry> commands;  // sorted by key
+  std::span<const entry> buttons;   // sorted by button id
+  std::span<const entry> states;    // sorted by key
+  std::span<const entry> others;    // catch-all rules in rule order
+  std::span<const std::string_view> names;  // module names by index
+  bool (*enabled)(void* shard_modules, std::uint32_t module) = nullptr;
+};
+
 class router;
 
 // Continues the middleware chain (and finally the handler). Call it at most once.
 class next {
  public:
   task<void> operator()() const;
+  // Runs `mw` around `last` (a module's on::middleware around its handler).
+  static task<void> around(context& c, const std::copyable_function<task<void>(context&, next)>& mw,
+                           std::move_only_function<task<void>()> last);
 
  private:
   friend class router;
@@ -148,11 +176,22 @@ class router {
     return set_error_handler(error_handler(std::move(h)));
   }
 
+  // cbot::app: the static rules of its modules, checked before this router's own at every stage.
+  void use_modules(const module_rules* m) noexcept {
+    ++generation_;
+    modules_ = m;
+  }
+  const module_rules* modules() const noexcept { return modules_; }
+  // A command, button type or state handled both by a module and by this router: std::logic_error
+  // naming both (between modules it is a compile error already).
+  void check_module_clashes() const;
+
   // Commands addressed to another bot ("/cmd@other_bot") are not matched.
   void set_bot_username(std::string username);
   bool has_command(std::string_view name) const;
-  // setMyCommands with every command registered with a description.
-  task<void> publish_commands(tg::api& api);
+  // setMyCommands with every command registered with a description (modules' too, except those of
+  // modules switched off in `shard_modules`).
+  task<void> publish_commands(tg::api& api, void* shard_modules = nullptr);
 
   // Runs middleware and the matching rule; errors go to on_error (or the log), never out.
   task<void> dispatch(context& ctx);
@@ -191,6 +230,7 @@ class router {
   std::unordered_map<std::string, std::string> state_keys_;  // -> type, for clashes
   std::unordered_map<std::uint16_t, std::string> button_ids_;  // -> type, for clashes
   error_handler on_error_;
+  const module_rules* modules_ = nullptr;
   std::string username_;
   std::uint64_t generation_ = 0;
 };

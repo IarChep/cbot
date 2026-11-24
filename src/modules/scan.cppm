@@ -93,13 +93,13 @@ consteval found scan_all() {
   });
   for (std::size_t i = 1; i < f.modules.size(); ++i)
     if (module_name_of(f.modules[i]) == module_name_of(f.modules[i - 1])) {
-      f.error = "cbot::app: two modules named '" + std::string(module_name_of(f.modules[i])) +
+      f.error = "cbot::app: two modules named '" + detail::str(module_name_of(f.modules[i])) +
                 "': " + qualified(f.modules[i - 1]) + " and " + qualified(f.modules[i]);
       return f;
     }
   if (expected && *expected != f.modules.size()) {
     f.error = "cbot::app: expected " + num(*expected) + " modules, found " + num(f.modules.size()) + ":";
-    for (std::size_t i = 0; i < f.modules.size(); ++i) f.error += (i ? ", " : " ") + std::string(module_name_of(f.modules[i]));
+    for (std::size_t i = 0; i < f.modules.size(); ++i) f.error += (i ? ", " : " ") + detail::str(module_name_of(f.modules[i]));
   }
   return f;
 }
