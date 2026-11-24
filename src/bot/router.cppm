@@ -44,6 +44,8 @@ struct module_rules {
     check_fn check = nullptr;
     call_fn call = nullptr;
     std::string_view description;  // a command's menu text
+    std::string_view usage;        // a command's parameters: "<who> [hours]"
+    std::string_view usage_help;   // its fields' help lines (struct arguments)
     std::string_view what;         // for messages: "catalog::show"
   };
   std::span<const entry> commands;  // sorted by key
@@ -107,11 +109,13 @@ class router {
 
   template <class Fn>
   router& command(command_name name, Fn f, predicate p = {}) {
+    set_usage(std::string(name.value), detail::usage_parts<Fn>());
     return add_command(std::string(name.value), {}, make_command_handler(name.value, std::move(f)), std::move(p));
   }
-  // Same, listed in the Telegram command menu.
+  // Same, listed in the Telegram command menu and in /help.
   template <class Fn>
   router& command(command_name name, std::string description, Fn f, predicate p = {}) {
+    set_usage(std::string(name.value), detail::usage_parts<Fn>());
     return add_command(std::string(name.value), std::move(description), make_command_handler(name.value, std::move(f)),
                        std::move(p));
   }
@@ -176,6 +180,11 @@ class router {
     return set_error_handler(error_handler(std::move(h)));
   }
 
+  // A command `name` that lists the commands with a description (theirs and the modules'), and with
+  // an argument shows one command's usage: /help, /help ban (spec I.1). cbot::bot adds it at start
+  // from config help_command unless the bot has its own command of that name.
+  router& add_help(std::string name);
+
   // cbot::app: the static rules of its modules, checked before this router's own at every stage.
   void use_modules(const module_rules* m) noexcept {
     ++generation_;
@@ -216,6 +225,7 @@ class router {
   router& add(predicate when, handler h);
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);
+  void set_usage(std::string name, std::pair<std::string, std::string> usage);
   router& add_button(std::uint16_t id, std::string type, predicate when, handler h);
   void add_button_id(std::uint16_t id, std::string type);
   task<void> run_rule(rule& r, context& ctx);
@@ -227,6 +237,7 @@ class router {
   std::unordered_map<std::string, std::vector<std::shared_ptr<rule>>> commands_;
   std::unordered_map<std::uint16_t, std::shared_ptr<rule>> buttons_;  // by button type id
   std::vector<std::pair<std::string, std::string>> descriptions_;
+  std::map<std::string, std::pair<std::string, std::string>> usages_;  // command -> parameters, field help
   std::unordered_map<std::string, std::string> state_keys_;  // -> type, for clashes
   std::unordered_map<std::uint16_t, std::string> button_ids_;  // -> type, for clashes
   error_handler on_error_;

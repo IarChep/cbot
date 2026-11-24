@@ -218,6 +218,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
     set_bot_username(me_->username.value_or(""));
     if (!cancel_command.empty() && !has_command(cancel_command))
       add_command(cancel_command, {}, [](context& c) { return cancel_state(c); }, {});
+    if (!cfg.help_command.empty() && !has_command(cfg.help_command)) add_help(cfg.help_command);
     check_module_clashes();  // a module and b.command(...) with one command: a start error
     for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: others clone it
   } else {

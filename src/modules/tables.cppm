@@ -114,13 +114,43 @@ task<bool> check(void* s, context& c) {
   return guards_from<M, F, 0>(self<Set, M>(s), c);
 }
 
+template <info F>
+consteval bool struct_args() {
+  if constexpr (std::meta::parameters_of(F).size() == 2) {
+    using A = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[1]):]>;
+    return cbot::detail::command_struct<A>;
+  } else {
+    return false;
+  }
+}
+
+// A command's parameters and its fields' help lines, as in the usage text.
+template <info F>
+std::pair<std::string, std::string> usage_of() {
+  if constexpr (struct_args<F>()) {
+    using A = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[1]):]>;
+    return {cbot::detail::struct_params<A>(), cbot::detail::struct_help<A>()};
+  } else {
+    constexpr std::string_view params = std::define_static_string(param_list(F));
+    return {std::string(params), {}};
+  }
+}
+
 template <class M, info F, std::size_t... I>
 task<void> command_body(M& m, context& c, std::index_sequence<I...>) {
-  auto parsed = cbot::detail::parse_args<std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[I + 1]):]>...>(
-      c.args());
+  auto parsed = [&] {
+    if constexpr (struct_args<F>()) {
+      using A = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[1]):]>;
+      auto s = cbot::detail::parse_struct<A>(c.args());
+      return s ? std::optional<std::tuple<A>>(std::move(*s)) : std::nullopt;
+    } else {
+      return cbot::detail::parse_args<std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(F)[I + 1]):]>...>(
+          c.args());
+    }
+  }();
   if (!parsed) {
-    constexpr std::string_view params = std::define_static_string(param_list(F));
-    co_await c.reply(c.tr("cbot.usage", c.command(), params));
+    auto [params, help] = usage_of<F>();
+    co_await c.reply(c.tr("cbot.usage", c.command(), params) + help);
     co_return;
   }
   co_await cbot::detail::deliver(c, [&] { return std::apply([&](auto&... a) { return m.[:F:](c, std::move(a)...); }, *parsed); });
@@ -188,6 +218,13 @@ consteval module_rules::entry make_entry() {
     auto a = std::meta::extract<cbot::on::command_t>(H.annotation);
     e.key = a.name;
     e.description = a.description;
+    if constexpr (struct_args<H.method>()) {
+      using A = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(H.method)[1]):]>;
+      e.usage = std::define_static_string(cbot::detail::struct_params_text<A>());
+      e.usage_help = std::define_static_string(cbot::detail::struct_help_text<A>());
+    } else {
+      e.usage = std::define_static_string(param_list(H.method));
+    }
   } else if constexpr (H.k == kind::button) {
     using T = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(H.method)[1]):]>;
     e.button = button_tag<T>().id;

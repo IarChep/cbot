@@ -11,6 +11,12 @@ struct range {
   std::int64_t lo, hi;
 };
 
+// A field of a command's argument struct: its line in the usage text and in /help <command>.
+struct help_t {
+  const char* text;
+};
+consteval help_t help(std::string_view text) { return {std::define_static_string(text)}; }
+
 // A std::string field holds at most n bytes.
 struct max_len {
   std::size_t n;

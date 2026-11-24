@@ -26,6 +26,7 @@ struct config {
   int idle_poll_us = 20;                    // a shard polls for messages this long before sleeping; 0 = never
   std::string callback_alphabet = "utf8";   // typed buttons: utf8 (459 bits) | ascii (448) | printable (420, readable)
   std::string button_secret = {};           // key of [[=cbot::signed_button]] types; or CBOT_BUTTON_SECRET
+  std::string help_command = "help";        // the automatic /help (spec I.1); "" = none; a command of yours wins
   json::raw_json modules = {};              // {"<module>": {<its config>, "enabled": false?}, ...}
 };
 

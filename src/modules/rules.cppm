@@ -197,9 +197,14 @@ consteval std::string rules_error_of() {
                     detail::str(cbot::button_schema::error<T>());
           }
         } else if (k == kind::command) {
-          for (std::size_t i = 1; i < params.size(); ++i)
+          bool one_struct = false;
+          if constexpr (params.size() == 2) {
+            using A = std::remove_cvref_t<typename[:type_of(params[1]):]>;
+            one_struct = cbot::detail::command_struct<A>;
+          }
+          for (std::size_t i = 1; i < params.size() && !one_struct; ++i)
             if (err.empty() && !detail::command_param(type_of(params[i])))
-              err = h + "command arguments must be integers, double, std::string or std::optional of those, got " + got;
+              err = h + "command arguments must be integers, double, std::string or std::optional of those, or one struct of them, got " + got;
         } else if (k == kind::middleware) {
           if (params.size() != 2 || type_of(params[1]) != ^^cbot::next) err = h + "on::middleware takes (context&, next), got " + got;
         } else if (k == kind::error) {

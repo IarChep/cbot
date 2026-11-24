@@ -54,6 +54,7 @@ router& router::operator=(router&&) noexcept = default;
 
 router::router(const router& o)
     : descriptions_(o.descriptions_),
+      usages_(o.usages_),
       state_keys_(o.state_keys_),
       button_ids_(o.button_ids_),
       on_error_(o.on_error_),
@@ -111,6 +112,50 @@ router& router::add_state(std::string key, predicate when, handler h) {
   return *this;
 }
 
+void router::set_usage(std::string name, std::pair<std::string, std::string> usage) {
+  usages_.insert_or_assign(std::move(name), std::move(usage));
+}
+
+router& router::add_help(std::string name) {
+  struct command_doc {
+    std::string name, description, params, help;
+  };
+  std::vector<command_doc> docs;  // the bot's own; module commands are read at the call (they may be switched off)
+  for (auto& [n, d] : descriptions_) {
+    auto u = usages_.find(n);
+    docs.push_back({n, d, u == usages_.end() ? "" : u->second.first, u == usages_.end() ? "" : u->second.second});
+  }
+  std::map<std::string, std::pair<std::string, std::string>> usages = usages_;
+  const module_rules* mods = modules_;
+  auto show = [docs = std::move(docs), usages = std::move(usages), mods](context& c) -> task<void> {
+    auto what = std::string(detail::trim(c.args()));
+    if (what.starts_with('/')) what.erase(0, 1);
+    void* shard_mods = c.env().modules;
+    auto on = [&](const module_rules::entry& e) { return !shard_mods || !mods->enabled || mods->enabled(shard_mods, e.module); };
+    if (what.empty()) {
+      std::string text = c.tr("cbot.help_title");
+      for (auto& d : docs) text += std::format("\n/{} — {}", d.name, d.description);
+      if (mods)
+        for (auto& e : mods->commands)
+          if (!e.description.empty() && on(e)) text += std::format("\n/{} — {}", e.key, e.description);
+      co_await c.reply(std::move(text));
+      co_return;
+    }
+    if (mods)
+      for (auto& e : mods->commands)
+        if (e.key == what && on(e)) {
+          co_await c.reply(c.tr("cbot.usage", what, e.usage) + std::string(e.usage_help));
+          co_return;
+        }
+    if (auto u = usages.find(what); u != usages.end()) {
+      co_await c.reply(c.tr("cbot.usage", what, u->second.first) + u->second.second);
+      co_return;
+    }
+    co_await c.reply(c.tr("cbot.help_unknown", what));
+  };
+  return add_command(std::move(name), {}, show, {});
+}
+
 void router::add_state_key(std::string key, std::string type) {
   auto [it, fresh] = state_keys_.try_emplace(key, type);
   if (!fresh && it->second != type)
@@ -154,6 +199,7 @@ router& router::include(router sub) {
   for (auto& [name, rules] : sub.commands_) std::ranges::move(rules, std::back_inserter(commands_[name]));
   buttons_.merge(sub.buttons_);
   std::ranges::move(sub.descriptions_, std::back_inserter(descriptions_));
+  usages_.merge(sub.usages_);
   return *this;
 }
 

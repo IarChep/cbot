@@ -7,6 +7,12 @@ import cbot.testing;
 using namespace cbot;
 using cbot::task;
 
+struct ban_args {
+  [[=cbot::help("who to ban: an id or @username")]] std::string who;
+  [[=cbot::help("for how many hours"), =cbot::range(1, 720)]] std::optional<int> hours;
+  [[=cbot::help("why")]] std::optional<std::string> reason;  // the last string takes the rest of the line
+};
+
 std::vector<std::string> texts(const std::vector<testing::sent>& out) {
   std::vector<std::string> t;
   for (auto& s : out)
@@ -59,6 +65,31 @@ int main() {
   expect(page == 3 && t.size() == 1 && t[0].contains("Usage: /page [p]"), "extra words -> usage with [optional]");
   t = texts(bot.text("/named x"));
   expect(t.size() == 1 && t[0].contains("Usage: /named <count> <what>"), "usage names the parameters");
+
+  // ---- spec I.1: arguments as a struct, automatic /help ----
+  ban_args got{};
+  int bans = 0;
+  r.command("ban", "Ban a user", [&](context&, ban_args a) {
+    got = a;
+    ++bans;
+  });
+  r.add_help("help");
+  bot.text("/ban @bob 24 spam and more");
+  expect(bans == 1 && got.who == "@bob" && got.hours == 24 && got.reason == "spam and more", "struct arguments by field");
+  bot.text("/ban @bob");
+  expect(bans == 2 && got.who == "@bob" && !got.hours && !got.reason, "optional fields stay empty");
+  for (auto bad : {"/ban", "/ban @bob 999", "/ban @bob x"}) {
+    t = texts(bot.text(bad));
+    expect(bans == 2 && t.size() == 1 && t[0].contains("/ban <who> [hours] [reason]") && t[0].contains("who to ban"),
+           std::format("struct usage with field help for '{}': {}", bad, t.empty() ? "" : t[0]));
+  }
+  t = texts(bot.text("/help"));
+  expect(t.size() == 1 && t[0].contains("/ban") && t[0].contains("Ban a user") && !t[0].contains("/pong"),
+         "/help lists the commands with a description");
+  t = texts(bot.text("/help ban"));
+  expect(t.size() == 1 && t[0].contains("/ban <who> [hours] [reason]") && t[0].contains("for how many hours"), "/help <command>");
+  t = texts(bot.text("/help nothing"));
+  expect(t.size() == 1 && t[0].contains("/nothing"), "/help of an unknown command says so");
 
   bot.language("ru");
   t = texts(bot.text("/remind"));

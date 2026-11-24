@@ -64,7 +64,14 @@ struct [[=cbot::module("shop"), =cbot::priority(1)]] shop {
   [[=cbot::on::text]] std::string any(context&) { return "shop text"; }  // priority 1: before admin's
   [[=cbot::on::middleware]] task<> around(context& c, next n);
 };
+struct grant_args {
+  [[=cbot::help("who gets it")]] std::int64_t who;
+  [[=cbot::range(1, 10)]] std::optional<int> level;
+};
 struct [[=cbot::module("admin")]] admin {
+  [[=cbot::on::command("grant", "Grant a level")]] std::string grant(context&, grant_args a) {
+    return std::format("granted {} {}", a.who, a.level.value_or(1));
+  }
   bool ok(const context& c) const { return c.has_user() && c.user().id == 7; }
   [[=cbot::on::command("ban"), =cbot::guard<&admin::ok>{}]] std::string ban(context&, std::int64_t who) {
     return std::format("banned {}", who);
@@ -267,7 +274,7 @@ bool replied(const std::vector<testing::sent>& out, std::string_view text) {
 void dispatch() {
   using rules = modules::tables<^^dm>;
   static_assert(rules::clash.empty());
-  static_assert(rules::commands.size() == 4 && rules::buttons.size() == 1 && rules::states.size() == 1 && rules::others.size() == 2);
+  static_assert(rules::commands.size() == 5 && rules::buttons.size() == 1 && rules::states.size() == 1 && rules::others.size() == 2);
   for (std::string json : {std::string(), std::string(R"({"admin":{"enabled":false}})")}) {
     bool admin_on = json.empty();
     testing::fake_bot fb;
@@ -287,6 +294,16 @@ void dispatch() {
     expect(replied(fb.text("/ban 3", 1, 7), admin_on ? "banned 3" : "shop text"), "guard passes (or the module is off)");
     expect(replied(fb.text("/ban 3", 1, 1), "shop text"), "guard refuses: selection goes on, as with a filter");
     expect(replied(fb.text("/boom"), admin_on ? "admin failed: boom" : "shop text"), "the module's on::error");
+    if (admin_on) {
+      expect(replied(fb.text("/grant 5 3"), "granted 5 3"), "module command with struct arguments");
+      auto u = fb.text("/grant 5 30");
+      expect(replied(u, "/grant <who> [level]") && replied(u, "who gets it"), "struct usage with field help (range)");
+    }
+    fb.routes().add_help("help");
+    auto h = fb.text("/help");
+    expect(replied(h, "/buy") && replied(h, "Buy something") && replied(h, "/grant") == admin_on,
+           "/help lists module commands, not those of a switched-off module");
+    expect(replied(fb.text("/help buy"), "/buy <what>"), "/help <module command>");
   }
   {  // the bot's filter() applies to module rules as to its own (found by a security review)
     testing::fake_bot fb;

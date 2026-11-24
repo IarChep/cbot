@@ -66,6 +66,7 @@ int main() {
   expect(fails(R"({"idle_poll_us":-1})", token, "idle_poll_us"), "negative idle_poll_us");
   expect(all_defaults.callback_alphabet == "utf8" && all_defaults.button_secret.empty(), "buttons: utf8, no secret by default");
   expect(fails(R"({"callback_alphabet":"base64"})", token, "callback_alphabet"), "unknown callback_alphabet");
+  expect(all_defaults.help_command == "help", "an automatic /help by default");
   expect(parse_config("{}", env_of({{"CBOT_TOKEN", "T"}, {"CBOT_BUTTON_SECRET", "k"}})).button_secret == "k",
          "CBOT_BUTTON_SECRET");
 

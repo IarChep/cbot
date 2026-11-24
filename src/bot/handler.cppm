@@ -127,6 +127,93 @@ bool parse_arg(std::string_view& rest, T& out, bool last) {
   }
 }
 
+// A command's arguments as one struct (spec I.1): its fields are parsed in order by the rules of
+// parse_args, a [[=cbot::range(lo, hi)]] field is checked, [[=cbot::help("...")]] explains it.
+template <class S>
+concept command_struct = std::is_class_v<S> && std::is_aggregate_v<S> && !std::same_as<S, std::string> && !is_optional<S>;
+
+template <class S>
+consteval auto struct_fields() {
+  return std::define_static_array(std::meta::nonstatic_data_members_of(^^S, std::meta::access_context::unchecked()));
+}
+
+template <std::meta::info F, class T>
+bool in_field_range(const T& v) {
+  constexpr auto rs = std::define_static_array(std::meta::annotations_of_with_type(F, ^^cbot::range));
+  if constexpr (rs.size() == 0) {
+    return true;
+  } else {
+    constexpr auto r = std::meta::extract<cbot::range>(rs[0]);
+    if constexpr (is_optional<T>)
+      return !v || (std::cmp_greater_equal(*v, r.lo) && std::cmp_less_equal(*v, r.hi));
+    else if constexpr (std::integral<T>)
+      return std::cmp_greater_equal(v, r.lo) && std::cmp_less_equal(v, r.hi);
+    else
+      return true;
+  }
+}
+
+template <command_struct S>
+std::optional<S> parse_struct(std::string_view text) {
+  S out{};
+  std::string_view rest = text;
+  bool ok = true;
+  std::size_t i = 0;
+  constexpr std::size_t n = struct_fields<S>().size();
+  template for (constexpr auto f : struct_fields<S>()) {
+    using T = typename[:std::meta::type_of(f):];
+    static_assert(command_param<T>, "command argument fields must be integers, double, std::string or std::optional of those");
+    if (ok) ok = parse_arg(rest, out.[:f:], i + 1 == n) && in_field_range<f>(out.[:f:]);
+    ++i;
+  }
+  if (!ok || !trim(rest).empty()) return std::nullopt;
+  return out;
+}
+
+// Char by char: a std::string made from a define_static_string pointer is not a constant
+// expression under -fsanitize=undefined.
+consteval std::string chars(std::string_view s) {
+  std::string r;
+  for (char c : s) r += c;
+  return r;
+}
+
+// "<who> [hours] [reason]"
+template <command_struct S>
+consteval std::string struct_params_text() {
+  std::string out;
+  for (auto f : std::meta::nonstatic_data_members_of(^^S, std::meta::access_context::unchecked())) {
+    auto t = std::meta::dealias(std::meta::remove_cv(std::meta::type_of(f)));
+    bool opt = std::meta::has_template_arguments(t) && std::meta::template_of(t) == std::meta::template_of(^^std::optional<int>);
+    if (!out.empty()) out += ' ';
+    out += (opt ? "[" : "<") + chars(std::meta::identifier_of(f)) + (opt ? "]" : ">");
+  }
+  return out;
+}
+
+// "\nwho — who to ban\n..." for the fields with [[=cbot::help]]
+template <command_struct S>
+consteval std::string struct_help_text() {
+  std::string out;
+  for (auto f : std::meta::nonstatic_data_members_of(^^S, std::meta::access_context::unchecked())) {
+    auto hs = std::meta::annotations_of_with_type(f, ^^cbot::help_t);
+    if (!hs.empty())
+      out += "\n" + chars(std::meta::identifier_of(f)) + " — " + chars(std::meta::extract<cbot::help_t>(hs[0]).text);
+  }
+  return out;
+}
+
+template <command_struct S>
+std::string struct_params() {
+  constexpr std::string_view v = std::define_static_string(struct_params_text<S>());
+  return std::string(v);
+}
+template <command_struct S>
+std::string struct_help() {
+  constexpr std::string_view v = std::define_static_string(struct_help_text<S>());
+  return std::string(v);
+}
+
 template <class... A>
 std::optional<std::tuple<A...>> parse_args(std::string_view text) {
   std::tuple<A...> out;
@@ -163,11 +250,43 @@ struct command_call;
 template <class Fn, class Ctx, class... A>
 struct command_call<Fn, std::tuple<Ctx, A...>> {
   static_assert(std::same_as<Ctx, context&>, bad_signature);
-  static_assert((command_param<std::remove_cvref_t<A>> && ...),
-                "command arguments must be integers, double, std::string or std::optional of those");
+  static constexpr bool by_struct = sizeof...(A) == 1 && (command_struct<std::remove_cvref_t<A>> && ...);
+  static_assert(by_struct || (command_param<std::remove_cvref_t<A>> && ...),
+                "command arguments must be integers, double, std::string or std::optional of those, or one struct of them");
   using parsed = std::tuple<std::remove_cvref_t<A>...>;
-  static std::optional<parsed> parse(std::string_view text) { return parse_args<std::remove_cvref_t<A>...>(text); }
+  static std::optional<parsed> parse(std::string_view text) {
+    if constexpr (by_struct) {
+      auto s = parse_struct<std::remove_cvref_t<A>...>(text);
+      return s ? std::optional<parsed>(std::move(*s)) : std::nullopt;
+    } else {
+      return parse_args<std::remove_cvref_t<A>...>(text);
+    }
+  }
+  // "<s> <text>" from the parameter names, or the struct's fields; then the fields' help lines
+  static std::string params() {
+    if constexpr (by_struct)
+      return struct_params<std::remove_cvref_t<A>...>();
+    else
+      return param_list<Fn>();
+  }
+  static std::string help() {
+    if constexpr (by_struct)
+      return struct_help<std::remove_cvref_t<A>...>();
+    else
+      return {};
+  }
 };
+
+// The usage of a command handler: "<who> [hours]" and the field help lines ("" for (context&)).
+template <class Fn>
+std::pair<std::string, std::string> usage_parts() {
+  if constexpr (std::invocable<Fn&, context&>) {
+    return {};
+  } else {
+    using call = command_call<Fn, typename call_traits<decltype(&Fn::operator())>::args>;
+    return {call::params(), call::help()};
+  }
+}
 
 }  // namespace cbot::detail
 
@@ -211,7 +330,7 @@ handler make_command_handler(std::string_view name, Fn f) {
     return [f = std::move(f), name = std::string(name)](context& c) mutable -> task<void> {
       auto parsed = call::parse(c.args());
       if (!parsed) {
-        co_await c.reply(c.tr("cbot.usage", name, detail::param_list<Fn>()));
+        co_await c.reply(c.tr("cbot.usage", name, call::params()) + call::help());
         co_return;
       }
       co_await detail::deliver(c, [&] { return std::apply([&](auto&... a) { return f(c, std::move(a)...); }, *parsed); });
