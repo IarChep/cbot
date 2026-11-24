@@ -5,6 +5,7 @@ module;
 #include <yyjson.h>
 export module cbot.json;
 import std;
+import cbot.boxed;
 
 // JSON <-> C++ structs via C++26 static reflection. Rules:
 //  * key = member name; a trailing '_' is dropped (`from_` <-> "from")
@@ -87,13 +88,15 @@ template <class T> inline constexpr bool is_optional = false;
 template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
 template <class T> inline constexpr bool is_shared = false;
 template <class T> inline constexpr bool is_shared<std::shared_ptr<T>> = true;
+template <class T> inline constexpr bool is_boxed = false;
+template <class T> inline constexpr bool is_boxed<cbot::boxed<T>> = true;
 template <class T> inline constexpr bool is_vector = false;
 template <class T> inline constexpr bool is_vector<std::vector<T>> = true;
 template <class T> inline constexpr bool is_variant = false;
 template <class... A> inline constexpr bool is_variant<std::variant<A...>> = true;
 
 template <class T>
-concept nullable = is_optional<T> || is_shared<T>;
+concept nullable = is_optional<T> || is_shared<T> || is_boxed<T>;
 
 template <class T>
 concept custom = requires(const T& t) { t.to_json(); };
@@ -137,7 +140,7 @@ consteval bool check_serializable() {
   if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || std::same_as<T, std::string> ||
                 std::same_as<T, raw_json>)
     return true;
-  else if constexpr (is_optional<T> || is_vector<T>)
+  else if constexpr (is_optional<T> || is_vector<T> || is_boxed<T>)
     return check_serializable<typename T::value_type>();
   else if constexpr (is_shared<T>)
     return check_serializable<std::remove_const_t<typename T::element_type>>();
@@ -289,6 +292,8 @@ void read(yyjson_val* v, T& out, std::string& path) {
     typename T::value_type x{};
     read(v, x, path);
     out = std::move(x);
+  } else if constexpr (is_boxed<T>) {
+    read(v, out.emplace(), path);
   } else if constexpr (is_shared<T>) {
     auto p = std::make_shared<std::remove_const_t<typename T::element_type>>();
     read(v, *p, path);

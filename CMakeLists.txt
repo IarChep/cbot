@@ -21,8 +21,13 @@ if(CBOT_COUNT_FRAMES)  # see CbotToolchain.cmake: only on the implementation uni
   set_source_files_properties(src/core/loop.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_CHAOS)
 endif()
 
+# GCC 16 + -fsanitize=thread warns -Wuninitialized inside the compiler-generated contract handler
+# (`<built-in>: __tu_has_violation`, no user code) in this file only: kept as a warning, not an error.
+set_source_files_properties(src/testing/fake_bot.cpp PROPERTIES COMPILE_OPTIONS -Wno-error=uninitialized)
+
 cbot_add(cbot_lib
   MODULES src/core/error.cppm
+          src/core/boxed.cppm
           src/core/log.cppm
           src/core/task.cppm
           src/core/loop.cppm

@@ -167,9 +167,13 @@ class Gen:
             if key != 'type':
                 lines.append(f'  static constexpr std::string_view json_tag = "{key}";')
         fields = self.method_fields(method) if method else self.fields(name)
-        for f, text, _ in fields:
+        for f, text, deps in fields:
             if (name, f['name']) in self.indirect:
                 text = f'std::shared_ptr<const {text}>'
+            elif not f['required'] and deps and not method:
+                # an optional Bot API object goes on the heap: an update carries one of ~30 kinds,
+                # and holding all of them by value made tg::update 274 KB
+                text = f'cbot::boxed<{text}>'
             elif not f['required']:
                 text = f'std::optional<{text}>'
             # `= {}` only on scalars: on ~2500 class-type members it costs GCC a minute of overload
@@ -188,7 +192,8 @@ class Gen:
             self.visit(t, state)
         structs = [t for t in self.types if t not in self.unions or t in self.wrapped]
         out = [self.header(), 'export module cbot.tg.types;', 'import std;',
-               'export import cbot.tg.input_file;  // input_file, chat_id_t', '',
+               'export import cbot.tg.input_file;  // input_file, chat_id_t',
+               'export import cbot.boxed;  // optional Bot API objects', '',
                'export namespace cbot::tg {', '']
         out += [f'struct {snake(t)};' for t in structs]
         out.append('')

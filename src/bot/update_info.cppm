@@ -24,13 +24,14 @@ namespace cbot {
 
 template <class T> inline constexpr bool is_opt = false;
 template <class T> inline constexpr bool is_opt<std::optional<T>> = true;
+template <class T> inline constexpr bool is_opt<boxed<T>> = true;
 
-// `&x` if `x` is a T, `&*x` if it is a filled optional<T>, else nullptr.
+// `&x` if `x` is a T, `&*x` if it is a filled optional<T> or boxed<T>, else nullptr.
 template <class T, class F>
 const T* as_ptr(const F& x) {
   if constexpr (std::same_as<F, T>)
     return &x;
-  else if constexpr (std::same_as<F, std::optional<T>>)
+  else if constexpr (std::same_as<F, std::optional<T>> || std::same_as<F, boxed<T>>)
     return x ? &*x : nullptr;
   else
     return nullptr;

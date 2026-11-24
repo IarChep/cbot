@@ -6,6 +6,10 @@ import cbot.testing;
 
 using namespace cbot;
 
+// Optional Bot API objects are boxed: an update with every kind held by value was 280 608 bytes and
+// was moved ~6 times per update on its way to a handler.
+static_assert(sizeof(tg::update) <= 512 && sizeof(tg::message) <= 4096, "Bot API objects held by value again");
+
 update_info of(std::string_view json, tg::update& keep) {
   auto u = json::parse<tg::update>(json);
   expect(u.has_value(), u ? "" : u.error());

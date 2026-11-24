@@ -2,6 +2,7 @@
 export module cbot.tg.types;
 import std;
 export import cbot.tg.input_file;  // input_file, chat_id_t
+export import cbot.boxed;  // optional Bot API objects
 
 export namespace cbot::tg {
 
@@ -482,7 +483,7 @@ struct user {
 // Describes a topic of a direct messages chat.
 struct direct_messages_topic {
   std::int64_t topic_id = {};
-  std::optional<tg::user> user;
+  cbot::boxed<tg::user> user;
 };
 
 // This object represents a chat.
@@ -553,7 +554,7 @@ struct animation {
   std::int64_t width = {};
   std::int64_t height = {};
   std::int64_t duration = {};
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
   std::optional<std::string> file_name;
   std::optional<std::string> mime_type;
   std::optional<std::int64_t> file_size;
@@ -569,14 +570,14 @@ struct audio {
   std::optional<std::string> file_name;
   std::optional<std::string> mime_type;
   std::optional<std::int64_t> file_size;
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
 };
 
 // This object represents a general file (as opposed to photos, voice messages and audio files).
 struct document {
   std::string file_id;
   std::string file_unique_id;
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
   std::optional<std::string> file_name;
   std::optional<std::string> mime_type;
   std::optional<std::int64_t> file_size;
@@ -625,11 +626,11 @@ struct sticker {
   std::int64_t height = {};
   bool is_animated = {};
   bool is_video = {};
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
   std::optional<std::string> emoji;
   std::optional<std::string> set_name;
-  std::optional<tg::file> premium_animation;
-  std::optional<tg::mask_position> mask_position;
+  cbot::boxed<tg::file> premium_animation;
+  cbot::boxed<tg::mask_position> mask_position;
   std::optional<std::string> custom_emoji_id;
   std::optional<bool> needs_repainting;
   std::optional<std::int64_t> file_size;
@@ -648,7 +649,7 @@ struct video {
   std::int64_t width = {};
   std::int64_t height = {};
   std::int64_t duration = {};
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
   std::optional<std::vector<tg::photo_size>> cover;
   std::optional<std::int64_t> start_timestamp;
   std::optional<std::vector<tg::video_quality>> qualities;
@@ -663,7 +664,7 @@ struct video_note {
   std::string file_unique_id;
   std::int64_t length = {};
   std::int64_t duration = {};
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
   std::optional<std::int64_t> file_size;
 };
 
@@ -717,7 +718,7 @@ struct game {
   std::vector<tg::photo_size> photo;
   std::optional<std::string> text;
   std::optional<std::vector<tg::message_entity>> text_entities;
-  std::optional<tg::animation> animation;
+  cbot::boxed<tg::animation> animation;
 };
 
 // This object represents a message about a scheduled giveaway.
@@ -786,16 +787,16 @@ struct venue {
 
 // At most one of the optional fields can be present in any given object.
 struct poll_media {
-  std::optional<tg::animation> animation;
-  std::optional<tg::audio> audio;
-  std::optional<tg::document> document;
-  std::optional<tg::link> link;
-  std::optional<tg::live_photo> live_photo;
-  std::optional<tg::location> location;
+  cbot::boxed<tg::animation> animation;
+  cbot::boxed<tg::audio> audio;
+  cbot::boxed<tg::document> document;
+  cbot::boxed<tg::link> link;
+  cbot::boxed<tg::live_photo> live_photo;
+  cbot::boxed<tg::location> location;
   std::optional<std::vector<tg::photo_size>> photo;
-  std::optional<tg::sticker> sticker;
-  std::optional<tg::venue> venue;
-  std::optional<tg::video> video;
+  cbot::boxed<tg::sticker> sticker;
+  cbot::boxed<tg::venue> venue;
+  cbot::boxed<tg::video> video;
 };
 
 // This object contains information about a poll.
@@ -815,43 +816,43 @@ struct poll {
   std::optional<std::vector<std::int64_t>> correct_option_ids;
   std::optional<std::string> explanation;
   std::optional<std::vector<tg::message_entity>> explanation_entities;
-  std::optional<tg::poll_media> explanation_media;
+  cbot::boxed<tg::poll_media> explanation_media;
   std::optional<std::int64_t> open_period;
   std::optional<std::int64_t> close_date;
   std::optional<std::string> description;
   std::optional<std::vector<tg::message_entity>> description_entities;
-  std::optional<tg::poll_media> media;
+  cbot::boxed<tg::poll_media> media;
 };
 
 // This object contains information about a message that is being replied to, which may come from another chat or forum topic.
 struct external_reply_info {
   tg::message_origin origin;
-  std::optional<tg::chat> chat;
+  cbot::boxed<tg::chat> chat;
   std::optional<std::int64_t> message_id;
-  std::optional<tg::link_preview_options> link_preview_options;
-  std::optional<tg::animation> animation;
-  std::optional<tg::audio> audio;
-  std::optional<tg::document> document;
-  std::optional<tg::live_photo> live_photo;
-  std::optional<tg::paid_media_info> paid_media;
+  cbot::boxed<tg::link_preview_options> link_preview_options;
+  cbot::boxed<tg::animation> animation;
+  cbot::boxed<tg::audio> audio;
+  cbot::boxed<tg::document> document;
+  cbot::boxed<tg::live_photo> live_photo;
+  cbot::boxed<tg::paid_media_info> paid_media;
   std::optional<std::vector<tg::photo_size>> photo;
-  std::optional<tg::sticker> sticker;
-  std::optional<tg::story> story;
-  std::optional<tg::video> video;
-  std::optional<tg::video_note> video_note;
-  std::optional<tg::voice> voice;
-  std::optional<tg::widget> widget;
+  cbot::boxed<tg::sticker> sticker;
+  cbot::boxed<tg::story> story;
+  cbot::boxed<tg::video> video;
+  cbot::boxed<tg::video_note> video_note;
+  cbot::boxed<tg::voice> voice;
+  cbot::boxed<tg::widget> widget;
   std::optional<bool> has_media_spoiler;
-  std::optional<tg::checklist> checklist;
-  std::optional<tg::contact> contact;
-  std::optional<tg::dice> dice;
-  std::optional<tg::game> game;
-  std::optional<tg::giveaway> giveaway;
-  std::optional<tg::giveaway_winners> giveaway_winners;
-  std::optional<tg::invoice> invoice;
-  std::optional<tg::location> location;
-  std::optional<tg::poll> poll;
-  std::optional<tg::venue> venue;
+  cbot::boxed<tg::checklist> checklist;
+  cbot::boxed<tg::contact> contact;
+  cbot::boxed<tg::dice> dice;
+  cbot::boxed<tg::game> game;
+  cbot::boxed<tg::giveaway> giveaway;
+  cbot::boxed<tg::giveaway_winners> giveaway_winners;
+  cbot::boxed<tg::invoice> invoice;
+  cbot::boxed<tg::location> location;
+  cbot::boxed<tg::poll> poll;
+  cbot::boxed<tg::venue> venue;
 };
 
 // This object contains information about the quoted part of a message that is replied to by the given message.
@@ -872,7 +873,7 @@ struct suggested_post_price {
 // Contains information about a suggested post.
 struct suggested_post_info {
   std::string state;
-  std::optional<tg::suggested_post_price> price;
+  cbot::boxed<tg::suggested_post_price> price;
   std::optional<std::int64_t> send_date;
 };
 
@@ -884,7 +885,7 @@ struct rich_message {
 
 // Describes a service message about the chat owner leaving the chat.
 struct chat_owner_left {
-  std::optional<tg::user> new_owner;
+  cbot::boxed<tg::user> new_owner;
 };
 
 // Describes a service message about an ownership change in the chat.
@@ -912,7 +913,7 @@ struct order_info {
   std::optional<std::string> name;
   std::optional<std::string> phone_number;
   std::optional<std::string> email;
-  std::optional<tg::shipping_address> shipping_address;
+  cbot::boxed<tg::shipping_address> shipping_address;
 };
 
 // This object contains basic information about a successful payment.
@@ -924,7 +925,7 @@ struct successful_payment {
   std::optional<bool> is_recurring;
   std::optional<bool> is_first_recurring;
   std::optional<std::string> shipping_option_id;
-  std::optional<tg::order_info> order_info;
+  cbot::boxed<tg::order_info> order_info;
   std::string telegram_payment_charge_id;
   std::string provider_payment_charge_id;
 };
@@ -972,9 +973,9 @@ struct gift {
   std::optional<std::int64_t> remaining_count;
   std::optional<std::int64_t> personal_total_count;
   std::optional<std::int64_t> personal_remaining_count;
-  std::optional<tg::gift_background> background;
+  cbot::boxed<tg::gift_background> background;
   std::optional<std::int64_t> unique_gift_variant_count;
-  std::optional<tg::chat> publisher_chat;
+  cbot::boxed<tg::chat> publisher_chat;
 };
 
 // Describes a service message about a regular gift that was sent or received.
@@ -1043,8 +1044,8 @@ struct unique_gift {
   std::optional<bool> is_premium;
   std::optional<bool> is_burned;
   std::optional<bool> is_from_blockchain;
-  std::optional<tg::unique_gift_colors> colors;
-  std::optional<tg::chat> publisher_chat;
+  cbot::boxed<tg::unique_gift_colors> colors;
+  cbot::boxed<tg::chat> publisher_chat;
 };
 
 // Describes a service message about a unique gift that was sent or received.
@@ -1265,7 +1266,7 @@ struct poll_option_deleted {
 // Describes a service message about the approval of a suggested post.
 struct suggested_post_approved {
   std::shared_ptr<const tg::message> suggested_post_message;
-  std::optional<tg::suggested_post_price> price;
+  cbot::boxed<tg::suggested_post_price> price;
   std::int64_t send_date = {};
 };
 
@@ -1292,7 +1293,7 @@ struct suggested_post_paid {
   std::shared_ptr<const tg::message> suggested_post_message;
   std::string currency;
   std::optional<std::int64_t> amount;
-  std::optional<tg::star_amount> star_amount;
+  cbot::boxed<tg::star_amount> star_amount;
 };
 
 // Describes a service message about a payment refund for a suggested post.
@@ -1344,30 +1345,30 @@ struct inline_keyboard_markup {
 struct message {
   std::int64_t message_id = {};
   std::optional<std::int64_t> message_thread_id;
-  std::optional<tg::direct_messages_topic> direct_messages_topic;
-  std::optional<tg::user> from;
-  std::optional<tg::chat> sender_chat;
+  cbot::boxed<tg::direct_messages_topic> direct_messages_topic;
+  cbot::boxed<tg::user> from;
+  cbot::boxed<tg::chat> sender_chat;
   std::optional<std::int64_t> sender_boost_count;
-  std::optional<tg::user> sender_business_bot;
+  cbot::boxed<tg::user> sender_business_bot;
   std::optional<std::string> sender_tag;
-  std::optional<tg::user> receiver_user;
+  cbot::boxed<tg::user> receiver_user;
   std::optional<std::int64_t> ephemeral_message_id;
   std::int64_t date = {};
   std::optional<std::string> guest_query_id;
   std::optional<std::string> business_connection_id;
   tg::chat chat;
-  std::optional<tg::message_origin> forward_origin;
+  cbot::boxed<tg::message_origin> forward_origin;
   std::optional<bool> is_topic_message;
   std::optional<bool> is_automatic_forward;
   std::shared_ptr<const tg::message> reply_to_message;
-  std::optional<tg::external_reply_info> external_reply;
-  std::optional<tg::text_quote> quote;
-  std::optional<tg::story> reply_to_story;
+  cbot::boxed<tg::external_reply_info> external_reply;
+  cbot::boxed<tg::text_quote> quote;
+  cbot::boxed<tg::story> reply_to_story;
   std::optional<std::int64_t> reply_to_checklist_task_id;
   std::optional<std::string> reply_to_poll_option_id;
-  std::optional<tg::user> via_bot;
-  std::optional<tg::user> guest_bot_caller_user;
-  std::optional<tg::chat> guest_bot_caller_chat;
+  cbot::boxed<tg::user> via_bot;
+  cbot::boxed<tg::user> guest_bot_caller_user;
+  cbot::boxed<tg::chat> guest_bot_caller_chat;
   std::optional<std::int64_t> edit_date;
   std::optional<bool> has_protected_content;
   std::optional<bool> is_from_offline;
@@ -1377,94 +1378,94 @@ struct message {
   std::optional<std::int64_t> paid_star_count;
   std::optional<std::string> text;
   std::optional<std::vector<tg::message_entity>> entities;
-  std::optional<tg::link_preview_options> link_preview_options;
-  std::optional<tg::suggested_post_info> suggested_post_info;
+  cbot::boxed<tg::link_preview_options> link_preview_options;
+  cbot::boxed<tg::suggested_post_info> suggested_post_info;
   std::optional<std::string> effect_id;
-  std::optional<tg::rich_message> rich_message;
-  std::optional<tg::animation> animation;
-  std::optional<tg::audio> audio;
-  std::optional<tg::document> document;
-  std::optional<tg::live_photo> live_photo;
-  std::optional<tg::paid_media_info> paid_media;
+  cbot::boxed<tg::rich_message> rich_message;
+  cbot::boxed<tg::animation> animation;
+  cbot::boxed<tg::audio> audio;
+  cbot::boxed<tg::document> document;
+  cbot::boxed<tg::live_photo> live_photo;
+  cbot::boxed<tg::paid_media_info> paid_media;
   std::optional<std::vector<tg::photo_size>> photo;
-  std::optional<tg::sticker> sticker;
-  std::optional<tg::story> story;
-  std::optional<tg::video> video;
-  std::optional<tg::video_note> video_note;
-  std::optional<tg::voice> voice;
-  std::optional<tg::widget> widget;
+  cbot::boxed<tg::sticker> sticker;
+  cbot::boxed<tg::story> story;
+  cbot::boxed<tg::video> video;
+  cbot::boxed<tg::video_note> video_note;
+  cbot::boxed<tg::voice> voice;
+  cbot::boxed<tg::widget> widget;
   std::optional<std::string> caption;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
   std::optional<bool> has_media_spoiler;
-  std::optional<tg::checklist> checklist;
-  std::optional<tg::contact> contact;
-  std::optional<tg::dice> dice;
-  std::optional<tg::game> game;
-  std::optional<tg::poll> poll;
-  std::optional<tg::venue> venue;
-  std::optional<tg::location> location;
+  cbot::boxed<tg::checklist> checklist;
+  cbot::boxed<tg::contact> contact;
+  cbot::boxed<tg::dice> dice;
+  cbot::boxed<tg::game> game;
+  cbot::boxed<tg::poll> poll;
+  cbot::boxed<tg::venue> venue;
+  cbot::boxed<tg::location> location;
   std::optional<std::vector<tg::user>> new_chat_members;
-  std::optional<tg::user> left_chat_member;
-  std::optional<tg::chat_owner_left> chat_owner_left;
-  std::optional<tg::chat_owner_changed> chat_owner_changed;
+  cbot::boxed<tg::user> left_chat_member;
+  cbot::boxed<tg::chat_owner_left> chat_owner_left;
+  cbot::boxed<tg::chat_owner_changed> chat_owner_changed;
   std::optional<std::string> new_chat_title;
   std::optional<std::vector<tg::photo_size>> new_chat_photo;
   std::optional<bool> delete_chat_photo;
   std::optional<bool> group_chat_created;
   std::optional<bool> supergroup_chat_created;
   std::optional<bool> channel_chat_created;
-  std::optional<tg::message_auto_delete_timer_changed> message_auto_delete_timer_changed;
+  cbot::boxed<tg::message_auto_delete_timer_changed> message_auto_delete_timer_changed;
   std::optional<std::int64_t> migrate_to_chat_id;
   std::optional<std::int64_t> migrate_from_chat_id;
   std::shared_ptr<const tg::message> pinned_message;
-  std::optional<tg::invoice> invoice;
-  std::optional<tg::successful_payment> successful_payment;
-  std::optional<tg::refunded_payment> refunded_payment;
-  std::optional<tg::users_shared> users_shared;
-  std::optional<tg::chat_shared> chat_shared;
-  std::optional<tg::gift_info> gift;
-  std::optional<tg::unique_gift_info> unique_gift;
-  std::optional<tg::gift_info> gift_upgrade_sent;
+  cbot::boxed<tg::invoice> invoice;
+  cbot::boxed<tg::successful_payment> successful_payment;
+  cbot::boxed<tg::refunded_payment> refunded_payment;
+  cbot::boxed<tg::users_shared> users_shared;
+  cbot::boxed<tg::chat_shared> chat_shared;
+  cbot::boxed<tg::gift_info> gift;
+  cbot::boxed<tg::unique_gift_info> unique_gift;
+  cbot::boxed<tg::gift_info> gift_upgrade_sent;
   std::optional<std::string> connected_website;
-  std::optional<tg::write_access_allowed> write_access_allowed;
-  std::optional<tg::passport_data> passport_data;
-  std::optional<tg::proximity_alert_triggered> proximity_alert_triggered;
-  std::optional<tg::chat_boost_added> boost_added;
-  std::optional<tg::chat_background> chat_background_set;
-  std::optional<tg::checklist_tasks_done> checklist_tasks_done;
-  std::optional<tg::checklist_tasks_added> checklist_tasks_added;
-  std::optional<tg::community_chat_added> community_chat_added;
-  std::optional<tg::community_chat_joined> community_chat_joined;
-  std::optional<tg::community_chat_removed> community_chat_removed;
-  std::optional<tg::direct_message_price_changed> direct_message_price_changed;
-  std::optional<tg::forum_topic_created> forum_topic_created;
-  std::optional<tg::forum_topic_edited> forum_topic_edited;
-  std::optional<tg::forum_topic_closed> forum_topic_closed;
-  std::optional<tg::forum_topic_reopened> forum_topic_reopened;
-  std::optional<tg::general_forum_topic_hidden> general_forum_topic_hidden;
-  std::optional<tg::general_forum_topic_unhidden> general_forum_topic_unhidden;
-  std::optional<tg::giveaway_created> giveaway_created;
-  std::optional<tg::giveaway> giveaway;
-  std::optional<tg::giveaway_winners> giveaway_winners;
-  std::optional<tg::giveaway_completed> giveaway_completed;
-  std::optional<tg::managed_bot_created> managed_bot_created;
-  std::optional<tg::paid_message_price_changed> paid_message_price_changed;
-  std::optional<tg::paid_messages_waived> paid_messages_waived;
-  std::optional<tg::poll_option_added> poll_option_added;
-  std::optional<tg::poll_option_deleted> poll_option_deleted;
-  std::optional<tg::suggested_post_approved> suggested_post_approved;
-  std::optional<tg::suggested_post_approval_failed> suggested_post_approval_failed;
-  std::optional<tg::suggested_post_declined> suggested_post_declined;
-  std::optional<tg::suggested_post_paid> suggested_post_paid;
-  std::optional<tg::suggested_post_refunded> suggested_post_refunded;
-  std::optional<tg::ton_wallet_transfer> ton_wallet_transfer;
-  std::optional<tg::video_chat_scheduled> video_chat_scheduled;
-  std::optional<tg::video_chat_started> video_chat_started;
-  std::optional<tg::video_chat_ended> video_chat_ended;
-  std::optional<tg::video_chat_participants_invited> video_chat_participants_invited;
-  std::optional<tg::web_app_data> web_app_data;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::write_access_allowed> write_access_allowed;
+  cbot::boxed<tg::passport_data> passport_data;
+  cbot::boxed<tg::proximity_alert_triggered> proximity_alert_triggered;
+  cbot::boxed<tg::chat_boost_added> boost_added;
+  cbot::boxed<tg::chat_background> chat_background_set;
+  cbot::boxed<tg::checklist_tasks_done> checklist_tasks_done;
+  cbot::boxed<tg::checklist_tasks_added> checklist_tasks_added;
+  cbot::boxed<tg::community_chat_added> community_chat_added;
+  cbot::boxed<tg::community_chat_joined> community_chat_joined;
+  cbot::boxed<tg::community_chat_removed> community_chat_removed;
+  cbot::boxed<tg::direct_message_price_changed> direct_message_price_changed;
+  cbot::boxed<tg::forum_topic_created> forum_topic_created;
+  cbot::boxed<tg::forum_topic_edited> forum_topic_edited;
+  cbot::boxed<tg::forum_topic_closed> forum_topic_closed;
+  cbot::boxed<tg::forum_topic_reopened> forum_topic_reopened;
+  cbot::boxed<tg::general_forum_topic_hidden> general_forum_topic_hidden;
+  cbot::boxed<tg::general_forum_topic_unhidden> general_forum_topic_unhidden;
+  cbot::boxed<tg::giveaway_created> giveaway_created;
+  cbot::boxed<tg::giveaway> giveaway;
+  cbot::boxed<tg::giveaway_winners> giveaway_winners;
+  cbot::boxed<tg::giveaway_completed> giveaway_completed;
+  cbot::boxed<tg::managed_bot_created> managed_bot_created;
+  cbot::boxed<tg::paid_message_price_changed> paid_message_price_changed;
+  cbot::boxed<tg::paid_messages_waived> paid_messages_waived;
+  cbot::boxed<tg::poll_option_added> poll_option_added;
+  cbot::boxed<tg::poll_option_deleted> poll_option_deleted;
+  cbot::boxed<tg::suggested_post_approved> suggested_post_approved;
+  cbot::boxed<tg::suggested_post_approval_failed> suggested_post_approval_failed;
+  cbot::boxed<tg::suggested_post_declined> suggested_post_declined;
+  cbot::boxed<tg::suggested_post_paid> suggested_post_paid;
+  cbot::boxed<tg::suggested_post_refunded> suggested_post_refunded;
+  cbot::boxed<tg::ton_wallet_transfer> ton_wallet_transfer;
+  cbot::boxed<tg::video_chat_scheduled> video_chat_scheduled;
+  cbot::boxed<tg::video_chat_started> video_chat_started;
+  cbot::boxed<tg::video_chat_ended> video_chat_ended;
+  cbot::boxed<tg::video_chat_participants_invited> video_chat_participants_invited;
+  cbot::boxed<tg::web_app_data> web_app_data;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
 };
 
 // Represents the rights of a business bot.
@@ -1491,7 +1492,7 @@ struct business_connection {
   tg::user user;
   std::int64_t user_chat_id = {};
   std::int64_t date = {};
-  std::optional<tg::business_bot_rights> rights;
+  cbot::boxed<tg::business_bot_rights> rights;
   bool is_enabled = {};
 };
 
@@ -1506,8 +1507,8 @@ struct business_messages_deleted {
 struct message_reaction_updated {
   tg::chat chat;
   std::int64_t message_id = {};
-  std::optional<tg::user> user;
-  std::optional<tg::chat> actor_chat;
+  cbot::boxed<tg::user> user;
+  cbot::boxed<tg::chat> actor_chat;
   std::int64_t date = {};
   std::vector<tg::reaction_type> old_reaction;
   std::vector<tg::reaction_type> new_reaction;
@@ -1528,14 +1529,14 @@ struct inline_query {
   std::string query;
   std::string offset;
   std::optional<std::string> chat_type;
-  std::optional<tg::location> location;
+  cbot::boxed<tg::location> location;
 };
 
 // Represents a result of an inline query that was chosen by the user and sent to their chat partner.
 struct chosen_inline_result {
   std::string result_id;
   tg::user from;
-  std::optional<tg::location> location;
+  cbot::boxed<tg::location> location;
   std::optional<std::string> inline_message_id;
   std::string query;
 };
@@ -1544,7 +1545,7 @@ struct chosen_inline_result {
 struct callback_query {
   std::string id;
   tg::user from;
-  std::optional<tg::message> message;
+  cbot::boxed<tg::message> message;
   std::optional<std::string> inline_message_id;
   std::string chat_instance;
   std::optional<std::string> data;
@@ -1562,7 +1563,7 @@ struct ton_wallet_card {
 // The query contains data for the bot.
 struct widget_query_type_data {
   static constexpr std::string_view json_type = "data";
-  std::optional<tg::ton_wallet_card> wallet_card;
+  cbot::boxed<tg::ton_wallet_card> wallet_card;
 };
 
 // This object describes a TON wallet of the user, which is used in a query from a widget.
@@ -1591,7 +1592,7 @@ struct widget_query_type_sent_transaction {
 struct widget_query {
   std::string id;
   tg::user from;
-  std::optional<tg::chat> chat;
+  cbot::boxed<tg::chat> chat;
   std::optional<std::int64_t> message_id;
   std::optional<std::string> inline_message_id;
   std::string chat_instance;
@@ -1626,7 +1627,7 @@ struct pre_checkout_query {
   std::int64_t total_amount = {};
   std::string invoice_payload;
   std::optional<std::string> shipping_option_id;
-  std::optional<tg::order_info> order_info;
+  cbot::boxed<tg::order_info> order_info;
 };
 
 // This object contains information about a paid media purchase.
@@ -1638,8 +1639,8 @@ struct paid_media_purchased {
 // This object represents an answer of a user in a non-anonymous poll.
 struct poll_answer {
   std::string poll_id;
-  std::optional<tg::chat> voter_chat;
-  std::optional<tg::user> user;
+  cbot::boxed<tg::chat> voter_chat;
+  cbot::boxed<tg::user> user;
   std::vector<std::int64_t> option_ids;
   std::vector<std::string> option_persistent_ids;
 };
@@ -1752,7 +1753,7 @@ struct chat_member_updated {
   std::int64_t date = {};
   tg::chat_member old_chat_member;
   tg::chat_member new_chat_member;
-  std::optional<tg::chat_invite_link> invite_link;
+  cbot::boxed<tg::chat_invite_link> invite_link;
   std::optional<bool> via_join_request;
   std::optional<bool> via_chat_folder_invite_link;
 };
@@ -1764,7 +1765,7 @@ struct chat_join_request {
   std::int64_t user_chat_id = {};
   std::int64_t date = {};
   std::optional<std::string> bio;
-  std::optional<tg::chat_invite_link> invite_link;
+  cbot::boxed<tg::chat_invite_link> invite_link;
   std::optional<std::string> query_id;
 };
 
@@ -1787,7 +1788,7 @@ struct chat_boost_source_giveaway {
   static constexpr std::string_view json_type = "giveaway";
   static constexpr std::string_view json_tag = "source";
   std::int64_t giveaway_message_id = {};
-  std::optional<tg::user> user;
+  cbot::boxed<tg::user> user;
   std::optional<std::int64_t> prize_star_count;
   std::optional<bool> is_unclaimed;
 };
@@ -1837,35 +1838,35 @@ struct message_generation_stopped {
 // This object represents an incoming update.
 struct update {
   std::int64_t update_id = {};
-  std::optional<tg::message> message;
-  std::optional<tg::message> edited_message;
-  std::optional<tg::message> channel_post;
-  std::optional<tg::message> edited_channel_post;
-  std::optional<tg::business_connection> business_connection;
-  std::optional<tg::message> business_message;
-  std::optional<tg::message> edited_business_message;
-  std::optional<tg::business_messages_deleted> deleted_business_messages;
-  std::optional<tg::message> guest_message;
-  std::optional<tg::message_reaction_updated> message_reaction;
-  std::optional<tg::message_reaction_count_updated> message_reaction_count;
-  std::optional<tg::inline_query> inline_query;
-  std::optional<tg::chosen_inline_result> chosen_inline_result;
-  std::optional<tg::callback_query> callback_query;
-  std::optional<tg::widget_query> widget_query;
-  std::optional<tg::shared_widget_query> shared_widget_query;
-  std::optional<tg::shipping_query> shipping_query;
-  std::optional<tg::pre_checkout_query> pre_checkout_query;
-  std::optional<tg::paid_media_purchased> purchased_paid_media;
-  std::optional<tg::poll> poll;
-  std::optional<tg::poll_answer> poll_answer;
-  std::optional<tg::chat_member_updated> my_chat_member;
-  std::optional<tg::chat_member_updated> chat_member;
-  std::optional<tg::chat_join_request> chat_join_request;
-  std::optional<tg::chat_boost_updated> chat_boost;
-  std::optional<tg::chat_boost_removed> removed_chat_boost;
-  std::optional<tg::managed_bot_updated> managed_bot;
-  std::optional<tg::bot_subscription_updated> subscription;
-  std::optional<tg::message_generation_stopped> stopped_message_generation;
+  cbot::boxed<tg::message> message;
+  cbot::boxed<tg::message> edited_message;
+  cbot::boxed<tg::message> channel_post;
+  cbot::boxed<tg::message> edited_channel_post;
+  cbot::boxed<tg::business_connection> business_connection;
+  cbot::boxed<tg::message> business_message;
+  cbot::boxed<tg::message> edited_business_message;
+  cbot::boxed<tg::business_messages_deleted> deleted_business_messages;
+  cbot::boxed<tg::message> guest_message;
+  cbot::boxed<tg::message_reaction_updated> message_reaction;
+  cbot::boxed<tg::message_reaction_count_updated> message_reaction_count;
+  cbot::boxed<tg::inline_query> inline_query;
+  cbot::boxed<tg::chosen_inline_result> chosen_inline_result;
+  cbot::boxed<tg::callback_query> callback_query;
+  cbot::boxed<tg::widget_query> widget_query;
+  cbot::boxed<tg::shared_widget_query> shared_widget_query;
+  cbot::boxed<tg::shipping_query> shipping_query;
+  cbot::boxed<tg::pre_checkout_query> pre_checkout_query;
+  cbot::boxed<tg::paid_media_purchased> purchased_paid_media;
+  cbot::boxed<tg::poll> poll;
+  cbot::boxed<tg::poll_answer> poll_answer;
+  cbot::boxed<tg::chat_member_updated> my_chat_member;
+  cbot::boxed<tg::chat_member_updated> chat_member;
+  cbot::boxed<tg::chat_join_request> chat_join_request;
+  cbot::boxed<tg::chat_boost_updated> chat_boost;
+  cbot::boxed<tg::chat_boost_removed> removed_chat_boost;
+  cbot::boxed<tg::managed_bot_updated> managed_bot;
+  cbot::boxed<tg::bot_subscription_updated> subscription;
+  cbot::boxed<tg::message_generation_stopped> stopped_message_generation;
 };
 
 // Describes the current status of a webhook.
@@ -1900,13 +1901,13 @@ struct birthdate {
 struct business_intro {
   std::optional<std::string> title;
   std::optional<std::string> message;
-  std::optional<tg::sticker> sticker;
+  cbot::boxed<tg::sticker> sticker;
 };
 
 // Contains information about the location of a Telegram Business account.
 struct business_location {
   std::string address;
-  std::optional<tg::location> location;
+  cbot::boxed<tg::location> location;
 };
 
 // Describes the opening hours of a business.
@@ -1983,14 +1984,14 @@ struct chat_full_info {
   std::optional<bool> is_direct_messages;
   std::int64_t accent_color_id = {};
   std::int64_t max_reaction_count = {};
-  std::optional<tg::chat_photo> photo;
+  cbot::boxed<tg::chat_photo> photo;
   std::optional<std::vector<std::string>> active_usernames;
-  std::optional<tg::birthdate> birthdate;
-  std::optional<tg::business_intro> business_intro;
-  std::optional<tg::business_location> business_location;
-  std::optional<tg::business_opening_hours> business_opening_hours;
-  std::optional<tg::chat> personal_chat;
-  std::optional<tg::chat> parent_chat;
+  cbot::boxed<tg::birthdate> birthdate;
+  cbot::boxed<tg::business_intro> business_intro;
+  cbot::boxed<tg::business_location> business_location;
+  cbot::boxed<tg::business_opening_hours> business_opening_hours;
+  cbot::boxed<tg::chat> personal_chat;
+  cbot::boxed<tg::chat> parent_chat;
   std::optional<std::vector<tg::reaction_type>> available_reactions;
   std::optional<std::string> background_custom_emoji_id;
   std::optional<std::int64_t> profile_accent_color_id;
@@ -2004,8 +2005,8 @@ struct chat_full_info {
   std::optional<bool> join_by_request;
   std::optional<std::string> description;
   std::optional<std::string> invite_link;
-  std::optional<tg::message> pinned_message;
-  std::optional<tg::chat_permissions> permissions;
+  cbot::boxed<tg::message> pinned_message;
+  cbot::boxed<tg::chat_permissions> permissions;
   tg::accepted_gift_types accepted_gift_types;
   std::optional<bool> can_send_paid_media;
   std::optional<std::int64_t> slow_mode_delay;
@@ -2019,15 +2020,15 @@ struct chat_full_info {
   std::optional<bool> can_set_sticker_set;
   std::optional<std::string> custom_emoji_sticker_set_name;
   std::optional<std::int64_t> linked_chat_id;
-  std::optional<tg::chat_location> location;
-  std::optional<tg::user_rating> rating;
-  std::optional<tg::audio> first_profile_audio;
-  std::optional<tg::unique_gift_colors> unique_gift_colors;
+  cbot::boxed<tg::chat_location> location;
+  cbot::boxed<tg::user_rating> rating;
+  cbot::boxed<tg::audio> first_profile_audio;
+  cbot::boxed<tg::unique_gift_colors> unique_gift_colors;
   std::optional<std::int64_t> paid_message_star_count;
-  std::optional<tg::user> guard_bot;
-  std::optional<tg::community> community;
-  std::optional<tg::ton_wallet_card> ton_wallet_card;
-  std::optional<tg::chat_share_theme> share_theme;
+  cbot::boxed<tg::user> guard_bot;
+  cbot::boxed<tg::community> community;
+  cbot::boxed<tg::ton_wallet_card> ton_wallet_card;
+  cbot::boxed<tg::chat_share_theme> share_theme;
 };
 
 // This object represents a unique message identifier.
@@ -2048,7 +2049,7 @@ struct message_entity {
   std::int64_t offset = {};
   std::int64_t length = {};
   std::optional<std::string> url;
-  std::optional<tg::user> user;
+  cbot::boxed<tg::user> user;
   std::optional<std::string> language;
   std::optional<std::string> custom_emoji_id;
   std::optional<std::int64_t> unix_time;
@@ -2231,10 +2232,10 @@ struct poll_option {
   std::string persistent_id;
   std::string text;
   std::optional<std::vector<tg::message_entity>> text_entities;
-  std::optional<tg::poll_media> media;
+  cbot::boxed<tg::poll_media> media;
   std::int64_t voter_count = {};
-  std::optional<tg::user> added_by_user;
-  std::optional<tg::chat> added_by_chat;
+  cbot::boxed<tg::user> added_by_user;
+  cbot::boxed<tg::chat> added_by_chat;
   std::optional<std::int64_t> addition_date;
 };
 
@@ -2243,7 +2244,7 @@ struct input_poll_option {
   std::string text;
   std::optional<std::string> text_parse_mode;
   std::optional<std::vector<tg::message_entity>> text_entities;
-  std::optional<tg::input_poll_option_media> media;
+  cbot::boxed<tg::input_poll_option_media> media;
 };
 
 // Describes a task in a checklist.
@@ -2251,8 +2252,8 @@ struct checklist_task {
   std::int64_t id = {};
   std::string text;
   std::optional<std::vector<tg::message_entity>> text_entities;
-  std::optional<tg::user> completed_by_user;
-  std::optional<tg::chat> completed_by_chat;
+  cbot::boxed<tg::user> completed_by_user;
+  cbot::boxed<tg::chat> completed_by_chat;
   std::optional<std::int64_t> completion_date;
 };
 
@@ -2285,7 +2286,7 @@ struct shared_user {
 
 // Contains parameters of a post that is being suggested by the bot.
 struct suggested_post_parameters {
-  std::optional<tg::suggested_post_price> price;
+  cbot::boxed<tg::suggested_post_price> price;
   std::optional<std::int64_t> send_date;
 };
 
@@ -2357,8 +2358,8 @@ struct keyboard_button_request_chat {
   std::optional<bool> chat_is_forum;
   std::optional<bool> chat_has_username;
   std::optional<bool> chat_is_created;
-  std::optional<tg::chat_administrator_rights> user_administrator_rights;
-  std::optional<tg::chat_administrator_rights> bot_administrator_rights;
+  cbot::boxed<tg::chat_administrator_rights> user_administrator_rights;
+  cbot::boxed<tg::chat_administrator_rights> bot_administrator_rights;
   std::optional<bool> bot_is_member;
   std::optional<bool> request_title;
   std::optional<bool> request_username;
@@ -2382,13 +2383,13 @@ struct keyboard_button {
   std::string text;
   std::optional<std::string> icon_custom_emoji_id;
   std::optional<std::string> style;
-  std::optional<tg::keyboard_button_request_users> request_users;
-  std::optional<tg::keyboard_button_request_chat> request_chat;
-  std::optional<tg::keyboard_button_request_managed_bot> request_managed_bot;
+  cbot::boxed<tg::keyboard_button_request_users> request_users;
+  cbot::boxed<tg::keyboard_button_request_chat> request_chat;
+  cbot::boxed<tg::keyboard_button_request_managed_bot> request_managed_bot;
   std::optional<bool> request_contact;
   std::optional<bool> request_location;
-  std::optional<tg::keyboard_button_poll_type> request_poll;
-  std::optional<tg::web_app_info> web_app;
+  cbot::boxed<tg::keyboard_button_poll_type> request_poll;
+  cbot::boxed<tg::web_app_info> web_app;
 };
 
 // Upon receiving a message with this object, Telegram clients will remove the current custom keyboard and display the default letter-keyboard.
@@ -2434,15 +2435,15 @@ struct inline_keyboard_button {
   std::optional<std::string> style;
   std::optional<std::string> url;
   std::optional<std::string> callback_data;
-  std::optional<tg::web_app_info> web_app;
-  std::optional<tg::login_url> login_url;
+  cbot::boxed<tg::web_app_info> web_app;
+  cbot::boxed<tg::login_url> login_url;
   std::optional<std::string> switch_inline_query;
   std::optional<std::string> switch_inline_query_current_chat;
-  std::optional<tg::switch_inline_query_chosen_chat> switch_inline_query_chosen_chat;
-  std::optional<tg::copy_text_button> copy_text;
-  std::optional<tg::callback_game> callback_game;
+  cbot::boxed<tg::switch_inline_query_chosen_chat> switch_inline_query_chosen_chat;
+  cbot::boxed<tg::copy_text_button> copy_text;
+  cbot::boxed<tg::callback_game> callback_game;
   std::optional<bool> pay;
-  std::optional<tg::disabled_button> disabled;
+  cbot::boxed<tg::disabled_button> disabled;
 };
 
 // Upon receiving a message with this object, Telegram clients will display a reply interface to the user (act as if the user has selected the bot's message and tapped 'Reply').
@@ -2476,7 +2477,7 @@ struct ton_nft {
   std::string name;
   std::string description;
   std::optional<std::vector<tg::ton_nft_attribute>> attributes;
-  std::optional<tg::unique_gift> gift;
+  cbot::boxed<tg::unique_gift> gift;
 };
 
 // This object represents an attribute of an NFT in the TON blockchain.
@@ -2528,7 +2529,7 @@ struct story_area_type_location {
   static constexpr std::string_view json_type = "location";
   double latitude = {};
   double longitude = {};
-  std::optional<tg::location_address> address;
+  cbot::boxed<tg::location_address> address;
 };
 
 // The reaction is based on an emoji.
@@ -2607,7 +2608,7 @@ struct owned_gift_regular {
   static constexpr std::string_view json_type = "regular";
   tg::gift gift;
   std::optional<std::string> owned_gift_id;
-  std::optional<tg::user> sender_user;
+  cbot::boxed<tg::user> sender_user;
   std::int64_t send_date = {};
   std::optional<std::string> text;
   std::optional<std::vector<tg::message_entity>> entities;
@@ -2626,7 +2627,7 @@ struct owned_gift_unique {
   static constexpr std::string_view json_type = "unique";
   tg::unique_gift gift;
   std::optional<std::string> owned_gift_id;
-  std::optional<tg::user> sender_user;
+  cbot::boxed<tg::user> sender_user;
   std::int64_t send_date = {};
   std::optional<bool> is_saved;
   std::optional<bool> can_be_transferred;
@@ -2827,7 +2828,7 @@ struct sticker_set {
   std::string title;
   std::string sticker_type;
   std::vector<tg::sticker> stickers;
-  std::optional<tg::photo_size> thumbnail;
+  cbot::boxed<tg::photo_size> thumbnail;
 };
 
 // This object describes a sticker to be added to a sticker set.
@@ -2835,7 +2836,7 @@ struct input_sticker {
   tg::input_file sticker;
   std::string format;
   std::vector<std::string> emoji_list;
-  std::optional<tg::mask_position> mask_position;
+  cbot::boxed<tg::mask_position> mask_position;
   std::optional<std::vector<std::string>> keywords;
 };
 
@@ -3044,24 +3045,24 @@ struct rich_message_button {
   std::optional<std::string> style;
   std::optional<std::string> url;
   std::optional<std::string> callback_data;
-  std::optional<tg::web_app_info> web_app;
-  std::optional<tg::login_url> login_url;
+  cbot::boxed<tg::web_app_info> web_app;
+  cbot::boxed<tg::login_url> login_url;
   std::optional<std::string> switch_inline_query;
   std::optional<std::string> switch_inline_query_current_chat;
-  std::optional<tg::switch_inline_query_chosen_chat> switch_inline_query_chosen_chat;
-  std::optional<tg::copy_text_button> copy_text;
-  std::optional<tg::disabled_button> disabled;
+  cbot::boxed<tg::switch_inline_query_chosen_chat> switch_inline_query_chosen_chat;
+  cbot::boxed<tg::copy_text_button> copy_text;
+  cbot::boxed<tg::disabled_button> disabled;
 };
 
 // Caption of a rich formatted block.
 struct rich_block_caption {
   tg::rich_text text;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // Cell in a table.
 struct rich_block_table_cell {
-  std::optional<tg::rich_text> text;
+  cbot::boxed<tg::rich_text> text;
   std::optional<bool> is_header;
   std::optional<std::int64_t> colspan;
   std::optional<std::int64_t> rowspan;
@@ -3132,35 +3133,35 @@ struct rich_block_list {
 struct rich_block_block_quotation {
   static constexpr std::string_view json_type = "blockquote";
   std::vector<tg::rich_block> blocks;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // A block quotation, corresponding to the HTML tag <blockquote> with custom attribute "expandable".
 struct rich_block_expandable_block_quotation {
   static constexpr std::string_view json_type = "expandable_blockquote";
   tg::rich_text text;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // A quotation with centered text, loosely corresponding to the HTML tag <aside>.
 struct rich_block_pull_quotation {
   static constexpr std::string_view json_type = "pullquote";
   tg::rich_text text;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // A collage, corresponding to the custom HTML tag <tg-collage>.
 struct rich_block_collage {
   static constexpr std::string_view json_type = "collage";
   std::vector<tg::rich_block> blocks;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A slideshow, corresponding to the custom HTML tag <tg-slideshow>.
 struct rich_block_slideshow {
   static constexpr std::string_view json_type = "slideshow";
   std::vector<tg::rich_block> blocks;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A table, corresponding to the HTML tag <table>.
@@ -3170,7 +3171,7 @@ struct rich_block_table {
   std::optional<bool> is_bordered;
   std::optional<bool> is_striped;
   std::optional<bool> is_compact;
-  std::optional<tg::rich_text> caption;
+  cbot::boxed<tg::rich_text> caption;
 };
 
 // An expandable block for details disclosure, corresponding to the HTML tag <details>.
@@ -3188,7 +3189,7 @@ struct rich_block_map {
   std::int64_t zoom = {};
   std::int64_t width = {};
   std::int64_t height = {};
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block containing a list of buttons that are shown in one row, corresponding to the custom HTML tag <tg-button-row>.
@@ -3203,21 +3204,21 @@ struct rich_block_animation {
   static constexpr std::string_view json_type = "animation";
   tg::animation animation;
   std::optional<bool> has_spoiler;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a music file, corresponding to the HTML tag <audio>.
 struct rich_block_audio {
   static constexpr std::string_view json_type = "audio";
   tg::audio audio;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a general file, corresponding to the custom HTML tag <tg-document>.
 struct rich_block_document {
   static constexpr std::string_view json_type = "document";
   tg::document document;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a photo, corresponding to the HTML tag <img>.
@@ -3225,7 +3226,7 @@ struct rich_block_photo {
   static constexpr std::string_view json_type = "photo";
   std::vector<tg::photo_size> photo;
   std::optional<bool> has_spoiler;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a video, corresponding to the HTML tag <video>.
@@ -3233,14 +3234,14 @@ struct rich_block_video {
   static constexpr std::string_view json_type = "video";
   tg::video video;
   std::optional<bool> has_spoiler;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a voice note, corresponding to the HTML tag <audio>.
 struct rich_block_voice_note {
   static constexpr std::string_view json_type = "voice_note";
   tg::voice voice_note;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a "Thinking..." placeholder, corresponding to the custom HTML tag <tg-thinking>.
@@ -3311,35 +3312,35 @@ struct input_rich_block_list {
 struct input_rich_block_block_quotation {
   static constexpr std::string_view json_type = "blockquote";
   std::vector<tg::input_rich_block> blocks;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // A block quotation, corresponding to the HTML tag <blockquote> with custom attribute "expandable".
 struct input_rich_block_expandable_block_quotation {
   static constexpr std::string_view json_type = "expandable_blockquote";
   tg::rich_text text;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // A quotation with centered text, loosely corresponding to the HTML tag <aside>.
 struct input_rich_block_pull_quotation {
   static constexpr std::string_view json_type = "pullquote";
   tg::rich_text text;
-  std::optional<tg::rich_text> credit;
+  cbot::boxed<tg::rich_text> credit;
 };
 
 // A collage, corresponding to the custom HTML tag <tg-collage>.
 struct input_rich_block_collage {
   static constexpr std::string_view json_type = "collage";
   std::vector<tg::input_rich_block> blocks;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A slideshow, corresponding to the custom HTML tag <tg-slideshow>.
 struct input_rich_block_slideshow {
   static constexpr std::string_view json_type = "slideshow";
   std::vector<tg::input_rich_block> blocks;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A table, corresponding to the HTML tag <table>.
@@ -3349,7 +3350,7 @@ struct input_rich_block_table {
   std::optional<bool> is_bordered;
   std::optional<bool> is_striped;
   std::optional<bool> is_compact;
-  std::optional<tg::rich_text> caption;
+  cbot::boxed<tg::rich_text> caption;
 };
 
 // An expandable block for details disclosure, corresponding to the HTML tag <details>.
@@ -3367,7 +3368,7 @@ struct input_rich_block_map {
   std::optional<std::int64_t> zoom;
   std::optional<std::int64_t> width;
   std::optional<std::int64_t> height;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block containing a list of buttons that are shown in one row, corresponding to the custom HTML tag <tg-button-row>.
@@ -3381,42 +3382,42 @@ struct input_rich_block_buttons {
 struct input_rich_block_animation {
   static constexpr std::string_view json_type = "animation";
   tg::input_media_animation animation;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a music file, corresponding to the HTML tag <audio>.
 struct input_rich_block_audio {
   static constexpr std::string_view json_type = "audio";
   tg::input_media_audio audio;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a general file, corresponding to the custom HTML tag <tg-document>.
 struct input_rich_block_document {
   static constexpr std::string_view json_type = "document";
   tg::input_media_document document;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a photo, corresponding to the HTML tag <img>.
 struct input_rich_block_photo {
   static constexpr std::string_view json_type = "photo";
   tg::input_media_photo photo;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a video, corresponding to the HTML tag <video>.
 struct input_rich_block_video {
   static constexpr std::string_view json_type = "video";
   tg::input_media_video video;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a voice note, corresponding to the HTML tag <audio>.
 struct input_rich_block_voice_note {
   static constexpr std::string_view json_type = "voice_note";
   tg::input_media_voice_note voice_note;
-  std::optional<tg::rich_block_caption> caption;
+  cbot::boxed<tg::rich_block_caption> caption;
 };
 
 // A block with a "Thinking..." placeholder, corresponding to the custom HTML tag <tg-thinking>.
@@ -3428,7 +3429,7 @@ struct input_rich_block_thinking {
 // This object represents a button to be shown above inline query results.
 struct inline_query_results_button {
   std::string text;
-  std::optional<tg::web_app_info> web_app;
+  cbot::boxed<tg::web_app_info> web_app;
   std::optional<std::string> start_parameter;
 };
 
@@ -3437,7 +3438,7 @@ struct input_text_message_content {
   std::string message_text;
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> entities;
-  std::optional<tg::link_preview_options> link_preview_options;
+  cbot::boxed<tg::link_preview_options> link_preview_options;
 };
 
 // Represents the content of a rich message to be sent as the result of an inline query.
@@ -3532,8 +3533,8 @@ struct inline_query_result_cached_audio {
   std::optional<std::string> caption;
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a file stored on the Telegram servers.
@@ -3546,8 +3547,8 @@ struct inline_query_result_cached_document {
   std::optional<std::string> caption;
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to an animated GIF file stored on the Telegram servers.
@@ -3560,8 +3561,8 @@ struct inline_query_result_cached_gif {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a video animation (H.264/MPEG-4 AVC video without sound) stored on the Telegram servers.
@@ -3574,8 +3575,8 @@ struct inline_query_result_cached_mpeg4_gif {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a photo stored on the Telegram servers.
@@ -3589,8 +3590,8 @@ struct inline_query_result_cached_photo {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a sticker stored on the Telegram servers.
@@ -3598,8 +3599,8 @@ struct inline_query_result_cached_sticker {
   static constexpr std::string_view json_type = "sticker";
   std::string id;
   std::string sticker_file_id;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a video file stored on the Telegram servers.
@@ -3613,8 +3614,8 @@ struct inline_query_result_cached_video {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a voice message stored on the Telegram servers.
@@ -3626,8 +3627,8 @@ struct inline_query_result_cached_voice {
   std::optional<std::string> caption;
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to an article or web page.
@@ -3636,7 +3637,7 @@ struct inline_query_result_article {
   std::string id;
   std::string title;
   tg::input_message_content input_message_content;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
   std::optional<std::string> url;
   std::optional<std::string> description;
   std::optional<std::string> thumbnail_url;
@@ -3655,8 +3656,8 @@ struct inline_query_result_audio {
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<std::string> performer;
   std::optional<std::int64_t> audio_duration;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a contact with a phone number.
@@ -3667,8 +3668,8 @@ struct inline_query_result_contact {
   std::string first_name;
   std::optional<std::string> last_name;
   std::optional<std::string> vcard;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
   std::optional<std::string> thumbnail_url;
   std::optional<std::int64_t> thumbnail_width;
   std::optional<std::int64_t> thumbnail_height;
@@ -3679,7 +3680,7 @@ struct inline_query_result_game {
   static constexpr std::string_view json_type = "game";
   std::string id;
   std::string game_short_name;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
 };
 
 // Represents a link to a file.
@@ -3693,8 +3694,8 @@ struct inline_query_result_document {
   std::string document_url;
   std::string mime_type;
   std::optional<std::string> description;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
   std::optional<std::string> thumbnail_url;
   std::optional<std::int64_t> thumbnail_width;
   std::optional<std::int64_t> thumbnail_height;
@@ -3715,8 +3716,8 @@ struct inline_query_result_gif {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a location on a map.
@@ -3730,8 +3731,8 @@ struct inline_query_result_location {
   std::optional<std::int64_t> live_period;
   std::optional<std::int64_t> heading;
   std::optional<std::int64_t> proximity_alert_radius;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
   std::optional<std::string> thumbnail_url;
   std::optional<std::int64_t> thumbnail_width;
   std::optional<std::int64_t> thumbnail_height;
@@ -3752,8 +3753,8 @@ struct inline_query_result_mpeg4_gif {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a photo.
@@ -3770,8 +3771,8 @@ struct inline_query_result_photo {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<bool> show_caption_above_media;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a venue.
@@ -3786,8 +3787,8 @@ struct inline_query_result_venue {
   std::optional<std::string> foursquare_type;
   std::optional<std::string> google_place_id;
   std::optional<std::string> google_place_type;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
   std::optional<std::string> thumbnail_url;
   std::optional<std::int64_t> thumbnail_width;
   std::optional<std::int64_t> thumbnail_height;
@@ -3809,8 +3810,8 @@ struct inline_query_result_video {
   std::optional<std::int64_t> video_height;
   std::optional<std::int64_t> video_duration;
   std::optional<std::string> description;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // Represents a link to a voice recording in an .OGG container encoded with OPUS.
@@ -3823,8 +3824,8 @@ struct inline_query_result_voice {
   std::optional<std::string> parse_mode;
   std::optional<std::vector<tg::message_entity>> caption_entities;
   std::optional<std::int64_t> voice_duration;
-  std::optional<tg::inline_keyboard_markup> reply_markup;
-  std::optional<tg::input_message_content> input_message_content;
+  cbot::boxed<tg::inline_keyboard_markup> reply_markup;
+  cbot::boxed<tg::input_message_content> input_message_content;
 };
 
 // This object represents a portion of the price for goods or services.
@@ -3859,8 +3860,8 @@ struct revenue_withdrawal_state_failed {
 
 // Contains information about the affiliate that received a commission via this transaction.
 struct affiliate_info {
-  std::optional<tg::user> affiliate_user;
-  std::optional<tg::chat> affiliate_chat;
+  cbot::boxed<tg::user> affiliate_user;
+  cbot::boxed<tg::chat> affiliate_chat;
   std::int64_t commission_per_mille = {};
   std::int64_t amount = {};
   std::optional<std::int64_t> nanostar_amount;
@@ -3871,12 +3872,12 @@ struct transaction_partner_user {
   static constexpr std::string_view json_type = "user";
   std::string transaction_type;
   tg::user user;
-  std::optional<tg::affiliate_info> affiliate;
+  cbot::boxed<tg::affiliate_info> affiliate;
   std::optional<std::string> invoice_payload;
   std::optional<std::int64_t> subscription_period;
   std::optional<std::vector<tg::paid_media>> paid_media;
   std::optional<std::string> paid_media_payload;
-  std::optional<tg::gift> gift;
+  cbot::boxed<tg::gift> gift;
   std::optional<std::int64_t> premium_subscription_duration;
 };
 
@@ -3884,20 +3885,20 @@ struct transaction_partner_user {
 struct transaction_partner_chat {
   static constexpr std::string_view json_type = "chat";
   tg::chat chat;
-  std::optional<tg::gift> gift;
+  cbot::boxed<tg::gift> gift;
 };
 
 // Describes the affiliate program that issued the affiliate commission received via this transaction.
 struct transaction_partner_affiliate_program {
   static constexpr std::string_view json_type = "affiliate_program";
-  std::optional<tg::user> sponsor_user;
+  cbot::boxed<tg::user> sponsor_user;
   std::int64_t commission_per_mille = {};
 };
 
 // Describes a withdrawal transaction with Fragment.
 struct transaction_partner_fragment {
   static constexpr std::string_view json_type = "fragment";
-  std::optional<tg::revenue_withdrawal_state> withdrawal_state;
+  cbot::boxed<tg::revenue_withdrawal_state> withdrawal_state;
 };
 
 // Describes a withdrawal transaction to the Telegram Ads platform.
@@ -3922,8 +3923,8 @@ struct star_transaction {
   std::int64_t amount = {};
   std::optional<std::int64_t> nanostar_amount;
   std::int64_t date = {};
-  std::optional<tg::transaction_partner> source;
-  std::optional<tg::transaction_partner> receiver;
+  cbot::boxed<tg::transaction_partner> source;
+  cbot::boxed<tg::transaction_partner> receiver;
 };
 
 // Contains a list of Telegram Star transactions.
@@ -3946,9 +3947,9 @@ struct encrypted_passport_element {
   std::optional<std::string> phone_number;
   std::optional<std::string> email;
   std::optional<std::vector<tg::passport_file>> files;
-  std::optional<tg::passport_file> front_side;
-  std::optional<tg::passport_file> reverse_side;
-  std::optional<tg::passport_file> selfie;
+  cbot::boxed<tg::passport_file> front_side;
+  cbot::boxed<tg::passport_file> reverse_side;
+  cbot::boxed<tg::passport_file> selfie;
   std::optional<std::vector<tg::passport_file>> translation;
   std::string hash;
 };

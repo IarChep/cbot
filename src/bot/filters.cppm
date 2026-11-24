@@ -56,7 +56,7 @@ struct F {
   static predicate callback_data_starts_with(std::string prefix);
   // Any update kind: F::update(&tg::update::my_chat_member).
   template <class M>
-  static predicate update(std::optional<M> tg::update::* field) {
+  static predicate update(cbot::boxed<M> tg::update::* field) {
     return predicate([field](const context& c) { return (c.update().*field).has_value(); });
   }
 };
