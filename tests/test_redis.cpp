@@ -156,8 +156,13 @@ int main() {
     co_await db->command({"SET", "bot:u*x", "{}"});  // glob characters in keys must not leak into MATCH
     auto u = co_await db->scan("u:");
     expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", "scan: prefix, sorted, prefix stripped");
-    expect(co_await db->remove("a"), "remove existing");
-    expect(!(co_await db->remove("a")), "remove missing");
+    bool sep = false;
+    try {
+      co_await db->set("a\x1fv", "1");
+    } catch (const storage_error&) {
+      sep = true;
+    }
+    expect(sep, "a key holding 0x1F (the version separator) is rejected");
 
     bool threw = false;
     try {

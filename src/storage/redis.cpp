@@ -149,6 +149,12 @@ constexpr std::string_view version_suffix = "\x1fv";
 
 std::string version_key(const std::string& key) { return key + std::string(version_suffix); }
 
+// A key holding the separator could name another key's version: rejected, so versions stay out of reach.
+const std::string& checked(const std::string& key) {
+  if (key.find('\x1f') != key.npos) throw storage_error("redis kv: a key may not contain the byte 0x1F");
+  return key;
+}
+
 // Sets KEYS[2] to max(its version + 1, now µs), with KEYS[1]'s remaining TTL.
 constexpr std::string_view lua_bump = R"(
 local function bump()
@@ -170,7 +176,7 @@ task<void> redis::set(std::string key, std::string json, std::chrono::seconds tt
 if tonumber(ARGV[2]) > 0 then redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) else redis.call('SET', KEYS[1], ARGV[1]) end
 bump()
 return 1)");
-  auto k = cfg_.prefix + key;
+  auto k = cfg_.prefix + checked(key);
   co_await command({"EVAL", lua, "2", k, version_key(k), std::move(json), std::to_string(ttl.count())});
 }
 
@@ -179,15 +185,18 @@ task<std::int64_t> redis::incr(std::string key, std::int64_t by, kv_opts) {
 local n = redis.call('INCRBY', KEYS[1], ARGV[1])
 bump()
 return n)");
-  auto k = cfg_.prefix + key;
+  auto k = cfg_.prefix + checked(key);
   auto r = co_await command({"EVAL", lua, "2", k, version_key(k), std::to_string(by)});
   co_return r.num;
 }
 
 task<bool> redis::remove(std::string key, kv_opts) {
-  auto k = cfg_.prefix + key;
-  auto r = co_await command({"DEL", k});
-  co_await command({"DEL", version_key(k)});
+  static const std::string lua = R"(
+local n = redis.call('DEL', KEYS[1])
+redis.call('DEL', KEYS[2])
+return n)";
+  auto k = cfg_.prefix + checked(key);
+  auto r = co_await command({"EVAL", lua, "2", k, version_key(k)});
   co_return r.num > 0;
 }
 
@@ -197,7 +206,7 @@ task<std::optional<versioned>> redis::get_versioned(std::string key, kv_opts) {
 local v = redis.call('GET', KEYS[1])
 if not v then return false end
 return {v, redis.call('GET', KEYS[2]) or '1'})";
-  auto k = cfg_.prefix + key;
+  auto k = cfg_.prefix + checked(key);
   auto r = co_await command({"EVAL", lua, "2", k, version_key(k)});
   if (r.type != kind::array || r.items.size() != 2) co_return std::nullopt;
   std::uint64_t ver = 0;
@@ -215,7 +224,7 @@ if cur ~= tonumber(ARGV[1]) then return 0 end
 if tonumber(ARGV[3]) > 0 then redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) else redis.call('SET', KEYS[1], ARGV[2]) end
 bump()
 return 1)");
-  auto k = cfg_.prefix + key;
+  auto k = cfg_.prefix + checked(key);
   auto r = co_await command({"EVAL", lua, "2", k, version_key(k), std::to_string(expected), std::move(json),
                              std::to_string(ttl.count())});
   co_return r.num == 1;
