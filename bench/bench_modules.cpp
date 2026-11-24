@@ -147,8 +147,13 @@ int main(int argc, char** argv) {
   { auto enter = parse_all(enter_raw); run_kind(b, enter, enter.size()); }  // put the state chats into bench_state::browsing
 
   std::println("updates per kind: {}", n);
-  std::println("command  {:8.0f} ns/update", run_kind(b, cmd, std::size_t(n)));
-  std::println("button   {:8.0f} ns/update", run_kind(b, bt, std::size_t(n)));
-  std::println("state    {:8.0f} ns/update", run_kind(b, st, std::size_t(n)));
-  std::println("text     {:8.0f} ns/update", run_kind(b, tx, std::size_t(n)));
+  // CBOT_BENCH_KIND=button: only that kind (for perf)
+  auto only = std::string_view(std::getenv("CBOT_BENCH_KIND") ? std::getenv("CBOT_BENCH_KIND") : "");
+  auto kind = [&](std::string_view name, const std::vector<tg::update>& pool) {
+    if (only.empty() || only == name) std::println("{:8} {:8.0f} ns/update", name, run_kind(b, pool, std::size_t(n)));
+  };
+  kind("command", cmd);
+  kind("button", bt);
+  kind("state", st);
+  kind("text", tx);
 }
