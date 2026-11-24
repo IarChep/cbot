@@ -108,6 +108,7 @@ int bot::run() {
     p.acks = 0;
     api_.assign(p.n, nullptr);
     db_.assign(p.n, nullptr);
+    if (hooks_.prepare) hooks_.prepare(p.n);
     shards rt({.threads = p.n,
                .pin = cfg.pin_threads,
                .blocking_threads = std::size_t(cfg.blocking_threads),
@@ -142,6 +143,7 @@ struct bot::shard_parts {
   std::optional<router> copy;
   std::optional<services> env;
   std::optional<dispatcher> disp;
+  bool hooked = false;  // hooks_.start ran: hooks_.stop is due
 };
 
 namespace {
@@ -163,6 +165,7 @@ task<void> bot::serve(impl& p, std::size_t i) {
     // is stopping, and the closing must still run)
     if (s.disp) co_await detail::unstoppable(s.disp->close(std::chrono::milliseconds(0)));
     if (s.jobs) co_await detail::unstoppable(s.jobs->close());
+    if (s.hooked) co_await detail::unstoppable(hooks_.stop(i));
   }
   p.signal[i] = nullptr;
   if (failure) std::rethrow_exception(failure);
@@ -236,6 +239,10 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
                          .owner = this,
                          .dialog_timeout = std::chrono::seconds(cfg.dialog_timeout_s),
                          .cancel_command = cancel_command});
+  if (hooks_.start) {
+    co_await hooks_.start(i, *s.env);  // modules made and started before this shard takes updates
+    s.hooked = true;
+  }
   s.disp.emplace(routes, *s.env);
   auto& disp = *s.disp;
 
@@ -244,6 +251,10 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
     co_await p.wait_signal(i, 2);  // stop: finish handlers (up to 10 s), cancel the rest, then jobs
     co_await disp.close(std::chrono::seconds(10));
     co_await s.jobs->close();
+    if (s.hooked) {
+      s.hooked = false;
+      co_await hooks_.stop(i);
+    }
     p.ack();
     co_return;  // storage closes in serve(), after everything that used it has ended
   }
@@ -285,6 +296,10 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   if (p.n > 1) co_await p.all_acked.wait();  // every shard has closed its dispatcher and jobs
   for (auto& f : p.shutdown) co_await f(*this);
   co_await jobs.close();  // shutdown hooks may still schedule; storage closes after this
+  if (s.hooked) {
+    s.hooked = false;
+    co_await hooks_.stop(0);
+  }
 }
 
 }  // namespace cbot

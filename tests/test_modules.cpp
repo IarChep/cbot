@@ -3,8 +3,60 @@ import std;
 import cbot.testing;
 import cbot;
 import cbot.test.modfix;
+import cbot.testing.bot;
 
 using namespace cbot;
+
+// ---- task 10: injection, per-shard instances, start/stop, module config ----
+namespace di {
+std::vector<std::string> g_log;
+struct counter {
+  int n = 0;
+};
+struct [[=cbot::module("zeta")]] zeta {
+  struct config {
+    int size = 3;
+  };
+  const config& cfg;
+  explicit zeta(const config& c) : cfg(c) { g_log.push_back("make zeta"); }
+  task<> start();
+  task<> stop();
+};
+struct [[=cbot::module("alpha")]] alpha {  // sorted first, made second: it needs zeta
+  zeta& z;
+  tg::api& api;
+  counter& cnt;
+  alpha(zeta& zz, tg::api& a, counter& c) : z(zz), api(a), cnt(c) { g_log.push_back("make alpha"); }
+  task<> start();
+  task<> stop();
+};
+task<> zeta::start() {
+  g_log.push_back("start zeta");
+  co_return;
+}
+task<> zeta::stop() {
+  g_log.push_back("stop zeta");
+  co_return;
+}
+task<> alpha::start() {
+  g_log.push_back("start alpha");
+  co_return;
+}
+task<> alpha::stop() {
+  g_log.push_back("stop alpha");
+  co_return;
+}
+}  // namespace di
+
+namespace cyc {
+struct b_mod;
+struct [[=cbot::module("a")]] a_mod {
+  explicit a_mod(b_mod&);
+};
+struct [[=cbot::module("b")]] b_mod {
+  explicit b_mod(a_mod&);
+};
+}  // namespace cyc
 
 namespace {
 
@@ -136,11 +188,45 @@ static_assert(modules::scan_error<^^fx::early>().empty(), "one class as the only
 static_assert(modules::app_error<^^fx>().empty());
 static_assert(std::derived_from<cbot::app<^^fx>, cbot::bot> && cbot::app<^^fx>::module_list.size() == 3);
 
+static_assert(contains(modules::cycle_error<^^cyc>(), "cycle: a -> b -> a"),
+              "a cycle between modules is named");
+
+void injection() {
+  testing::fake_bot fb;
+  modules::providers prov;
+  prov.add<di::counter>([] { return di::counter{7}; });
+  auto env = [&](std::string json, const modules::providers* p) {
+    return modules::shard_env{.shard = 0, .api = &fb.env().api, .db = &fb.db(), .bot = nullptr, .modules_json = std::move(json), .provided = p};
+  };
+  di::g_log.clear();
+  {
+    modules::shard_set<^^di> set(env(R"({"zeta":{"size":9}})", &prov));
+    fb.run(set.start());
+    fb.run(set.stop());
+    auto* a = set.get<di::alpha>();
+    expect(a && &a->z == set.get<di::zeta>() && a->z.cfg.size == 9 && a->cnt.n == 7 && &a->api == &fb.env().api,
+           "alpha gets this shard's zeta, zeta its config, the api and the provided counter");
+  }
+  std::vector<std::string> want{"make zeta", "make alpha", "start zeta", "start alpha", "stop alpha", "stop zeta"};
+  expect(di::g_log == want, "dependencies first; stop in reverse order");
+  {
+    modules::shard_set<^^di> set(env(R"({"alpha":{"enabled":false}})", &prov));
+    expect(!set.get<di::alpha>() && set.get<di::zeta>() && set.get<di::zeta>()->cfg.size == 3,
+           "a switched-off module is not made; no section: config defaults");
+  }
+  expect_throws<config_error>([&] { modules::shard_set<^^di> set(env(R"({"zeta":{"enabled":false}})", &prov)); },
+                              "switching off a module another needs");
+  expect_throws<config_error>([&] { modules::shard_set<^^di> set(env("", nullptr)); }, "a dependency nobody provides");
+  expect_throws<config_error>([&] { modules::shard_set<^^di> set(env(R"({"zeta":{"size":"big"}})", &prov)); },
+                              "a module config that does not parse");
+}
+
 }  // namespace
 
 int main() {
   expect(true, "tasks 8-9: the rules and the scan are static_asserts");
   cbot::app<^^fx> a(std::string("0:test"));  // builds; run() is not called
   expect(a.settings().token == "0:test", "app<Roots...> is a bot");
+  injection();
   return finish();
 }

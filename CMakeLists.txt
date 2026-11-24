@@ -67,6 +67,7 @@ cbot_add(cbot_lib
           src/modules/annotations.cppm
           src/modules/rules.cppm
           src/modules/scan.cppm
+          src/modules/inject.cppm
           src/bot/dispatcher.cppm
           src/testing/fake_bot.cppm
           src/bot/queue.cppm
@@ -108,7 +109,8 @@ cbot_add(cbot_lib
           src/bot/filters.cpp
           src/bot/jobs.cpp
           src/bot/antiflood.cpp
-          src/bot/i18n.cpp)
+          src/bot/i18n.cpp
+          src/modules/inject.cpp)
 
 cbot_add(cbot_lib WHEN windows
   MODULES src/core/win/iocp.cppm

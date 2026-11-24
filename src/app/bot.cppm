@@ -32,6 +32,16 @@ class bot : public router, public bot_base {
 
   const config& settings() const noexcept;
 
+ protected:
+  // Per-shard extension points (cbot::app's modules). Not on the hot path: once per run and shard.
+  struct shard_hooks {
+    std::function<void(std::size_t shards)> prepare;  // before any shard starts
+    // in the shard's thread, storage open, before updates come; `services` is the shard's
+    std::function<task<void>(std::size_t shard, services& s)> start;
+    std::function<task<void>(std::size_t shard)> stop;  // before the shard's storage closes
+  };
+  shard_hooks hooks_;
+
  private:
   struct impl;
   struct shard_parts;
