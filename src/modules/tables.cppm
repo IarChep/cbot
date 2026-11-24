@@ -262,6 +262,47 @@ consteval bool keyed(kind k) { return k == kind::command || k == kind::button ||
 
 export namespace cbot::modules {
 
+using cbot::detail::text_key;
+
+struct texts_report {
+  std::vector<std::string> errors;   // "ru: cat.title: placeholders {0} instead of {0, 1}"
+  std::vector<std::string> missing;  // "de: cat.empty"
+};
+
+// The modules' texts (spec I.2) against the loaded translations: a translation must use the same
+// placeholders as the default text; missing ones are listed apart (a warning, not an error).
+template <auto... Roots>
+texts_report check_texts(const i18n& tr) {
+  texts_report r;
+  auto set = [](const std::optional<std::vector<std::size_t>>& v) {
+    if (!v) return std::string("(not a format string)");
+    std::string s = "{";
+    for (std::size_t i = 0; i < v->size(); ++i) s += (i ? ", " : "") + std::to_string((*v)[i]);
+    return s + "}";
+  };
+  auto langs = tr.languages();
+  template for (constexpr auto m : scan<Roots...>()) {
+    using M = typename[:m:];
+    if constexpr (requires { typename M::texts; }) {
+      using T = typename M::texts;
+      template for (constexpr auto f :
+                    std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+        constexpr std::string_view key = text_key<&[:f:]>();
+        constexpr std::string_view def = T{}.[:f:];
+        auto want = format_arguments(def);
+        auto have = tr.translations(key);
+        for (auto& [lang, text] : have)
+          if (auto got = format_arguments(text); got != want)
+            r.errors.push_back(std::format("{}: {}: placeholders {} instead of {}", lang, key, set(got), set(want)));
+        for (auto& lang : langs)
+          if (std::ranges::none_of(have, [&](auto& h) { return h.first == lang; }))
+            r.missing.push_back(std::format("{}: {}", lang, key));
+      }
+    }
+  }
+  return r;
+}
+
 template <auto... Roots>
 struct tables {
   using set_type = shard_set<Roots...>;

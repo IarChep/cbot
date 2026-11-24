@@ -94,6 +94,18 @@ task<> shop::around(context& c, next n) {
 task<> admin::failed(context& c, std::exception_ptr e) { co_await c.reply("admin failed: " + describe(e)); }
 }  // namespace dm
 
+// ---- task 13: module texts ----
+namespace tx {
+struct [[=cbot::module("cat")]] cat {
+  struct texts {
+    std::string_view title = "Catalog: {} books";
+    std::string_view empty = "Nothing found";
+  };
+  [[=cbot::on::command("cat")]] std::string show(context& c) { return c.tr<&texts::title>(3); }
+  [[=cbot::on::command("none")]] std::string none(context& c) { return c.tr<&texts::empty>(); }
+};
+}  // namespace tx
+
 namespace cyc {
 struct b_mod;
 struct [[=cbot::module("a")]] a_mod {
@@ -320,6 +332,33 @@ void dispatch() {
   expect_throws<std::logic_error>([&] { clash.routes().check_module_clashes(); }, "a module and the simple API with one command");
 }
 
+void texts() {
+  static_assert(modules::text_key<&tx::cat::texts::title>() == "cat.title", modules::text_key<&tx::cat::texts::title>());
+  testing::fake_bot fb;
+  modules::shard_set<^^tx> set(modules::shard_env{.api = &fb.env().api, .db = &fb.db()});
+  fb.routes().use_modules(&modules::tables<^^tx>::rules);
+  i18n tr;
+  tr.add("ru", "cat.title", "Каталог: {} книг");
+  fb.configure([&](services& sv) {
+    sv.modules = &set;
+    sv.texts = &tr;
+  });
+  expect(replied(fb.text("/cat"), "Catalog: 3 books"), "the default text, formatted");
+  expect(replied(fb.text("/none"), "Nothing found"), "a text without arguments");
+  fb.language("ru");
+  expect(replied(fb.text("/cat"), "Каталог: 3 книг"), "a translation by the user's language");
+  expect(replied(fb.text("/none"), "Nothing found"), "no translation: the default");
+
+  auto ok = modules::check_texts<^^tx>(tr);
+  expect(ok.errors.empty() && ok.missing.size() == 1 && ok.missing[0].contains("cat.empty"), "start check: one missing translation");
+  i18n bad;
+  bad.add("ru", "cat.title", "Каталог");  // the placeholder is lost
+  bad.add("de", "cat.empty", "Nichts {}");  // a placeholder too many
+  auto r = modules::check_texts<^^tx>(bad);
+  expect(r.errors.size() == 2 && std::ranges::any_of(r.errors, [](auto& e) { return e.contains("ru") && e.contains("cat.title"); }),
+         "start check: placeholders differ from the default text");
+}
+
 }  // namespace
 
 int main() {
@@ -328,5 +367,6 @@ int main() {
   expect(a.settings().token == "0:test", "app<Roots...> is a bot");
   injection();
   dispatch();
+  texts();
   return finish();
 }

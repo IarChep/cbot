@@ -8,6 +8,8 @@ export module cbot.modules;
 import std;
 import cbot.core;
 import cbot.bot.context;
+import cbot.error;
+import cbot.log;
 export import cbot.app;
 export import cbot.modules.tables;
 
@@ -44,6 +46,17 @@ class app : public bot {
   void install() {
     use_modules(&modules::tables<Roots...>::rules);  // checked first at every stage of rule selection
     hooks_.prepare = [this](std::size_t n) {
+      auto report = modules::check_texts<Roots...>(texts);  // spec I.2: translations against defaults
+      if (!report.errors.empty()) {
+        std::string list;
+        for (auto& e : report.errors) list += "\n  " + e;
+        throw config_error("module texts: translations do not match their default texts:" + list);
+      }
+      if (!report.missing.empty()) {
+        std::string list;
+        for (auto& m : report.missing) list += (list.empty() ? "" : ", ") + m;
+        log::warn("module texts without a translation: {}", list);
+      }
       sets_.clear();
       sets_.resize(n);  // before the shards start: each then touches only its own slot
     };

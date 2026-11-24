@@ -11,6 +11,15 @@ struct range {
   std::int64_t lo, hi;
 };
 
+// Annotation strings point to arrays made by std::define_static_string: an annotation's value must
+// be a constant whose pointers lead to static storage (a pointer to a string literal is rejected).
+struct module_t {
+  const char* name;
+};
+// [[=cbot::module("name")]] on a class: a bot module (spec part C). 1..32 characters of [a-z0-9_],
+// unique in the app.
+consteval module_t module(std::string_view name) { return {std::define_static_string(name)}; }
+
 // A field of a command's argument struct: its line in the usage text and in /help <command>.
 struct help_t {
   const char* text;

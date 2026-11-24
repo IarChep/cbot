@@ -9,16 +9,11 @@ export module cbot.modules.annotations;
 import std;
 import cbot.tg.api;
 import cbot.bot.filters;
+export import cbot.button.annotations;
 
 export namespace cbot {
 
-// Annotation strings point to arrays made by std::define_static_string: an annotation's value must
-// be a constant whose pointers lead to static storage (a pointer to a string literal is rejected).
-struct module_t {
-  const char* name;
-};
-// [[=cbot::module("name")]]: 1..32 characters of [a-z0-9_], unique in the app.
-consteval module_t module(std::string_view name) { return {std::define_static_string(name)}; }
+// (module_t and cbot::module("name") live in cbot.button.annotations: context::tr<P> reads them too)
 
 // [[=cbot::priority(n)]] on a module: its catch-all rules (on::text, on::media, on::update, ...)
 // come before those of lower priorities (default 0); equal priorities go by module name.
