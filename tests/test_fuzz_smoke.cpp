@@ -4,6 +4,13 @@
 import std;
 import cbot.testing;
 import cbot.button;
+import cbot.json;
+import cbot.error;
+import cbot.config;
+import cbot.http.message;
+import cbot.storage.redis;
+import cbot.tg.api;
+import cbot.bot.handler;
 
 using namespace cbot;
 
@@ -108,6 +115,63 @@ std::vector<std::string> button_seeds() {
   return s;
 }
 
+// ---- the other parsers of external data (spec H.4) ----
+
+std::string_view text_of(std::span<const std::byte> in) { return {reinterpret_cast<const char*>(in.data()), in.size()}; }
+
+void fuzz_update(std::span<const std::byte> in) {  // what Telegram sends (polling and webhook)
+  auto u = json::parse<tg::update>(text_of(in));
+  if (u) (void)json::serialize(*u);
+}
+
+void fuzz_http(std::span<const std::byte> in) {  // the webhook server's requests, the client's responses
+  http::request rq;
+  (void)http::parse_request(text_of(in), rq, 1 << 16);
+  http::response rs;
+  (void)http::parse_response(text_of(in), rs, 1 << 16);
+  for (auto [name, value] : http::header_lines(text_of(in))) (void)name.size(), (void)value.size();
+}
+
+void fuzz_resp(std::span<const std::byte> in) {  // Redis replies
+  storage::resp_value v;
+  (void)storage::resp_parse(text_of(in), v);
+}
+
+struct ban_args {
+  std::string who;
+  [[=cbot::range(1, 720)]] std::optional<int> hours;
+  std::optional<std::string> reason;
+};
+void fuzz_args(std::span<const std::byte> in) {  // command arguments typed by users
+  (void)cbot::detail::parse_args<int, double, std::string>(text_of(in));
+  (void)cbot::detail::parse_args<std::int64_t, std::optional<std::uint8_t>>(text_of(in));
+  (void)cbot::detail::parse_struct<ban_args>(text_of(in));
+}
+
+void fuzz_config(std::span<const std::byte> in) {  // config.json, checked and reported, never crashing
+  auto env = [](std::string_view) -> std::optional<std::string> { return std::string("0:token"); };
+  try {
+    (void)parse_config(text_of(in), env);
+  } catch (const config_error&) {
+  }
+}
+
+std::vector<std::string> update_seeds() {
+  return {R"({"update_id":1,"message":{"message_id":2,"date":3,"chat":{"id":4,"type":"private"},"from":{"id":4,"is_bot":false,"first_name":"A"},"text":"/start x"}})",
+          R"({"update_id":5,"callback_query":{"id":"c","from":{"id":4,"is_bot":false,"first_name":"A"},"chat_instance":"i","data":"\u0000\u00ff"}})",
+          R"({"update_id":6,"edited_message":{"message_id":2,"date":3,"chat":{"id":-100,"type":"supergroup","title":"g"},"photo":[{"file_id":"f","file_unique_id":"u","width":1,"height":1}]}})",
+          "{}", "[]", "null"};
+}
+
+int g_ran = 0;
+template <class F>
+void run_target(std::string_view name, std::vector<std::string> seeds, F target) {
+  driver d(std::move(seeds));
+  auto ran = d.run(100'000, target);
+  g_ran += int(ran);
+  expect(ran == 100'000, std::format("{}: 100000 inputs", name));
+}
+
 }  // namespace
 
 int main() {
@@ -117,5 +181,17 @@ int main() {
   expect(ran == 100'000 && g_broken == 0 && g_decoded > 100,
          std::format("fuzz_button: {} inputs, {} decoded, {} not re-encoded alike", ran, g_decoded, g_broken));
   std::println("fuzz_button: {} inputs, {} decoded", ran, g_decoded);
+  run_target("fuzz_update", update_seeds(), fuzz_update);
+  run_target("fuzz_http",
+             {"POST /hook HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nX-Telegram-Bot-Api-Secret-Token: s\r\n\r\n{}",
+              "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+              "HTTP/1.1 429 Too Many\r\nContent-Length: 0\r\n\r\n", "GET / HTTP/1.0\r\n\r\n"},
+             fuzz_http);
+  run_target("fuzz_resp", {"+OK\r\n", "$3\r\nabc\r\n", "*2\r\n:1\r\n$-1\r\n", "-ERR x\r\n", "*1\r\n*1\r\n:5\r\n"}, fuzz_resp);
+  run_target("fuzz_args", {"1 2.5 rest of line", "-9223372036854775808 255", "@bob 24 spam", "", "  x  "}, fuzz_args);
+  run_target("fuzz_config",
+             {R"({"token":"t","threads":4,"storage":"memory","modules":{"a":{"enabled":false}}})", R"({"threads":"auto"})",
+              R"({"callback_alphabet":"utf8","handler_timeout_s":5})", "{"},
+             fuzz_config);
   return finish();
 }
