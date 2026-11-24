@@ -66,6 +66,7 @@ cbot_add(cbot_lib
           src/bot/router.cppm
           src/modules/annotations.cppm
           src/modules/rules.cppm
+          src/modules/scan.cppm
           src/bot/dispatcher.cppm
           src/testing/fake_bot.cppm
           src/bot/queue.cppm
@@ -77,6 +78,7 @@ cbot_add(cbot_lib
           src/bot/update_info.cppm
           src/app/config.cppm
           src/app/bot.cppm
+          src/modules/app.cppm
           src/cbot.cppm
   SOURCES src/core/task.cpp
           src/core/loop.cpp
@@ -162,7 +164,7 @@ cbot_add(cbot_lib WHEN tls:wolfssl  MODULES src/tls/wolfssl.cppm)
 
 # --- test helpers (also used by bots' tests: `import cbot.testing;`) ---
 add_library(cbot_testing STATIC EXCLUDE_FROM_ALL)
-cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/kv_checks.cppm
+cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/kv_checks.cppm tests/mod_fixture.cppm
                       SOURCES tests/kv_checks.cpp LIBS cbot_lib)
 cbot_warnings(cbot_testing)
 

@@ -47,7 +47,7 @@ consteval std::vector<info> guards_of(info m) {
 
 consteval kind kind_of(info a) {
   auto t = plain(std::meta::type_of(a));
-  if (is_spec_of(t, ^^cbot::on::command_t)) return kind::command;
+  if (t == ^^cbot::on::command_t) return kind::command;
   if (is_spec_of(t, ^^cbot::on::state_t)) return kind::state;
   if (is_spec_of(t, ^^cbot::on::update_t)) return kind::update;
   if (t == ^^cbot::on::button_t) return kind::button;
@@ -116,16 +116,14 @@ consteval bool good_guard(info g) {
 
 export namespace cbot::modules {
 
-// The module's name ("" if M is not marked [[=cbot::module("name")]]).
+// The name of a module class ("" if it is not marked [[=cbot::module("name")]]).
+consteval std::string_view module_name_of(std::meta::info cls) {
+  auto a = std::meta::annotations_of_with_type(cls, ^^cbot::module_t);
+  return a.empty() ? std::string_view() : std::string_view(std::meta::extract<cbot::module_t>(a[0]).name);
+}
 template <class M>
 consteval std::string_view module_name() {
-  template for (constexpr auto a : std::define_static_array(std::meta::annotations_of(^^M))) {
-    if constexpr (detail::is_spec_of(std::meta::type_of(a), ^^cbot::module_t)) {
-      using A = [:detail::plain(std::meta::type_of(a)):];
-      return std::define_static_string(std::meta::extract<A>(a).name.view());
-    }
-  }
-  return "";
+  return module_name_of(^^M);
 }
 
 template <class M>

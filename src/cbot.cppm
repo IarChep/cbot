@@ -16,7 +16,7 @@ export import cbot.bot.router;  // context, filters (F, predicate), handlers
 export import cbot.bot.antiflood;
 export import cbot.bot.jobs;
 export import cbot.bot.i18n;
-export import cbot.modules.rules;  // bot modules: [[=cbot::module]], cbot::on::*, guard, priority
+export import cbot.modules;  // bot modules (cbot::app<^^ns>): [[=cbot::module]], cbot::on::*, guard, priority
 export import cbot.button;  // typed button data: range, max_len, button_id, signed_button, ...
 
 export namespace cbot {

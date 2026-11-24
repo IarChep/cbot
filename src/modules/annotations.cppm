@@ -5,7 +5,6 @@
 //     [[=cbot::on::button]]                              cbot::task<> show(cbot::context& c, open_book b);
 //     [[=cbot::on::command("ban"), =cbot::guard<&is_admin>{}]] cbot::task<> ban(cbot::context& c, std::string who);
 //   };
-// Strings live in fixed_string<N>: an annotation's value must be structural (a const char* is not).
 export module cbot.modules.annotations;
 import std;
 import cbot.tg.api;
@@ -13,22 +12,13 @@ import cbot.bot.filters;
 
 export namespace cbot {
 
-template <std::size_t N>
-struct fixed_string {
-  char v[N]{};
-  consteval fixed_string(const char (&s)[N]) { std::copy_n(s, N, v); }
-  constexpr std::string_view view() const noexcept { return {v, N - 1}; }
-};
-
-template <std::size_t N>
+// Annotation strings point to arrays made by std::define_static_string: an annotation's value must
+// be a constant whose pointers lead to static storage (a pointer to a string literal is rejected).
 struct module_t {
-  fixed_string<N> name;
+  const char* name;
 };
 // [[=cbot::module("name")]]: 1..32 characters of [a-z0-9_], unique in the app.
-template <std::size_t N>
-consteval module_t<N> module(const char (&name)[N]) {
-  return {name};
-}
+consteval module_t module(std::string_view name) { return {std::define_static_string(name)}; }
 
 // [[=cbot::priority(n)]] on a module: its catch-all rules (on::text, on::media, on::update, ...)
 // come before those of lower priorities (default 0); equal priorities go by module name.
@@ -55,18 +45,12 @@ consteval timeout_t timeout(std::chrono::milliseconds d) { return {d.count()}; }
 
 export namespace cbot::on {
 
-template <std::size_t N, std::size_t M>
 struct command_t {
-  fixed_string<N> name;
-  fixed_string<M> description;  // "" = not in the Telegram command menu
+  const char* name;
+  const char* description;  // "" = not in the Telegram command menu
 };
-template <std::size_t N>
-consteval command_t<N, 1> command(const char (&name)[N]) {
-  return {name, ""};
-}
-template <std::size_t N, std::size_t M>
-consteval command_t<N, M> command(const char (&name)[N], const char (&description)[M]) {
-  return {name, description};
+consteval command_t command(std::string_view name, std::string_view description = "") {
+  return {std::define_static_string(name), std::define_static_string(description)};
 }
 
 struct button_t {};

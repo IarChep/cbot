@@ -2,6 +2,7 @@
 import std;
 import cbot.testing;
 import cbot;
+import cbot.test.modfix;
 
 using namespace cbot;
 
@@ -115,9 +116,31 @@ static_assert(contains(modules::rules_error<bad_middleware>(), "(context&, next)
 static_assert(contains(modules::rules_error<bad_guard>(), "guard"));
 static_assert(!modules::valid_module<bad_button> && modules::valid_module<good>);
 
+// ---- task 9: scan ----
+
+consteval std::string names(std::span<const std::meta::info> ms) {
+  std::string out;
+  for (auto m : ms) out += std::string(out.empty() ? "" : ",") + std::string(modules::module_name_of(m));
+  return out;
+}
+static_assert(names(modules::scan<^^fx>()) == "aaa_first,admin,notes", "priority first, then names; disabled left out");
+static_assert(names(modules::scan<^^fx::admin, ^^fx::notes>()) == "admin,notes", "a namespace and a class as roots");
+static_assert(modules::scan_error<^^fx>().empty());
+static_assert(contains(modules::scan_error<^^fx, ^^fx2>(), "fx::notes") && contains(modules::scan_error<^^fx, ^^fx2>(), "fx2::dup"),
+              "two modules named notes: both named in the error");
+static_assert(contains(modules::scan_error<^^fx, cbot::expect_modules(2)>(), "expected 2 modules, found 3: aaa_first, admin, notes"));
+static_assert(modules::scan_error<^^fx, cbot::expect_modules(3)>().empty());
+static_assert(contains(modules::scan_error<^^::>(), "global namespace"));
+static_assert(contains(modules::scan_error<^^fx::plain_helper>(), "not a module"));
+static_assert(modules::scan_error<^^fx::early>().empty(), "one class as the only root");
+static_assert(modules::app_error<^^fx>().empty());
+static_assert(std::derived_from<cbot::app<^^fx>, cbot::bot> && cbot::app<^^fx>::module_list.size() == 3);
+
 }  // namespace
 
 int main() {
-  expect(true, "task 8: the rules are static_asserts");
+  expect(true, "tasks 8-9: the rules and the scan are static_asserts");
+  cbot::app<^^fx> a(std::string("0:test"));  // builds; run() is not called
+  expect(a.settings().token == "0:test", "app<Roots...> is a bot");
   return finish();
 }
