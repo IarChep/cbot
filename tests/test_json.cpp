@@ -68,7 +68,23 @@ struct with_id {
   std::vector<std::vector<std::string>> grid;
 };
 
+struct with_map {
+  std::map<std::string, int> counts;
+  std::variant<std::string, std::map<std::string, std::string>> storage = std::string("memory");
+};
+
 int main() {
+  {  // std::map<std::string, V> is a JSON object; a variant of a string and a map takes either
+    auto m = cbot::json::parse<with_map>(R"({"counts":{"a":1,"b":2},"storage":{"default":"memory","cache":"redis://h"}})");
+    expect(m && m->counts.size() == 2 && m->counts.at("b") == 2, std::format("map: parsed {}", m ? "" : m.error()));
+    expect(m && std::get<1>(m->storage).at("cache") == "redis://h", "variant: the object alternative");
+    expect(m && cbot::json::serialize(*m) == R"({"counts":{"a":1,"b":2},"storage":{"cache":"redis://h","default":"memory"}})",
+           std::format("map: written back {}", m ? cbot::json::serialize(*m) : ""));
+    auto s = cbot::json::parse<with_map>(R"({"counts":{},"storage":"sqlite:x.db"})");
+    expect(s && std::get<0>(s->storage) == "sqlite:x.db", "variant: the string alternative");
+    auto bad = cbot::json::parse<with_map>(R"({"counts":{"a":1,"b":"x"}})");
+    expect(!bad && bad.error() == "counts.b: expected integer", std::format("map: error path '{}'", bad ? "" : bad.error()));
+  }
   {
     using namespace cbot::json;
     static_assert(enum_name(color::red) == "red");

@@ -10,7 +10,8 @@ import cbot.boxed;
 // JSON <-> C++ structs via C++26 static reflection. Rules:
 //  * key = member name; a trailing '_' is dropped (`from_` <-> "from")
 //  * bool, integers (range-checked), floating point, std::string, enums (enumerator name),
-//    nested structs, std::vector, std::optional / std::shared_ptr (absent or null = empty;
+//    nested structs, std::vector, std::map<std::string, V> (an object), std::optional /
+//    cbot::boxed / std::shared_ptr (absent or null = empty;
 //    empty ones are not written), raw_json (subtree kept as text)
 //  * std::variant: an object goes to the alternative whose `static constexpr std::string_view
 //    json_type` matches its "type" key (or the key named by `json_tag`, e.g. "status"); anything
@@ -92,6 +93,8 @@ template <class T> inline constexpr bool is_boxed = false;
 template <class T> inline constexpr bool is_boxed<cbot::boxed<T>> = true;
 template <class T> inline constexpr bool is_vector = false;
 template <class T> inline constexpr bool is_vector<std::vector<T>> = true;
+template <class T> inline constexpr bool is_map = false;
+template <class V> inline constexpr bool is_map<std::map<std::string, V>> = true;  // a JSON object
 template <class T> inline constexpr bool is_variant = false;
 template <class... A> inline constexpr bool is_variant<std::variant<A...>> = true;
 
@@ -142,6 +145,8 @@ consteval bool check_serializable() {
     return true;
   else if constexpr (is_optional<T> || is_vector<T> || is_boxed<T>)
     return check_serializable<typename T::value_type>();
+  else if constexpr (is_map<T>)
+    return check_serializable<typename T::mapped_type>();
   else if constexpr (is_shared<T>)
     return check_serializable<std::remove_const_t<typename T::element_type>>();
   else if constexpr (is_variant<T>)
@@ -298,6 +303,21 @@ void read(yyjson_val* v, T& out, std::string& path) {
     auto p = std::make_shared<std::remove_const_t<typename T::element_type>>();
     read(v, *p, path);
     out = std::move(p);
+  } else if constexpr (is_map<T>) {
+    if (!yyjson_is_obj(v)) fail(path, "expected object");
+    out.clear();
+    std::size_t idx, max;
+    yyjson_val *key, *item;
+    yyjson_obj_foreach(v, idx, max, key, item) {
+      std::string k(yyjson_get_str(key), yyjson_get_len(key));
+      auto mark = path.size();
+      if (!path.empty()) path += '.';
+      path += k;
+      typename T::mapped_type x{};
+      read(item, x, path);
+      out.insert_or_assign(std::move(k), std::move(x));
+      path.resize(mark);
+    }
   } else if constexpr (is_vector<T>) {
     if (!yyjson_is_arr(v)) fail(path, "expected array");
     out.clear();
@@ -367,6 +387,10 @@ yyjson_mut_val* write(yyjson_mut_doc* d, const T& v) {
     return yyjson_mut_strn(d, name.data(), name.size());  // static storage: no copy needed
   } else if constexpr (nullable<T>) {
     return v ? write(d, *v) : yyjson_mut_null(d);
+  } else if constexpr (is_map<T>) {
+    auto* obj = yyjson_mut_obj(d);
+    for (const auto& [k, x] : v) yyjson_mut_obj_add(obj, yyjson_mut_strncpy(d, k.data(), k.size()), write(d, x));
+    return obj;
   } else if constexpr (is_vector<T>) {
     auto* arr = yyjson_mut_arr(d);
     for (const auto& x : v) yyjson_mut_arr_append(arr, write(d, x));
