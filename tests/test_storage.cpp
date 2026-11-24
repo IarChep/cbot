@@ -294,7 +294,7 @@ void pool_tests() {
     loop.run([&]() -> task<void> {
       co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
         sc.spawn([](storage::sql_store& d) -> task<void> { co_await d.query("wait"); }(*db));
-        co_await yield();
+        while (running == 0) co_await yield();  // stop it once the statement is in flight
         sc.request_stop();
       }));
       co_await db->query("next");
