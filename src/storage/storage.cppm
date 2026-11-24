@@ -81,12 +81,15 @@ class sql_database {
   virtual ~sql_database() = default;
   virtual sql_dialect dialect() const noexcept = 0;
   virtual task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) = 0;
-  // Statements sent together (Postgres pipeline mode; others one after another by default), results
-  // in order. A failing statement throws storage_error naming it ("statement 2: ..."); the ones
-  // after it do not run. Not a transaction: the ones before it stay applied.
+  // Statements sent together (Postgres: pipeline mode, no wait for each answer), results in order.
+  // All or nothing: a failing statement throws storage_error naming it ("statement 2: ...") and none
+  // of them stays applied. The default runs them one by one inside transaction().
   virtual task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements);
   // Runs `body` in a transaction: committed if it returns, rolled back (and rethrown) if it throws.
   virtual task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) = 0;
 };
+
+// Runs statements one by one on `db` (already inside a transaction), naming a failing one.
+task<std::vector<sql_result>> run_statements(sql_database& db, std::vector<sql_statement> statements);
 
 }  // namespace cbot::storage

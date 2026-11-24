@@ -35,6 +35,9 @@ struct sql_store::tx_view final : sql_database, kv_store {
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
     return s.run(c, std::move(sql), std::move(params));
   }
+  task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
+    return run_statements(*this, std::move(statements));  // already inside the transaction
+  }
   task<void> transaction(std::move_only_function<task<void>(sql_database&)>) override {
     throw storage_error("nested transactions are not supported");
   }
@@ -102,6 +105,40 @@ task<sql_store::lease> sql_store::acquire() {
     pool_[i].broken = false;
   }
   co_return l;
+}
+
+task<std::vector<sql_result>> sql_backend::pipeline(std::vector<sql_statement> statements) {
+  co_await exec("BEGIN", {});
+  std::exception_ptr failed;
+  std::vector<sql_result> out;
+  try {
+    for (std::size_t i = 0; i < statements.size(); ++i) {
+      try {
+        out.push_back(co_await exec(std::move(statements[i].sql), std::move(statements[i].params)));
+      } catch (const storage_error& e) {
+        throw storage_error(std::format("statement {}: {}", i + 1, e.what()));
+      }
+    }
+  } catch (...) {
+    failed = std::current_exception();
+  }
+  co_await exec(failed ? "ROLLBACK" : "COMMIT", {});
+  if (failed) std::rethrow_exception(failed);
+  co_return out;
+}
+
+task<std::vector<sql_result>> sql_store::pipeline(std::vector<sql_statement> statements) {
+  auto l = co_await acquire();
+  auto& c = l.c();
+  c.running = true;
+  try {
+    auto r = co_await c.b->pipeline(std::move(statements));
+    c.running = false;
+    co_return r;
+  } catch (...) {
+    c.running = false;
+    throw;
+  }
 }
 
 task<sql_result> sql_store::run(conn& c, std::string sql, std::vector<sql_value> params) {

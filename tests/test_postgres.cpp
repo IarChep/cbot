@@ -6,6 +6,7 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
 import cbot.storage.postgres;
+import cbot.storage.open;
 import cbot.testing;
 import cbot.testing.kv;
 
@@ -82,6 +83,54 @@ constexpr std::string_view null_dev = "/dev/null";
 constexpr bool own_socket_dir = true;  // the distro's /run/postgresql belongs to the system server
 #endif
 
+// Native driver (plan 4c, task 7): a pool, pipeline mode, a server restart, a stopped statement.
+cbot::task<void> native_suite(std::string conninfo, std::string dir) {
+  using namespace std::chrono_literals;
+  auto db = co_await storage::open_postgres(conninfo, 4);
+  {  // four connections: four pg_sleep(0.2) at once take ~0.2 s, not 0.8
+    auto t0 = cbot::now();
+    std::vector<task<storage::sql_result>> four;
+    for (int i = 0; i < 4; ++i) four.push_back(db->query("SELECT pg_sleep(0.2)"));
+    co_await cbot::when_all(std::move(four));
+    auto took = cbot::now() - t0;
+    expect(took < 500ms, std::format("pool=4: 4 statements in parallel ({} ms)",
+                                     std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+  }
+  {  // a pipeline of 100: one result per statement
+    co_await db->query("DROP TABLE IF EXISTS pl");
+    co_await db->query("CREATE TABLE pl(a BIGINT)");
+    std::vector<storage::sql_statement> st;
+    for (int i = 0; i < 100; ++i) st.push_back({"INSERT INTO pl VALUES(?)", {std::int64_t{i}}});
+    auto r = co_await db->pipeline(std::move(st));
+    auto cnt = co_await db->query("SELECT count(*) FROM pl");
+    expect(r.size() == 100 && cnt.rows[0][0] == sql_value{std::int64_t{100}}, "pipeline: 100 statements, 100 results");
+  }
+  {  // Review Focus 2: a statement stopped half-way; the next one on the pool works
+    co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
+      for (int i = 0; i < 4; ++i)
+        sc.spawn([](storage::sql_store& d) -> task<void> { co_await d.query("SELECT pg_sleep(5)"); }(*db));
+      co_await cbot::sleep(100ms);
+      sc.request_stop();
+    }));
+    auto t0 = cbot::now();
+    auto one = co_await db->query("SELECT 1");
+    expect(one.rows.size() == 1 && cbot::now() - t0 < 2s, "a stopped statement: the next one runs at once");
+  }
+  {  // Review Focus 1: the server restarts; a statement fails once, then the connection comes back
+    run(std::format("pg_ctl -D \"{}\" -m fast -w restart > {} 2>&1", dir, null_dev));
+    int failed = 0;
+    for (int i = 0; i < 4; ++i) {  // every connection of the pool saw the restart
+      try {
+        co_await db->query("SELECT 1");
+      } catch (const storage_error&) {
+        ++failed;
+      }
+    }
+    auto ok = co_await db->query("SELECT 2");
+    expect(ok.rows.size() == 1 && failed <= 4, std::format("restart: {} failed, then it works", failed));
+  }
+}
+
 int main() {
   if (run(std::format("initdb --version > {} 2>&1", null_dev)) != 0) {
     std::println("initdb not found: skipping");
@@ -107,6 +156,10 @@ int main() {
       loop.run(check_store(*db, "postgres"));
       expect(db->dialect() == storage::sql_dialect::postgres, "postgres: dialect");
       loop.run(sql_suite(*db));
+      loop.run(native_suite("host=127.0.0.1 port=54329 user=postgres dbname=postgres", dir));
+      // the registry: postgres:// URL with ?pool (not passed on to libpq)
+      auto viaurl = loop.run(storage::open_storage("postgres://postgres@127.0.0.1:54329/postgres?pool=2"));
+      expect(loop.run(viaurl.query<int>("SELECT 7")).at(0) == 7, "open_storage(postgres://...?pool=2)");
     } catch (const std::exception& e) {
       expect(false, std::format("unexpected: {}", e.what()));
     }

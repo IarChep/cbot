@@ -117,8 +117,8 @@ cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name) {
       what = e.what();
     }
     auto cnt = co_await db.query("SELECT count(*) FROM pipe_t");
-    expect(what.contains("statement 2") && cnt.rows.at(0).at(0) == sql_value{std::int64_t{3}},
-           name + " pipeline: the failing statement is named, later ones do not run: " + what);
+    expect(what.contains("statement 2") && cnt.rows.at(0).at(0) == sql_value{std::int64_t{2}},
+           name + " pipeline: all or nothing, the failing statement named: " + what);
     co_await db.query("DROP TABLE pipe_t");
   }
   co_await db.query("CREATE TABLE tx_t(a INTEGER)");

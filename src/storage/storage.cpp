@@ -32,18 +32,24 @@ task<bool> kv_store::compare_and_set(std::string, std::uint64_t, std::string, st
   co_return false;
 }
 
-task<std::vector<sql_result>> sql_database::pipeline(std::vector<sql_statement> statements) {
+task<std::vector<sql_result>> run_statements(sql_database& db, std::vector<sql_statement> statements) {
   std::vector<sql_result> out;
   out.reserve(statements.size());
   for (std::size_t i = 0; i < statements.size(); ++i) {
     std::exception_ptr failed;
     try {
-      out.push_back(co_await query(std::move(statements[i].sql), std::move(statements[i].params)));
+      out.push_back(co_await db.query(std::move(statements[i].sql), std::move(statements[i].params)));
     } catch (const storage_error& e) {
       failed = std::make_exception_ptr(storage_error(std::format("statement {}: {}", i + 1, e.what())));
     }
     if (failed) std::rethrow_exception(failed);
   }
+  co_return out;
+}
+
+task<std::vector<sql_result>> sql_database::pipeline(std::vector<sql_statement> statements) {
+  std::vector<sql_result> out;
+  co_await transaction([&](sql_database& tx) -> task<void> { out = co_await run_statements(tx, std::move(statements)); });
   co_return out;
 }
 

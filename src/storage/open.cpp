@@ -69,7 +69,14 @@ registry& schemes() {
     out.factories["sqlite"] = both([](const url& u) { return open_sqlite(u.path); });
 #endif
 #ifdef CBOT_WITH_POSTGRES
-    out.factories["postgres"] = out.factories["postgresql"] = both([](const url& u) { return open_postgres(u.text); });
+    out.factories["postgres"] = out.factories["postgresql"] = both([](const url& u) {
+      std::size_t pool = 1;
+      if (auto it = u.query.find("pool"); it != u.query.end()) {
+        auto [p, ec] = std::from_chars(it->second.data(), it->second.data() + it->second.size(), pool);
+        if (ec != std::errc() || pool == 0 || pool > 256) throw config_error("storage URL: pool must be 1..256");
+      }
+      return open_postgres(u.text, pool);
+    });
 #endif
     out.factories["redis"] = [](const url& u) -> task<provider> {
       co_return provider{.kv = open_redis(parse_redis_url(u.text))};

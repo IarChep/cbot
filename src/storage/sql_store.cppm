@@ -20,6 +20,8 @@ class sql_backend {
   // Back to a clean idle state with no open transaction, after a statement was stopped half-way:
   // reconnect (a network driver), or roll back an open transaction (SQLite).
   virtual task<void> reset() = 0;
+  // All or nothing (sql_database::pipeline); the default: BEGIN, each statement, COMMIT.
+  virtual task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements);
 };
 
 // SQL database + KV store (table cbot_kv) over a pool of connections (`?pool=N`; one by default).
@@ -43,6 +45,7 @@ class sql_store final : public sql_database, public kv_store {
 
   sql_dialect dialect() const noexcept override { return pool_.front().b->dialect(); }
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
+  task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override;
   task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) override;
 
   task<std::optional<std::string>> get(std::string key, kv_opts o = {}) override;

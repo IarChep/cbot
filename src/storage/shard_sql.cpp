@@ -66,6 +66,9 @@ class shard0_sql final : public sql_database {
     std::uint64_t id;
     tx_view(shard0_sql& owner, std::uint64_t i) : s(owner), id(i) {}
     sql_dialect dialect() const noexcept override { return s.dialect(); }
+    task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
+      return run_statements(*this, std::move(statements));  // already inside the transaction
+    }
     task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
       co_return co_await on_shard(
           0,
