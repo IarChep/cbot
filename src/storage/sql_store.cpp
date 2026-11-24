@@ -17,6 +17,12 @@ std::int64_t unix_now() {
 
 constexpr std::string_view live = "(expires_at IS NULL OR expires_at > ?)";
 
+// The version a write gives a key (kv_store::next_version): the inserted row carries
+// next_version(0), an existing one max(its version + 1, that).
+std::int64_t version_now() { return std::int64_t(next_version(0)); }
+constexpr std::string_view bump_version =
+    "version = CASE WHEN cbot_kv.version + 1 > excluded.version THEN cbot_kv.version + 1 ELSE excluded.version END";
+
 }  // namespace
 
 // Statements inside transaction(): the transaction already holds the lease.
@@ -40,6 +46,14 @@ struct sql_store::tx_view final : sql_database, kv_store {
   }
   task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts = {}) override {
     return s.kv_incr(std::move(key), by);
+  }
+  std::uint32_t capabilities() const noexcept override { return s.capabilities(); }
+  task<std::optional<versioned>> get_versioned(std::string key, kv_opts = {}) override {
+    return s.kv_get_versioned(std::move(key));
+  }
+  task<bool> compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl = {},
+                             kv_opts = {}) override {
+    return s.kv_compare_and_set(std::move(key), expected, std::move(json), ttl);
   }
 };
 
@@ -68,6 +82,7 @@ task<void> sql_store::init() {
     if (backend_->is_postgres()) {
       co_await run("CREATE TABLE IF NOT EXISTS cbot_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)", {});
       co_await run("ALTER TABLE cbot_kv ADD COLUMN IF NOT EXISTS expires_at BIGINT", {});
+      co_await run("ALTER TABLE cbot_kv ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1", {});
     } else {
       // phase-2 databases keep KV in table `kv`
       auto t = co_await run("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('kv', 'cbot_kv')", {});
@@ -79,6 +94,8 @@ task<void> sql_store::init() {
       co_await run("CREATE TABLE IF NOT EXISTS cbot_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)", {});
       auto col = co_await run("SELECT 1 FROM pragma_table_info('cbot_kv') WHERE name = 'expires_at'", {});
       if (col.rows.empty()) co_await run("ALTER TABLE cbot_kv ADD COLUMN expires_at BIGINT", {});
+      auto ver = co_await run("SELECT 1 FROM pragma_table_info('cbot_kv') WHERE name = 'version'", {});
+      if (ver.rows.empty()) co_await run("ALTER TABLE cbot_kv ADD COLUMN version BIGINT NOT NULL DEFAULT 1", {});
     }
   }
   if (shard_id() == 0) tasks_.spawn(purge_loop());  // several shards open one file: one purge is enough
@@ -201,6 +218,15 @@ task<std::int64_t> sql_store::incr(std::string key, std::int64_t by, kv_opts) {
   auto l = co_await acquire();
   co_return co_await kv_incr(std::move(key), by);
 }
+task<std::optional<versioned>> sql_store::get_versioned(std::string key, kv_opts) {
+  auto l = co_await acquire();
+  co_return co_await kv_get_versioned(std::move(key));
+}
+task<bool> sql_store::compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl,
+                                      kv_opts) {
+  auto l = co_await acquire();
+  co_return co_await kv_compare_and_set(std::move(key), expected, std::move(json), ttl);
+}
 
 task<std::optional<std::string>> sql_store::kv_get(std::string key) {
   auto r = co_await run(std::format("SELECT value FROM cbot_kv WHERE key = ? AND {}", live), {std::move(key), unix_now()});
@@ -210,10 +236,10 @@ task<std::optional<std::string>> sql_store::kv_get(std::string key) {
 
 task<void> sql_store::kv_set(std::string key, std::string json, std::chrono::seconds ttl) {
   sql_value expires = ttl.count() > 0 ? sql_value(unix_now() + std::int64_t(ttl.count()) * 1000) : sql_value();
-  co_await run(
-      "INSERT INTO cbot_kv(key, value, expires_at) VALUES(?, ?, ?) "
-      "ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at",
-      {std::move(key), std::move(json), std::move(expires)});
+  co_await run(std::format("INSERT INTO cbot_kv(key, value, expires_at, version) VALUES(?, ?, ?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, {}",
+                           bump_version),
+               {std::move(key), std::move(json), std::move(expires), version_now()});
 }
 
 task<bool> sql_store::kv_remove(std::string key) {
@@ -242,18 +268,45 @@ task<std::int64_t> sql_store::kv_incr(std::string key, std::int64_t by) {
   std::string_view num = backend_->is_postgres() ? "BIGINT" : "INTEGER";
   auto now = unix_now();
   auto sql = std::format(
-      "INSERT INTO cbot_kv(key, value, expires_at) VALUES(?, ?, NULL) ON CONFLICT(key) DO UPDATE SET "
+      "INSERT INTO cbot_kv(key, value, expires_at, version) VALUES(?, ?, NULL, ?) ON CONFLICT(key) DO UPDATE SET "
       "value = CAST(CASE WHEN cbot_kv.expires_at <= ? THEN 0 ELSE CAST(cbot_kv.value AS {0}) END + ? AS TEXT), "
-      "expires_at = CASE WHEN cbot_kv.expires_at <= ? THEN NULL ELSE cbot_kv.expires_at END "
+      "expires_at = CASE WHEN cbot_kv.expires_at <= ? THEN NULL ELSE cbot_kv.expires_at END, {1} "
       "WHERE cbot_kv.expires_at <= ? OR CAST(CAST(cbot_kv.value AS {0}) AS TEXT) = cbot_kv.value RETURNING value",
-      num);
-  std::vector<sql_value> params{key, std::to_string(by), now, by, now, now};
+      num, bump_version);
+  std::vector<sql_value> params{key, std::to_string(by), version_now(), now, by, now, now};
   auto r = co_await run(std::move(sql), std::move(params));
   if (r.rows.empty()) throw storage_error(std::format("kv '{}': incr on a value that is not an integer", key));
   auto& text = std::get<std::string>(r.rows[0][0]);
   std::int64_t n = 0;
   std::from_chars(text.data(), text.data() + text.size(), n);
   co_return n;
+}
+
+task<std::optional<versioned>> sql_store::kv_get_versioned(std::string key) {
+  auto r = co_await run(std::format("SELECT value, version FROM cbot_kv WHERE key = ? AND {}", live), {std::move(key), unix_now()});
+  if (r.rows.empty()) co_return std::nullopt;
+  co_return versioned{std::get<std::string>(r.rows[0][0]), std::uint64_t(std::get<std::int64_t>(r.rows[0][1]))};
+}
+
+task<bool> sql_store::kv_compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl) {
+  auto now = unix_now();
+  sql_value expires = ttl.count() > 0 ? sql_value(now + std::int64_t(ttl.count()) * 1000) : sql_value();
+  sql_result r;
+  if (expected == 0) {  // create, or replace an expired row
+    r = co_await run(std::format("INSERT INTO cbot_kv(key, value, expires_at, version) VALUES(?, ?, ?, ?) "
+                                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, {} "
+                                 "WHERE cbot_kv.expires_at IS NOT NULL AND cbot_kv.expires_at <= ?",
+                                 bump_version),
+                     {std::move(key), std::move(json), std::move(expires), version_now(), now});
+  } else {
+    auto v = version_now();
+    r = co_await run(std::format("UPDATE cbot_kv SET value = ?, expires_at = ?, "
+                                 "version = CASE WHEN version + 1 > ? THEN version + 1 ELSE ? END "
+                                 "WHERE key = ? AND version = ? AND {}",
+                                 live),
+                     {std::move(json), std::move(expires), v, v, std::move(key), std::int64_t(expected), now});
+  }
+  co_return r.affected == 1;
 }
 
 }  // namespace cbot::storage

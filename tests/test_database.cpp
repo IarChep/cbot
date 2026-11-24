@@ -122,6 +122,14 @@ int main() {
          "memory: SQL -> storage_error");
   loop.run(mem.set("m", stats{4}));
   expect(loop.run(mem.get<stats>("m"))->n == 4, "memory: KV works");
+  {  // typed versions and batches
+    auto v = loop.run(mem.get_versioned<stats>("m"));
+    expect(v && v->value.n == 4 && v->version > 0, "get_versioned<T>");
+    expect(loop.run(mem.compare_and_set("m", v->version, stats{5})) && !loop.run(mem.compare_and_set("m", v->version, stats{6})),
+           "compare_and_set<T>: once per version");
+    auto many = loop.run(mem.get_many<stats>({"m", "nope"}));
+    expect(many.size() == 2 && many[0]->n == 5 && !many[1], "get_many<T>");
+  }
 
   // --- open_storage(url) ---
   auto opened = loop.run(storage::open_storage("memory"));

@@ -16,9 +16,20 @@ class memory_partition {
   }
   void set(std::string key, std::string json, std::chrono::seconds ttl) {
     ops.fetch_add(1, std::memory_order_relaxed);
-    if (++writes_ % 1024 == 0) std::erase_if(data_, [now = cbot::now()](auto& kv) { return kv.second.expires <= now; });
-    auto expires = ttl.count() > 0 ? cbot::now() + ttl : clock::time_point::max();
-    data_.insert_or_assign(std::move(key), entry{std::move(json), expires});
+    auto* e = find(key);  // before `key` is moved
+    write(std::move(key), std::move(json), ttl, e);
+  }
+  std::optional<versioned> get_versioned(std::string key) {
+    ops.fetch_add(1, std::memory_order_relaxed);
+    auto* e = find(key);
+    return e ? std::optional(versioned{e->value, e->version}) : std::nullopt;
+  }
+  bool compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl) {
+    ops.fetch_add(1, std::memory_order_relaxed);
+    auto* e = find(key);
+    if ((e ? e->version : 0) != expected) return false;
+    write(std::move(key), std::move(json), ttl, e);
+    return true;
   }
   bool remove(std::string key) {
     ops.fetch_add(1, std::memory_order_relaxed);
@@ -45,7 +56,8 @@ class memory_partition {
     }
     n += by;
     auto expires = e ? e->expires : clock::time_point::max();
-    data_.insert_or_assign(std::move(key), entry{std::to_string(n), expires});
+    auto version = bump(e);
+    data_.insert_or_assign(std::move(key), entry{std::to_string(n), expires, version});
     return n;
   }
 
@@ -55,7 +67,20 @@ class memory_partition {
   struct entry {
     std::string value;
     clock::time_point expires;
+    std::uint64_t version = 0;
   };
+  // A new version, above every version this partition handed out: many writes within one µs may run
+  // ahead of the clock, and a key deleted then written again must still get a newer one.
+  std::uint64_t bump(const entry* e) {
+    high_ = std::max(next_version(e ? e->version : 0), high_ + 1);
+    return high_;
+  }
+  void write(std::string key, std::string json, std::chrono::seconds ttl, const entry* old) {
+    if (++writes_ % 1024 == 0) std::erase_if(data_, [now = cbot::now()](auto& kv) { return kv.second.expires <= now; });
+    auto expires = ttl.count() > 0 ? cbot::now() + ttl : clock::time_point::max();
+    auto version = bump(old);
+    data_.insert_or_assign(std::move(key), entry{std::move(json), expires, version});
+  }
   // expired entries are dropped when touched, and swept every 1024 writes
   entry* find(const std::string& key) {
     auto it = data_.find(key);
@@ -69,14 +94,26 @@ class memory_partition {
 
   std::map<std::string, entry> data_;
   std::size_t writes_ = 0;
+  std::uint64_t high_ = 0;
 };
 
 // The store: a partition per shard; scan() without a hint visits every partition.
 class memory_kv final : public kv_store {
  public:
   explicit memory_kv(std::size_t partitions) : parts_(std::max<std::size_t>(partitions, 1)) {}
-  std::uint32_t capabilities() const noexcept override { return std::uint32_t(capability::ttl); }
+  std::uint32_t capabilities() const noexcept override {
+    return std::uint32_t(capability::ttl) | std::uint32_t(capability::cas);
+  }
 
+  task<std::optional<versioned>> get_versioned(std::string key, kv_opts o = {}) override {
+    auto p = owner(key, o);
+    return run_at<&memory_partition::get_versioned>(p, std::move(key));
+  }
+  task<bool> compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl = {},
+                             kv_opts o = {}) override {
+    auto p = owner(key, o);
+    return run_at<&memory_partition::compare_and_set>(p, std::move(key), expected, std::move(json), ttl);
+  }
   task<std::optional<std::string>> get(std::string key, kv_opts o = {}) override {
     auto p = owner(key, o);
     return run_at<&memory_partition::get>(p, std::move(key));

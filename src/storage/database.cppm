@@ -156,6 +156,43 @@ class database {
     return kv().set(std::move(key), json::serialize(value), ttl, o);
   }
   task<bool> remove(std::string key, kv_opts o = {}) { return kv().remove(std::move(key), o); }
+
+  // Versions (stores with capability::cas): a value with the version to pass to compare_and_set.
+  template <json::serializable T>
+  struct versioned_value {
+    T value;
+    std::uint64_t version;
+  };
+  template <json::serializable T>
+  task<std::optional<versioned_value<T>>> get_versioned(std::string key, kv_opts o = {}) {
+    auto raw = co_await kv().get_versioned(key, o);
+    if (!raw) co_return std::nullopt;
+    auto v = json::parse<T>(raw->json);
+    if (!v) throw storage_error(std::format("kv '{}': {}", key, v.error()));
+    co_return versioned_value<T>{std::move(*v), raw->version};
+  }
+  // Writes only if the key's version is `expected` (0: absent); false otherwise.
+  template <json::serializable T>
+  task<bool> compare_and_set(std::string key, std::uint64_t expected, const T& value, std::chrono::seconds ttl = {},
+                             kv_opts o = {}) {
+    return kv().compare_and_set(std::move(key), expected, json::serialize(value), ttl, o);
+  }
+  template <json::serializable T>
+  task<std::vector<std::optional<T>>> get_many(std::vector<std::string> keys, kv_opts o = {}) {
+    auto raw = co_await kv().get_many(keys, o);
+    std::vector<std::optional<T>> out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      if (!raw[i]) {
+        out.emplace_back();
+        continue;
+      }
+      auto v = json::parse<T>(*raw[i]);
+      if (!v) throw storage_error(std::format("kv '{}': {}", keys[i], v.error()));
+      out.emplace_back(std::move(*v));
+    }
+    co_return out;
+  }
   task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) {
     return kv().incr(std::move(key), by, o);
   }

@@ -23,7 +23,9 @@ class sql_store final : public sql_database, public kv_store {
  public:
   explicit sql_store(std::unique_ptr<sql_backend> b);
   ~sql_store() override;
-  std::uint32_t capabilities() const noexcept override { return std::uint32_t(capability::ttl); }
+  std::uint32_t capabilities() const noexcept override {
+    return std::uint32_t(capability::ttl) | std::uint32_t(capability::cas);
+  }
 
   // Creates/upgrades cbot_kv and, on shard 0 (one per process for a shared file), starts the purge of
   // expired keys in the store's own scope: it ends with the store.
@@ -40,6 +42,9 @@ class sql_store final : public sql_database, public kv_store {
   task<bool> remove(std::string key, kv_opts o = {}) override;
   task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts o = {}) override;
   task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) override;
+  task<std::optional<versioned>> get_versioned(std::string key, kv_opts o = {}) override;
+  task<bool> compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl = {},
+                             kv_opts o = {}) override;
 
   // A transaction in steps, for a body that runs on another shard (cbot.storage.shard_sql). The
   // caller picks `id` (unique per store). end_tx() for an id whose begin_tx() has not finished
@@ -77,6 +82,8 @@ class sql_store final : public sql_database, public kv_store {
   task<bool> kv_remove(std::string key);
   task<std::vector<std::pair<std::string, std::string>>> kv_scan(std::string prefix);
   task<std::int64_t> kv_incr(std::string key, std::int64_t by);
+  task<std::optional<versioned>> kv_get_versioned(std::string key);
+  task<bool> kv_compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl);
 
   std::unique_ptr<sql_backend> backend_;
   async_mutex conn_;  // FIFO: a released lease goes to exactly one waiter

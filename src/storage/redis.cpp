@@ -140,23 +140,85 @@ task<std::optional<std::string>> redis::get(std::string key, kv_opts) {
   co_return std::move(r.str);
 }
 
+// Versions (kv_store::get_versioned): the value stays a plain string under its key (GET and SCAN as
+// before); its version lives in a companion key with the same TTL. Every write is one Lua script,
+// so the two change together. Versions are µs since the epoch (< 2^53: exact in Lua's doubles).
+namespace {
+
+constexpr std::string_view version_suffix = "\x1fv";
+
+std::string version_key(const std::string& key) { return key + std::string(version_suffix); }
+
+// Sets KEYS[2] to max(its version + 1, now µs), with KEYS[1]'s remaining TTL.
+constexpr std::string_view lua_bump = R"(
+local function bump()
+  local t = redis.call('TIME')
+  local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
+  local v = math.max(tonumber(redis.call('GET', KEYS[2]) or '0') + 1, now)
+  local ttl = redis.call('PTTL', KEYS[1])
+  if ttl > 0 then redis.call('SET', KEYS[2], string.format('%.0f', v), 'PX', ttl)
+  else redis.call('SET', KEYS[2], string.format('%.0f', v)) end
+end
+)";
+
+std::string script(std::string_view body) { return std::string(lua_bump) + std::string(body); }
+
+}  // namespace
+
 task<void> redis::set(std::string key, std::string json, std::chrono::seconds ttl, kv_opts) {
-  std::vector<std::string> args{"SET", cfg_.prefix + key, std::move(json)};
-  if (ttl.count() > 0) {
-    args.emplace_back("EX");
-    args.push_back(std::to_string(ttl.count()));
-  }
-  co_await command(std::move(args));
+  static const std::string lua = script(R"(
+if tonumber(ARGV[2]) > 0 then redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) else redis.call('SET', KEYS[1], ARGV[1]) end
+bump()
+return 1)");
+  auto k = cfg_.prefix + key;
+  co_await command({"EVAL", lua, "2", k, version_key(k), std::move(json), std::to_string(ttl.count())});
 }
 
 task<std::int64_t> redis::incr(std::string key, std::int64_t by, kv_opts) {
-  auto r = co_await command({"INCRBY", cfg_.prefix + key, std::to_string(by)});
+  static const std::string lua = script(R"(
+local n = redis.call('INCRBY', KEYS[1], ARGV[1])
+bump()
+return n)");
+  auto k = cfg_.prefix + key;
+  auto r = co_await command({"EVAL", lua, "2", k, version_key(k), std::to_string(by)});
   co_return r.num;
 }
 
 task<bool> redis::remove(std::string key, kv_opts) {
-  auto r = co_await command({"DEL", cfg_.prefix + key});
+  auto k = cfg_.prefix + key;
+  auto r = co_await command({"DEL", k});
+  co_await command({"DEL", version_key(k)});
   co_return r.num > 0;
+}
+
+task<std::optional<versioned>> redis::get_versioned(std::string key, kv_opts) {
+  // a value written before versions existed counts as version 1
+  static const std::string lua = R"(
+local v = redis.call('GET', KEYS[1])
+if not v then return false end
+return {v, redis.call('GET', KEYS[2]) or '1'})";
+  auto k = cfg_.prefix + key;
+  auto r = co_await command({"EVAL", lua, "2", k, version_key(k)});
+  if (r.type != kind::array || r.items.size() != 2) co_return std::nullopt;
+  std::uint64_t ver = 0;
+  auto& t = r.items[1].str;
+  std::from_chars(t.data(), t.data() + t.size(), ver);
+  co_return versioned{std::move(r.items[0].str), ver};
+}
+
+task<bool> redis::compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl,
+                                  kv_opts) {
+  static const std::string lua = script(R"(
+local cur = 0
+if redis.call('EXISTS', KEYS[1]) == 1 then cur = tonumber(redis.call('GET', KEYS[2]) or '1') end
+if cur ~= tonumber(ARGV[1]) then return 0 end
+if tonumber(ARGV[3]) > 0 then redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) else redis.call('SET', KEYS[1], ARGV[2]) end
+bump()
+return 1)");
+  auto k = cfg_.prefix + key;
+  auto r = co_await command({"EVAL", lua, "2", k, version_key(k), std::to_string(expected), std::move(json),
+                             std::to_string(ttl.count())});
+  co_return r.num == 1;
 }
 
 task<std::vector<std::pair<std::string, std::string>>> redis::scan(std::string prefix, kv_opts) {
@@ -169,7 +231,8 @@ task<std::vector<std::pair<std::string, std::string>>> redis::scan(std::string p
     auto r = co_await command(std::move(args));
     if (r.type != kind::array || r.items.size() != 2) throw storage_error("redis SCAN: unexpected reply");
     cursor = r.items[0].str;
-    for (auto& k : r.items[1].items) keys.push_back(std::move(k.str));
+    for (auto& k : r.items[1].items)
+      if (!k.str.ends_with(version_suffix)) keys.push_back(std::move(k.str));
     if (cursor == "0") break;
   }
   std::ranges::sort(keys);

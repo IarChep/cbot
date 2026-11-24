@@ -21,6 +21,12 @@ enum class capability : std::uint32_t {
   pubsub = 4,  // publish / subscribe (Redis)
 };
 
+// A value with its version (kv_store::get_versioned).
+struct versioned {
+  std::string json;
+  std::uint64_t version = 0;
+};
+
 // Key -> JSON value store (fits Redis, SQL tables, files, ...).
 class kv_store {
  public:
@@ -35,7 +41,23 @@ class kv_store {
   // Atomic add; an absent key counts as 0; the value is stored as decimal text. A value that is not
   // an integer throws storage_error.
   virtual task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) = 0;
+
+  // --- batches (default: one call per key) ---
+  virtual task<std::vector<std::optional<std::string>>> get_many(std::vector<std::string> keys, kv_opts o = {});
+  virtual task<void> set_many(std::vector<std::pair<std::string, std::string>> items, std::chrono::seconds ttl = {},
+                              kv_opts o = {});
+
+  // --- versions (capability::cas; the default throws storage_error) ---
+  // Every write (set, incr, compare_and_set) gives the key a new version: max(old + 1, now in µs),
+  // so a key deleted and written again never gets back a version it had (no ABA).
+  virtual task<std::optional<versioned>> get_versioned(std::string key, kv_opts o = {});
+  // Writes only if the key's version is `expected` (0: the key is absent or expired); false otherwise.
+  virtual task<bool> compare_and_set(std::string key, std::uint64_t expected, std::string json,
+                                     std::chrono::seconds ttl = {}, kv_opts o = {});
 };
+
+// The version a write gives a key whose version was `old` (0: absent).
+std::uint64_t next_version(std::uint64_t old) noexcept;
 
 using sql_value = std::variant<std::monostate, std::int64_t, double, std::string>;  // NULL / int / real / text
 

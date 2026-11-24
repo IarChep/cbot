@@ -41,6 +41,60 @@ cbot::task<void> check_kv(cbot::storage::kv_store& kv, std::string name) {
   co_await kv.remove("n");
   co_await kv.remove("par");
   co_await kv.remove("word");
+  co_await check_kv_versions(kv, name);
+}
+
+// Versions and compare_and_set (spec E.1): every write raises the version; a CAS on the version it
+// read wins once; a key deleted and written again never gets back an old version (no ABA).
+cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::string name) {
+  using cbot::task;
+  using cbot::storage::capability;
+  bool cas = (kv.capabilities() & std::uint32_t(capability::cas)) != 0;
+  expect(cas, name + " capability cas");
+  if (!cas) co_return;
+  expect(!(co_await kv.get_versioned("v")), name + " versioned: absent");
+  expect(co_await kv.compare_and_set("v", 0, "1"), name + " cas: 0 creates an absent key");
+  expect(!(co_await kv.compare_and_set("v", 0, "2")), name + " cas: 0 fails when the key exists");
+  auto a = co_await kv.get_versioned("v");
+  expect(a && a->json == "1" && a->version > 0, name + " versioned: value and version");
+  co_await kv.set("v", "3");
+  auto b = co_await kv.get_versioned("v");
+  expect(b && b->version > a->version, name + " versioned: set raises the version");
+  expect(!(co_await kv.compare_and_set("v", a->version, "x")), name + " cas: a stale version fails");
+  expect(co_await kv.compare_and_set("v", b->version, "4"), name + " cas: the current version wins");
+  expect(co_await kv.get("v") == "4", name + " cas: the value is written");
+  co_await kv.incr("v");
+  auto c = co_await kv.get_versioned("v");
+  expect(c && c->json == "5" && c->version > b->version, name + " versioned: incr raises the version");
+  co_await kv.remove("v");
+  co_await kv.set("v", "6");
+  auto d = co_await kv.get_versioned("v");
+  expect(d && d->version > c->version, name + " versioned: a re-created key gets a newer version (no ABA)");
+  expect(!(co_await kv.compare_and_set("v", c->version, "x")), name + " cas: the old version after a re-create fails");
+  co_await kv.compare_and_set("ttl:v", 0, "1", std::chrono::seconds(1));
+  co_await cbot::sleep(std::chrono::milliseconds(1100));
+  expect(co_await kv.compare_and_set("ttl:v", 0, "2"), name + " cas: an expired key counts as absent");
+
+  // 40 concurrent read-version / CAS / retry loops on one counter: exactly +40
+  co_await kv.set("cnt", "0");
+  std::vector<task<void>> adders;
+  for (int i = 0; i < 40; ++i)
+    adders.push_back([](cbot::storage::kv_store& k) -> task<void> {
+      for (;;) {
+        auto cur = co_await k.get_versioned("cnt");
+        auto next = std::to_string(std::stoll(cur->json) + 1);
+        if (co_await k.compare_and_set("cnt", cur->version, next)) co_return;
+      }
+    }(kv));
+  co_await cbot::when_all(std::move(adders));
+  expect(co_await kv.get("cnt") == "40", name + " cas: 40 concurrent increments by CAS");
+
+  std::vector<std::pair<std::string, std::string>> items{{"m:a", "1"}, {"m:c", "3"}};
+  co_await kv.set_many(items);
+  std::vector<std::string> keys{"m:a", "m:b", "m:c"};
+  auto got = co_await kv.get_many(keys);
+  expect(got.size() == 3 && got[0] == "1" && !got[1] && got[2] == "3", name + " get_many: in order, gaps empty");
+  for (auto k : {"v", "ttl:v", "cnt", "m:a", "m:c"}) co_await kv.remove(k);
 }
 
 cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name) {

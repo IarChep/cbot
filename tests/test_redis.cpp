@@ -145,14 +145,15 @@ int main() {
 
   auto db = storage::open_redis({.host = "127.0.0.1", .port = l.port(), .password = "s3cret", .db = 2, .prefix = "bot:"});
   loop.run([&]() -> task<> {
-    co_await db->set("a", "1");
+    // the fake speaks plain commands; writes are Lua scripts (versions): seed the data directly
+    co_await db->command({"SET", "bot:a", "1"});
     expect(srv.data.contains("bot:a"), "keys carry the prefix");
     expect(srv.log.size() >= 3 && srv.log[0] == "AUTH" && srv.log[1] == "SELECT", "AUTH and SELECT on connect");
     expect(co_await db->get("a") == "1", "get");
     expect(!(co_await db->get("missing")), "get missing");
-    co_await db->set("u:2", "{}");
-    co_await db->set("u:1", "{}");
-    co_await db->set("u*x", "{}");  // glob characters in keys must not leak into MATCH
+    co_await db->command({"SET", "bot:u:2", "{}"});
+    co_await db->command({"SET", "bot:u:1", "{}"});
+    co_await db->command({"SET", "bot:u*x", "{}"});  // glob characters in keys must not leak into MATCH
     auto u = co_await db->scan("u:");
     expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", "scan: prefix, sorted, prefix stripped");
     expect(co_await db->remove("a"), "remove existing");
@@ -167,12 +168,41 @@ int main() {
     expect(threw, "error reply -> storage_error");
 
     srv.drop_next = true;  // server drops the connection mid-command
-    co_await db->set("after", "x");
+    co_await db->command({"SET", "bot:after", "x"});
     expect(srv.data.contains("bot:after"), "reconnects and retries after a dropped connection");
-    co_await check_kv(*db, "redis");
   }());
 
   auto bad = storage::open_redis({.host = "127.0.0.1", .port = l.port(), .password = "wrong"});
   expect_throws<storage_error>([&] { loop.run(bad->get("x")); }, "wrong password -> storage_error");
+
+  // The KV contract against a throwaway valkey-server, when installed (writes are Lua scripts).
+  if (std::system("valkey-server --version > /dev/null 2>&1") != 0) {
+    std::println("valkey-server not found: skipping the real-server checks");
+    return finish();
+  }
+  auto port = tcp_listener::bind("127.0.0.1", 0).port();  // a free port (closed again at once)
+  auto dir = std::filesystem::temp_directory_path() / std::format("cbot_valkey_{}", port);
+  std::filesystem::create_directories(dir);
+  auto started = std::system(std::format("valkey-server --port {} --bind 127.0.0.1 --save '' --appendonly no --dir {} "
+                                         "--daemonize yes --pidfile {}/pid --logfile {}/log",
+                                         port, dir.string(), dir.string(), dir.string())
+                                 .c_str());
+  expect(started == 0, "valkey-server starts");
+  auto real = storage::open_redis({.host = "127.0.0.1", .port = port, .prefix = "t:"});
+  for (int i = 0; i < 50; ++i) {  // until it accepts connections
+    try {
+      loop.run(real->command({"PING"}));
+      break;
+    } catch (const std::exception&) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  try {
+    loop.run(check_kv(*real, "valkey"));
+  } catch (const std::exception& e) {
+    expect(false, std::format("valkey: unexpected {}", e.what()));
+  }
+  std::system(std::format("valkey-cli -p {} shutdown nosave > /dev/null 2>&1", port).c_str());
+  std::filesystem::remove_all(dir);
   return finish();
 }

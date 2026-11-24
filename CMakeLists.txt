@@ -100,6 +100,7 @@ cbot_add(cbot_lib
           src/tg/api.cpp
           src/tg/gen/methods.cpp
           src/tg/updates.cpp
+          src/storage/storage.cpp
           src/storage/redis.cpp
           src/storage/sql_store.cpp
           src/storage/memory.cpp
