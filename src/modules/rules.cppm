@@ -1,0 +1,223 @@
+// The rules of a bot module (spec C.3), checked at compile time. rules_error<M>() names the module,
+// the handler and the rule ("" = M is a correct module):
+//   module 'catalog': handler 'show': on::button handler takes (context&, T), got (context&, int, int)
+export module cbot.modules.rules;
+import std;
+import cbot.core;
+import cbot.button;
+import cbot.bot.router;
+export import cbot.modules.annotations;
+
+export namespace cbot::modules {
+
+enum class kind { command, button, state, text, media, edited, channel_post, inline_query, update, middleware, error };
+
+}  // namespace cbot::modules
+
+export namespace cbot::modules::detail {
+
+using std::meta::info;
+
+consteval info plain(info t) { return std::meta::dealias(std::meta::remove_cv(t)); }
+
+consteval bool is_spec_of(info t, info tmpl) {
+  t = plain(t);
+  return std::meta::has_template_arguments(t) && std::meta::template_of(t) == tmpl;
+}
+
+consteval bool is_on(info a) {
+  auto t = plain(std::meta::type_of(a));
+  auto where = std::meta::has_template_arguments(t) ? std::meta::template_of(t) : t;
+  return std::meta::parent_of(where) == ^^cbot::on;
+}
+
+consteval std::vector<info> on_of(info m) {
+  std::vector<info> out;
+  for (auto a : std::meta::annotations_of(m))
+    if (is_on(a)) out.push_back(a);
+  return out;
+}
+
+consteval std::vector<info> guards_of(info m) {
+  std::vector<info> out;
+  for (auto a : std::meta::annotations_of(m))
+    if (is_spec_of(std::meta::type_of(a), ^^cbot::guard)) out.push_back(a);
+  return out;
+}
+
+consteval kind kind_of(info a) {
+  auto t = plain(std::meta::type_of(a));
+  if (is_spec_of(t, ^^cbot::on::command_t)) return kind::command;
+  if (is_spec_of(t, ^^cbot::on::state_t)) return kind::state;
+  if (is_spec_of(t, ^^cbot::on::update_t)) return kind::update;
+  if (t == ^^cbot::on::button_t) return kind::button;
+  if (t == ^^cbot::on::text_t) return kind::text;
+  if (t == ^^cbot::on::media_t) return kind::media;
+  if (t == ^^cbot::on::edited_t) return kind::edited;
+  if (t == ^^cbot::on::channel_post_t) return kind::channel_post;
+  if (t == ^^cbot::on::inline_query_t) return kind::inline_query;
+  if (t == ^^cbot::on::middleware_t) return kind::middleware;
+  return kind::error;
+}
+
+consteval std::string_view kind_name(kind k) {
+  constexpr std::array names{"on::command", "on::button", "on::state", "on::text", "on::media", "on::edited",
+                             "on::channel_post", "on::inline_query", "on::update", "on::middleware", "on::error"};
+  return names[std::size_t(k)];
+}
+
+consteval std::string type_name(info t) {
+  if (t == ^^cbot::context&) return "context&";
+  if (t == ^^cbot::next) return "next";
+  return std::string(std::meta::display_string_of(t));
+}
+
+consteval std::string signature(info m) {
+  std::string s = "(";
+  bool first = true;
+  for (auto p : std::meta::parameters_of(m)) {
+    if (!first) s += ", ";
+    first = false;
+    s += type_name(std::meta::type_of(p));
+  }
+  return s + ")";
+}
+
+consteval bool command_param(info t) {
+  t = plain(std::meta::remove_reference(t));
+  if (is_spec_of(t, std::meta::template_of(^^std::optional<int>))) t = plain(std::meta::template_arguments_of(t)[0]);
+  if (t == ^^bool) return false;
+  return std::meta::is_integral_type(t) || std::meta::is_floating_point_type(t) || t == std::meta::dealias(^^std::string);
+}
+
+consteval bool text_result(info r) {
+  return (r != ^^decltype(nullptr)) && std::meta::is_convertible_type(r, ^^std::string_view);
+}
+
+// A guard's function: free bool(const context&) / task<bool>(context&), or such a method of M.
+using free_guard = bool (*)(const cbot::context&);
+using free_async_guard = cbot::task<bool> (*)(cbot::context&);
+template <class M>
+using const_method_guard = bool (M::*)(const cbot::context&) const;
+template <class M>
+using method_guard = bool (M::*)(const cbot::context&);
+template <class M>
+using async_method_guard = cbot::task<bool> (M::*)(cbot::context&);
+
+template <class M>
+consteval bool good_guard(info g) {
+  auto f = std::meta::template_arguments_of(plain(std::meta::type_of(g)))[0];
+  auto t = plain(std::meta::type_of(f));
+  return t == dealias(^^free_guard) || t == dealias(^^free_async_guard) || t == dealias(^^const_method_guard<M>) ||
+         t == dealias(^^method_guard<M>) || t == dealias(^^async_method_guard<M>);
+}
+
+}  // namespace cbot::modules::detail
+
+export namespace cbot::modules {
+
+// The module's name ("" if M is not marked [[=cbot::module("name")]]).
+template <class M>
+consteval std::string_view module_name() {
+  template for (constexpr auto a : std::define_static_array(std::meta::annotations_of(^^M))) {
+    if constexpr (detail::is_spec_of(std::meta::type_of(a), ^^cbot::module_t)) {
+      using A = [:detail::plain(std::meta::type_of(a)):];
+      return std::define_static_string(std::meta::extract<A>(a).name.view());
+    }
+  }
+  return "";
+}
+
+template <class M>
+consteval std::string rules_error_of() {
+  using namespace std::meta;
+  using detail::info;
+  std::string name(module_name<M>());
+  if (name.empty())
+    return "class '" + std::string(display_string_of(^^M)) + "' is not a module: mark it [[=cbot::module(\"name\")]]";
+  std::string pre = "module '" + name + "': ";
+  if (name.size() > 32 || !std::ranges::all_of(name, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+      }))
+    return pre + "the name must be 1..32 characters of [a-z0-9_]";
+  for (auto g : detail::guards_of(^^M))
+    if (!detail::good_guard<M>(g)) return pre + "a guard must be bool(const context&) or task<bool>(context&)";
+
+  std::string err;
+  std::size_t ctors = 0;
+  template for (constexpr info m : std::define_static_array(members_of(^^M, access_context::unchecked()))) {
+    if (!err.empty()) continue;
+    if constexpr (is_variable(m)) {
+      if (is_static_member(m) && !is_const_type(type_of(m)))
+        err = pre + "static member '" + std::string(identifier_of(m)) +
+              "' is mutable state shared by every shard: use cbot::shared<T> or a manager (module state is per shard)";
+    } else if constexpr (is_type(m)) {
+      if (has_identifier(m) && identifier_of(m) == "config" && !is_aggregate_type(m))
+        err = pre + "config must be an aggregate (it is read from config.json)";
+    } else if constexpr (is_function(m)) {
+      if (is_constructor(m) && !is_copy_constructor(m) && !is_move_constructor(m) && is_user_declared(m)) ++ctors;
+      constexpr auto ons = std::define_static_array(detail::on_of(m));
+      if constexpr (ons.size() == 0) {
+        if (has_identifier(m) && (identifier_of(m) == "start" || identifier_of(m) == "stop") &&
+            (!parameters_of(m).empty() || return_type_of(m) != ^^cbot::task<void>))
+          err = pre + std::string(identifier_of(m)) + "() takes no parameters and returns task<>";
+      } else {
+        std::string h = pre + "handler '" + std::string(identifier_of(m)) + "': ";
+        constexpr kind k = detail::kind_of(ons[0]);
+        constexpr auto params = std::define_static_array(parameters_of(m));
+        auto r = return_type_of(m);
+        bool returns_ok = r == ^^cbot::task<void> || r == ^^void || r == ^^cbot::task<std::string> || detail::text_result(r);
+        if (k == kind::middleware || k == kind::error) returns_ok = r == ^^cbot::task<void>;
+        auto got = detail::signature(m);
+        if (ons.size() > 1) {
+          err = h + "more than one cbot::on:: annotation";
+        } else if (!is_public(m)) {
+          err = h + "a handler must be public";
+        } else if (is_static_member(m)) {
+          err = h + "a handler must not be static";
+        } else if (params.empty() || type_of(params[0]) != ^^cbot::context&) {
+          err = h + "the first parameter must be context&, got " + got;
+        } else if (!returns_ok) {
+          err = h + "returns " + detail::type_name(r) +
+                (k == kind::middleware || k == kind::error ? "; expected task<>" : "; expected task<>, void, a string or task<std::string>");
+        } else if (k == kind::button) {
+          if constexpr (params.size() != 2) {
+            err = h + "on::button handler takes (context&, T), got " + got;
+          } else {
+            using T = std::remove_cvref_t<typename[:type_of(params[1]):]>;
+            if constexpr (!cbot::button_data<T>)
+              err = h + "'" + detail::type_name(type_of(params[1])) + "' is not button data: " +
+                    std::string(cbot::button_schema::error<T>());
+          }
+        } else if (k == kind::command) {
+          for (std::size_t i = 1; i < params.size(); ++i)
+            if (err.empty() && !detail::command_param(type_of(params[i])))
+              err = h + "command arguments must be integers, double, std::string or std::optional of those, got " + got;
+        } else if (k == kind::middleware) {
+          if (params.size() != 2 || type_of(params[1]) != ^^cbot::next) err = h + "on::middleware takes (context&, next), got " + got;
+        } else if (k == kind::error) {
+          if (params.size() != 2 || detail::plain(remove_reference(type_of(params[1]))) != dealias(^^decltype(std::current_exception())))
+            err = h + "on::error takes (context&, std::exception_ptr), got " + got;
+        } else if (params.size() != 1) {
+          err = h + std::string(detail::kind_name(k)) + " handler takes (context&), got " + got;
+        }
+        if (err.empty())
+          for (auto g : detail::guards_of(m))
+            if (!detail::good_guard<M>(g))
+              err = h + "a guard must be bool(const context&) or task<bool>(context&), free or a method of the module";
+      }
+    }
+  }
+  if (err.empty() && ctors > 1) err = pre + "more than one constructor: dependencies come through one constructor";
+  return err;
+}
+
+template <class M>
+consteval std::string_view rules_error() {
+  return std::define_static_string(rules_error_of<M>());
+}
+
+template <class M>
+concept valid_module = rules_error<M>().empty();
+
+}  // namespace cbot::modules

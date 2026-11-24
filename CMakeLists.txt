@@ -64,6 +64,8 @@ cbot_add(cbot_lib
           src/bot/context.cppm
           src/bot/handler.cppm
           src/bot/router.cppm
+          src/modules/annotations.cppm
+          src/modules/rules.cppm
           src/bot/dispatcher.cppm
           src/testing/fake_bot.cppm
           src/bot/queue.cppm
@@ -179,6 +181,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_transfer CHAOS)
   cbot_test(test_button)
   cbot_test(test_fuzz_smoke)
+  cbot_test(test_modules)
   cbot_test(test_contracts)
   cbot_test(test_socket)
   cbot_test(test_http_message)
