@@ -4,6 +4,7 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
 import cbot.storage.memory;
+import cbot.storage.sql_store;
 #ifdef CBOT_WITH_SQLITE
 import cbot.storage.sqlite;
 import cbot.storage.open;
@@ -215,7 +216,109 @@ void memory_sql_tests() {
 }
 #endif
 
+// A connection that records what ran on it; "wait" holds it until the gate opens.
+struct gate_backend final : storage::sql_backend {
+  int id;
+  event* gate;
+  std::vector<std::pair<int, std::string>>* log;
+  int* running;
+  int* most;
+  int* resets;
+  task<storage::sql_result> exec(std::string sql, std::vector<sql_value>) override {
+    log->emplace_back(id, sql);
+    *most = std::max(*most, ++*running);
+    if (sql == "wait") co_await gate->wait();
+    --*running;
+    co_return storage::sql_result{};
+  }
+  storage::sql_dialect dialect() const noexcept override { return storage::sql_dialect::sqlite; }
+  task<void> reset() override {
+    ++*resets;
+    co_return;
+  }
+};
+
+// The connection pool of sql_store (plan 4c, task 6).
+void pool_tests() {
+  event_loop loop;
+  event gate;
+  std::vector<std::pair<int, std::string>> log;
+  int running = 0, most = 0, resets = 0;
+  auto make = [&](int n) {
+    std::vector<std::unique_ptr<storage::sql_backend>> pool;
+    for (int i = 0; i < n; ++i) {
+      auto c = std::make_unique<gate_backend>();
+      c->id = i, c->gate = &gate, c->log = &log, c->running = &running, c->most = &most, c->resets = &resets;
+      pool.push_back(std::move(c));
+    }
+    return std::make_shared<storage::sql_store>(std::move(pool));
+  };
+  {  // three connections: three statements at once, the fourth waits for one of them
+    auto db = make(3);
+    loop.run([&]() -> task<void> {
+      co_await scope::run([&](scope& sc) -> task<void> {
+        for (int i = 0; i < 4; ++i) sc.spawn([](storage::sql_store& d) -> task<void> { co_await d.query("wait"); }(*db));
+        for (int i = 0; i < 5; ++i) co_await yield();
+        expect(running == 3 && most == 3, std::format("pool: 3 statements at once with 3 connections ({})", most));
+        gate.set();
+      });
+    }());
+    expect(log.size() == 4 && running == 0, "pool: the fourth ran once a connection was free");
+  }
+  {  // a transaction keeps one connection from BEGIN to COMMIT; another statement uses another one
+    gate.reset();
+    log.clear();
+    auto db = make(2);
+    loop.run([&]() -> task<void> {
+      co_await scope::run([&](scope& sc) -> task<void> {
+        sc.spawn(db->transaction([](storage::sql_database& tx) -> task<void> {
+          co_await tx.query("in-tx");
+          co_await tx.query("wait");
+        }));
+        for (int i = 0; i < 5; ++i) co_await yield();
+        co_await db->query("outside");
+        gate.set();
+      });
+    }());
+    auto on = [&](std::string_view sql) {
+      auto it = std::ranges::find_if(log, [&](auto& e) { return e.second == sql; });
+      return it == log.end() ? -1 : it->first;
+    };
+    expect(on("BEGIN") == on("in-tx") && on("BEGIN") == on("COMMIT") && on("outside") != on("BEGIN"),
+           "pool: a transaction holds its connection; others use another");
+  }
+  {  // a statement stopped half-way: that connection is reset before its next statement
+    gate.reset();
+    resets = 0;
+    auto db = make(1);
+    loop.run([&]() -> task<void> {
+      co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
+        sc.spawn([](storage::sql_store& d) -> task<void> { co_await d.query("wait"); }(*db));
+        co_await yield();
+        sc.request_stop();
+      }));
+      co_await db->query("next");
+    }());
+    expect(resets == 1, std::format("pool: a stopped statement resets its connection ({} resets)", resets));
+    running = 0;
+  }
+  {  // Review Focus 3: the only connection held by a transaction, c.db() inside it: busy, not a hang
+    auto db = make(1);
+    db->busy_timeout = std::chrono::milliseconds(50);
+    std::string what;
+    loop.run(db->transaction([&](storage::sql_database&) -> task<void> {
+      try {
+        co_await db->query("outer");
+      } catch (const storage_error& e) {
+        what = e.what();
+      }
+    }));
+    expect(what.contains("busy"), "pool: a statement outside the transaction on a full pool fails busy: " + what);
+  }
+}
+
 int main() {
+  pool_tests();
   sharded_memory_tests();  // before this thread gets its own loop
 #ifdef CBOT_WITH_SQLITE
   memory_sql_tests();

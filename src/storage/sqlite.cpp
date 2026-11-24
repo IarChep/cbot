@@ -27,10 +27,10 @@ class sqlite_backend final : public sql_backend {
     if (rc != SQLITE_OK)
       throw storage_error(std::format("sqlite open '{}': {}", file, db_ ? sqlite3_errmsg(db_.get()) : sqlite3_errstr(rc)));
     // first: switching to WAL takes the file's lock and must wait for another connection (a shard)
-    exec(std::format("PRAGMA busy_timeout={}", default_busy_timeout.count()), {});
+    sync_exec(std::format("PRAGMA busy_timeout={}", default_busy_timeout.count()), {});
     // without WAL every KV/FSM write is a separate fsync
-    exec("PRAGMA journal_mode=WAL", {});
-    exec("PRAGMA synchronous=NORMAL", {});
+    sync_exec("PRAGMA journal_mode=WAL", {});
+    sync_exec("PRAGMA synchronous=NORMAL", {});
   }
 
   sql_dialect dialect() const noexcept override { return sql_dialect::sqlite; }
@@ -38,7 +38,18 @@ class sqlite_backend final : public sql_backend {
   // Statements are prepared once per connection and reused (as Python's sqlite3 and rusqlite's
   // prepare_cached do): parsing a statement costs as much as running a small one. Callers hold the
   // connection's lease, so the cache needs no lock.
-  sql_result exec(const std::string& sql, const std::vector<sql_value>& params) override {
+  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
+    co_return co_await offload([&] { return sync_exec(sql, params); });
+  }
+  // SQLite has nothing to reconnect: a statement stopped half-way finished on the pool thread (offload
+  // waits for it); only a transaction it left open must end.
+  task<void> reset() override {
+    co_await offload([this] {
+      if (!sqlite3_get_autocommit(db_.get())) sync_exec("ROLLBACK", {});
+    });
+  }
+
+  sql_result sync_exec(const std::string& sql, const std::vector<sql_value>& params) {
     sqlite3_stmt* st = prepared(sql);  // ownership: borrowed from cache_
     struct reset {  // a cached statement goes back clean, also after a failure
       sqlite3_stmt* s;  // ownership: borrowed from cache_

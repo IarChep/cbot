@@ -113,8 +113,11 @@ std::string to_dollar_params(std::string_view sql) {
 class postgres_backend final : public sql_backend {
  public:
   explicit postgres_backend(std::unique_ptr<PGconn, conn_free> c) : conn_(std::move(c)) {}
-  sql_result exec(const std::string& sql, const std::vector<sql_value>& params) override {
-    return storage::exec(conn_.get(), sql, params);
+  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
+    co_return co_await offload([&] { return storage::exec(conn_.get(), sql, params); });
+  }
+  task<void> reset() override {
+    co_await offload([this] { PQreset(conn_.get()); });
   }
   sql_dialect dialect() const noexcept override { return sql_dialect::postgres; }
 

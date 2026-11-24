@@ -277,12 +277,15 @@ class async_mutex {
 class semaphore {
  public:
   using acquire_awaiter = detail::grant_awaiter<semaphore>;
+  using timed_awaiter = detail::try_grant_awaiter<semaphore>;
 
   inline explicit semaphore(std::size_t n) noexcept : count_(n) {}
   semaphore(const semaphore&) = delete;
   semaphore& operator=(const semaphore&) = delete;
 
   inline acquire_awaiter acquire() noexcept { return acquire_awaiter{*this}; }
+  // if (co_await s.acquire_for(30s)) { ...; s.release(); }
+  inline timed_awaiter acquire_for(std::chrono::milliseconds timeout) noexcept { return timed_awaiter{*this, timeout}; }
   inline void release();
   inline std::size_t available() const noexcept { return count_; }
 
