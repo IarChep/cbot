@@ -120,6 +120,33 @@ task<bool> check(void* s, context& c) {
   return guards_from<M, F, 0>(self<Set, M>(s), c);
 }
 
+// Every guard returns bool (none is a task): checked without a coroutine.
+template <class M, info F>
+consteval bool sync_guards() {
+  for (auto g : all_guards(^^M, F)) {
+    auto t = plain(std::meta::type_of(std::meta::template_arguments_of(plain(std::meta::type_of(g)))[0]));
+    if (t == dealias(^^free_async_guard) || t == dealias(^^async_method_guard<M>)) return false;
+  }
+  return true;
+}
+
+template <class M, info F, std::size_t I>
+bool sync_guard(M& m, const context& c) {
+  constexpr auto f = [:std::meta::template_arguments_of(plain(std::meta::type_of(all_guards(^^M, F)[I])))[0]:];
+  if constexpr (std::is_member_function_pointer_v<decltype(f)>)
+    return (m.*f)(c);
+  else
+    return f(c);
+}
+
+template <class Set, class M, info F>
+bool sync_check(void* s, const context& c) {
+  M& m = self<Set, M>(s);
+  return [&]<std::size_t... I>(std::index_sequence<I...>) {
+    return (sync_guard<M, F, I>(m, c) && ...);
+  }(std::make_index_sequence<all_guards(^^M, F).size()>());
+}
+
 template <info F>
 consteval bool struct_args() {
   if constexpr (std::meta::parameters_of(F).size() == 2) {
@@ -218,8 +245,14 @@ consteval module_rules::entry make_entry() {
   using M = [:H.module:];
   module_rules::entry e{};
   e.module = H.index;
+  // (a frameless call that returns the body's task measured slower: bench_modules, plan 4b task 17)
   e.call = &call<Set, M, H.method, H.k>;
-  if constexpr (!all_guards(H.module, H.method).empty()) e.check = &check<Set, M, H.method>;
+  if constexpr (!all_guards(H.module, H.method).empty()) {
+    if constexpr (sync_guards<M, H.method>())
+      e.sync_check = &sync_check<Set, M, H.method>;
+    else
+      e.check = &check<Set, M, H.method>;
+  }
   e.what = std::define_static_string(str(module_name<M>()) + "::" + std::string(std::meta::identifier_of(H.method)));
   if constexpr (H.k == kind::command) {
     auto a = std::meta::extract<cbot::on::command_t>(H.annotation);

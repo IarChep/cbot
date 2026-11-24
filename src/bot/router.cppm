@@ -34,14 +34,16 @@ struct command_name {
 // function (no std::function, no virtual call, no string search but a binary one over commands).
 struct module_rules {
   using call_fn = task<void> (*)(void* shard_modules, context&);
-  using check_fn = task<bool> (*)(void* shard_modules, context&);  // the guards; nullptr = none
+  using check_fn = task<bool> (*)(void* shard_modules, context&);  // guards, one of them async
+  using sync_check_fn = bool (*)(void* shard_modules, const context&);  // guards, all synchronous
   using match_fn = bool (*)(const context&);
   struct entry {
     std::string_view key;          // command name or state key, else ""
     std::uint16_t button = 0;      // button data type id
     std::uint32_t module = 0;      // index in names
     match_fn match = nullptr;      // which updates (states and catch-all rules)
-    check_fn check = nullptr;
+    check_fn check = nullptr;            // nullptr: no async guard
+    sync_check_fn sync_check = nullptr;  // nullptr: no guard, or an async one (then `check`)
     call_fn call = nullptr;
     std::string_view description;  // a command's menu text
     std::string_view usage;        // a command's parameters: "<who> [hours]"

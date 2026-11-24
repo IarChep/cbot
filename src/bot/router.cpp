@@ -284,19 +284,19 @@ task<void> router::dispatch(context& ctx, std::move_only_function<task<void>(con
   }
 }
 
-// A module entry that takes this update: its module is on in this shard, it matches, its guards pass.
-static task<bool> module_takes(const module_rules& m, void* mods, const mentry& e, context& ctx) {
-  if (m.enabled && !m.enabled(mods, e.module)) co_return false;
-  if (e.match && !e.match(ctx)) co_return false;
-  if (e.check && !co_await e.check(mods, ctx)) co_return false;
-  co_return true;
-}
-
 task<void> router::route(context& ctx) {
   detail::context_access::parse_command(ctx, username_);
   rule* hit = nullptr;
   const mentry* mhit = nullptr;  // a module's rule (spec C.6: at each stage the modules come first)
   void* mods = ctx.env().modules;
+  // Whether a module entry takes this update: 1 yes, 0 no, -1 its async guard must say (no coroutine
+  // frame per rule on the common, synchronous path).
+  auto takes = [&](const mentry& e) -> int {
+    if (modules_->enabled && !modules_->enabled(mods, e.module)) return 0;
+    if (e.match && !e.match(ctx)) return 0;
+    if (e.sync_check) return e.sync_check(mods, ctx) ? 1 : 0;
+    return e.check ? -1 : 1;
+  };
   // module rules belong to this router: its filter() applies to them as to its own rules
   const module_rules* mr = mods && modules_ && scope_->filter(ctx) ? modules_ : nullptr;
   // the cancel command wins over state rules: it must be able to leave any state
@@ -306,7 +306,11 @@ task<void> router::route(context& ctx) {
     auto state = co_await ctx.state().current();
     if (!state.empty()) {
       if (module_states)
-        if (auto* e = find_key(mr->states, state); e && co_await module_takes(*mr, mods, *e, ctx)) mhit = e;
+        if (auto* e = find_key(mr->states, state)) {
+          int t = takes(*e);
+          if (t < 0) t = co_await e->check(mods, ctx);
+          if (t) mhit = e;
+        }
       if (!mhit) {
         auto it = std::ranges::find_if(state_rules_, [&](auto& r) { return r->state == state && matches(*r, ctx); });
         if (it != state_rules_.end()) hit = it->get();
@@ -315,7 +319,11 @@ task<void> router::route(context& ctx) {
   }
   if (!hit && !mhit && !ctx.command().empty()) {
     if (mr)
-      if (auto* e = find_key(mr->commands, ctx.command()); e && co_await module_takes(*mr, mods, *e, ctx)) mhit = e;
+      if (auto* e = find_key(mr->commands, ctx.command())) {
+        int t = takes(*e);
+        if (t < 0) t = co_await e->check(mods, ctx);
+        if (t) mhit = e;
+      }
     if (!mhit)
       if (auto c = commands_.find(std::string(ctx.command())); c != commands_.end()) {
         auto it = std::ranges::find_if(c->second, [&](auto& r) { return matches(*r, ctx); });
@@ -338,16 +346,23 @@ task<void> router::route(context& ctx) {
       }
     }
     if (id != 0 && module_buttons)
-      if (auto* e = find_button(mr->buttons, id); e && co_await module_takes(*mr, mods, *e, ctx)) mhit = e;
+      if (auto* e = find_button(mr->buttons, id)) {
+        int t = takes(*e);
+        if (t < 0) t = co_await e->check(mods, ctx);
+        if (t) mhit = e;
+      }
     if (id != 0 && !mhit)
       if (auto b = buttons_.find(id); b != buttons_.end() && matches(*b->second, ctx)) hit = b->second.get();
   }
   if (!hit && !mhit && mr)
-    for (auto& e : mr->others)
-      if (co_await module_takes(*mr, mods, e, ctx)) {
+    for (auto& e : mr->others) {
+      int t = takes(e);
+      if (t < 0) t = co_await e.check(mods, ctx);
+      if (t) {
         mhit = &e;
         break;
       }
+    }
   if (!hit && !mhit) {
     auto it = std::ranges::find_if(others_, [&](auto& r) { return matches(*r, ctx); });
     if (it != others_.end()) hit = it->get();
