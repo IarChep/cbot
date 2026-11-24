@@ -231,11 +231,11 @@ class shard_set {
       if (!env_.bot) throw config_error(std::format("module '{}' needs the bot, and there is none here", owner));
       return *env_.bot;
     } else {
-      std::shared_ptr<void> made = env_.provided ? env_.provided->make(std::type_index(typeid(T))) : nullptr;
+      auto& made = provided_[std::type_index(typeid(T))];  // one per shard, shared by the modules that ask
+      if (!made && env_.provided) made = env_.provided->make(std::type_index(typeid(T)));
       if (!made)
         throw config_error(std::format("module '{}' needs {}: give it with b.provide<{}>(factory)", owner,
                                        std::meta::display_string_of(^^T), std::meta::display_string_of(^^T)));
-      provided_.push_back(made);
       return *static_cast<T*>(made.get());
     }
   }
@@ -292,7 +292,7 @@ class shard_set {
   shard_env env_;
   std::map<std::string, std::string, std::less<>> sections_;
   std::map<std::string, std::shared_ptr<void>> configs_;  // each module's config, alive as long as it
-  std::vector<std::shared_ptr<void>> provided_;            // what provide<T> made for this shard
+  std::map<std::type_index, std::shared_ptr<void>> provided_;  // what provide<T> made for this shard
   std::vector<bool> enabled_ = std::vector<bool>(count);  // (std::array<bool, count> here: GCC 16 "Bad file data")
   modules_t mods_;
 };

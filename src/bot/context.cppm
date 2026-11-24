@@ -36,23 +36,45 @@ consteval std::string text_chars(std::string_view s) {
 
 // The translation key of a texts field (spec I.2): "<module>.<field>" when the struct sits in a
 // [[=cbot::module]] class, else "<struct>.<field>".
-template <auto P>
-consteval std::string_view text_key() {
-  using T = typename member_of<decltype(P)>::type;
-  std::string field;
-  template for (constexpr auto m :
-                std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
-    if constexpr (std::same_as<decltype(&[:m:]), decltype(P)>)
-      if (&[:m:] == P) field = text_chars(std::meta::identifier_of(m));
-  }
-  auto texts_type = std::meta::dealias(^^T);  // ^^T alone is this alias
+consteval std::string_view text_key_of(std::meta::info field) {
+  auto texts_type = std::meta::parent_of(field);
   auto owner = std::meta::parent_of(texts_type);
   std::string prefix = text_chars(std::meta::identifier_of(texts_type));
   if (std::meta::is_type(owner))
     if (auto a = std::meta::annotations_of_with_type(owner, ^^cbot::module_t); !a.empty())
       prefix = text_chars(std::meta::extract<cbot::module_t>(a[0]).name);
-  return std::define_static_string(prefix + "." + field);
+  return std::define_static_string(prefix + "." + text_chars(std::meta::identifier_of(field)));
 }
+
+template <auto P>
+consteval std::string_view text_key() {
+  using T = typename member_of<decltype(P)>::type;
+  std::string_view key;
+  template for (constexpr auto m :
+                std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+    if constexpr (std::same_as<decltype(&[:m:]), decltype(P)>)
+      if (&[:m:] == P) key = text_key_of(m);
+  }
+  return key;
+}
+
+// The first argument of c.tr(&texts::title, args...): made at compile time from the member pointer,
+// with the default text checked against the arguments, as std::format_string checks its string.
+template <class... A>
+struct text_ref {
+  std::string_view key;   // "<module>.<field>"
+  std::string_view text;  // the default (English) text
+  template <class T, class F>
+  consteval text_ref(F T::* p) {
+    template for (constexpr auto m :
+                  std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+      if constexpr (std::same_as<decltype(&[:m:]), F T::*>)
+        if (&[:m:] == p) key = text_key_of(m);
+    }
+    text = T{}.*p;
+    (void)std::format_string<A...>(text);  // a text that does not take these arguments: a compile error
+  }
+};
 }  // namespace detail
 
 // Thrown into a handler waiting in ask() when the dialog ends without an answer. Not an error:
@@ -257,23 +279,18 @@ class context {
   std::string tr(std::string_view key, A&&... args) const {
     return texts().tr(language(), key, std::forward<A>(args)...);
   }
-  // A module text (spec I.2): c.tr<&texts::title>(n). The field's default value is the English text
-  // and is checked against the arguments at compile time (std::format_string); a translation under
-  // the key "<module>.<field>" is used when the user's language has one (checked at start).
-  template <auto P, class... A>
-    requires std::is_member_object_pointer_v<decltype(P)>
-  std::string tr(A&&... args) const {
-    using T = typename detail::member_of<decltype(P)>::type;
-    static constexpr std::string_view def = T{}.*P;
-    static constexpr std::string_view key = detail::text_key<P>();
-    static constexpr std::format_string<A...> checked = def;  // a mismatch is a compile error here
-    if (auto t = texts().find(language(), key)) {
+  // A module text (spec I.2): c.tr(&texts::title, n). The field's default value is the English text
+  // and is checked against the arguments at compile time; a translation under the key
+  // "<module>.<field>" is used when the user's language has one (checked at start).
+  template <class... A>
+  std::string tr(detail::text_ref<std::type_identity_t<A>...> k, A&&... args) const {
+    if (auto t = texts().find(language(), k.key)) {
       try {
         return std::vformat(*t, std::make_format_args(args...));
       } catch (const std::format_error&) {  // checked at start; a broken one must not break the handler
       }
     }
-    return std::format(checked, std::forward<A>(args)...);
+    return std::vformat(k.text, std::make_format_args(args...));
   }
 
   // Per-user / per-chat data: KV "user:<id>:<qualified T>" / "chat:<id>:<qualified T>".

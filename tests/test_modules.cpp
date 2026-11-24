@@ -19,7 +19,8 @@ struct [[=cbot::module("zeta")]] zeta {
     int size = 3;
   };
   const config& cfg;
-  explicit zeta(const config& c) : cfg(c) { g_log.push_back("make zeta"); }
+  counter& cnt;  // also asked for by alpha: one object per shard for both
+  zeta(const config& c, counter& n) : cfg(c), cnt(n) { g_log.push_back("make zeta"); }
   task<> start();
   task<> stop();
 };
@@ -114,8 +115,8 @@ struct [[=cbot::module("cat")]] cat {
     std::string_view title = "Catalog: {} books";
     std::string_view empty = "Nothing found";
   };
-  [[=cbot::on::command("cat")]] std::string show(context& c) { return c.tr<&texts::title>(3); }
-  [[=cbot::on::command("none")]] std::string none(context& c) { return c.tr<&texts::empty>(); }
+  [[=cbot::on::command("cat")]] std::string show(context& c) { return c.tr(&texts::title, 3); }
+  [[=cbot::on::command("none")]] std::string none(context& c) { return c.tr(&texts::empty); }
 };
 }  // namespace tx
 
@@ -309,6 +310,7 @@ void injection() {
     auto* a = set.get<di::alpha>();
     expect(a && &a->z == set.get<di::zeta>() && a->z.cfg.size == 9 && a->cnt.n == 7 && &a->api == &fb.env().api,
            "alpha gets this shard's zeta, zeta its config, the api and the provided counter");
+    expect(a && &a->cnt == &set.get<di::zeta>()->cnt, "two modules that ask for a provided type share this shard's object");
   }
   std::vector<std::string> want{"make zeta", "make alpha", "start zeta", "start alpha", "stop alpha", "stop zeta"};
   expect(di::g_log == want, "dependencies first; stop in reverse order");
