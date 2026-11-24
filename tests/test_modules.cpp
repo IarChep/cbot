@@ -119,6 +119,33 @@ struct [[=cbot::module("cat")]] cat {
 };
 }  // namespace tx
 
+namespace twice {  // two modules with one command, one button type, one state
+enum class st { s };
+struct data {
+  bool b;
+};
+struct [[=cbot::module("one")]] one {
+  [[=cbot::on::command("go")]] void go(context&) {}
+  [[=cbot::on::button]] void press(context&, data) {}
+  [[=cbot::on::state(st::s)]] void in(context&) {}
+};
+struct [[=cbot::module("two")]] two {
+  [[=cbot::on::command("go")]] void go(context&) {}
+};
+struct [[=cbot::module("three")]] three {
+  [[=cbot::on::button]] void press(context&, data) {}
+};
+}  // namespace twice
+namespace twice_state {
+enum class st { s };
+struct [[=cbot::module("a")]] a {
+  [[=cbot::on::state(st::s)]] void in(context&) {}
+};
+struct [[=cbot::module("b")]] b {
+  [[=cbot::on::state(st::s)]] void in(context&) {}
+};
+}  // namespace twice_state
+
 namespace cyc {
 struct b_mod;
 struct [[=cbot::module("a")]] a_mod {
@@ -259,6 +286,11 @@ static_assert(modules::scan_error<^^fx::early>().empty(), "one class as the only
 static_assert(modules::app_error<^^fx>().empty());
 static_assert(std::derived_from<cbot::app<^^fx>, cbot::bot> && cbot::app<^^fx>::module_list.size() == 3);
 
+static_assert(contains(modules::tables<^^twice>::clash, "command 'go' is handled by two modules: one::go and two::go"),
+              "Review Focus 3: two modules with one command");
+static_assert(contains(modules::tables<^^twice::one, ^^twice::three>::clash, "button type"),
+              "two modules with one button type");
+static_assert(contains(modules::tables<^^twice_state>::clash, "state"), "two modules with one state");
 static_assert(contains(modules::cycle_error<^^cyc>(), "cycle: a -> b -> a"),
               "a cycle between modules is named");
 
