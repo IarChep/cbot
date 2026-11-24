@@ -33,7 +33,7 @@ class sqlite_backend final : public sql_backend {
     exec("PRAGMA synchronous=NORMAL", {});
   }
 
-  bool is_postgres() const noexcept override { return false; }
+  sql_dialect dialect() const noexcept override { return sql_dialect::sqlite; }
 
   // Statements are prepared once per connection and reused (as Python's sqlite3 and rusqlite's
   // prepare_cached do): parsing a statement costs as much as running a small one. Callers hold the

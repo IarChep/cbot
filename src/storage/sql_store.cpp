@@ -30,6 +30,7 @@ struct sql_store::tx_view final : sql_database, kv_store {
   sql_store& s;
   explicit tx_view(sql_store& st) : s(st) {}
 
+  sql_dialect dialect() const noexcept override { return s.dialect(); }
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
     return s.run(std::move(sql), std::move(params));
   }
@@ -79,7 +80,7 @@ task<sql_result> sql_store::run(std::string sql, std::vector<sql_value> params) 
 task<void> sql_store::init() {
   {
     auto l = co_await acquire();
-    if (backend_->is_postgres()) {
+    if (backend_->dialect() == sql_dialect::postgres) {
       co_await run("CREATE TABLE IF NOT EXISTS cbot_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)", {});
       co_await run("ALTER TABLE cbot_kv ADD COLUMN IF NOT EXISTS expires_at BIGINT", {});
       co_await run("ALTER TABLE cbot_kv ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1", {});
@@ -249,7 +250,7 @@ task<bool> sql_store::kv_remove(std::string key) {
 
 task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(std::string prefix) {
   sql_result r;
-  if (backend_->is_postgres()) {
+  if (backend_->dialect() == sql_dialect::postgres) {
     r = co_await run(std::format("SELECT key, value FROM cbot_kv WHERE starts_with(key, ?) AND {} ORDER BY key COLLATE \"C\"", live),
                      {std::move(prefix), unix_now()});
   } else {
@@ -265,7 +266,7 @@ task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(std::s
 task<std::int64_t> sql_store::kv_incr(std::string key, std::int64_t by) {
   // One statement: an expired value counts as 0 and loses its expiry; a non-integer value matches no
   // row (SQLite casts 'abc' to 0 silently, so the WHERE clause rejects it explicitly).
-  std::string_view num = backend_->is_postgres() ? "BIGINT" : "INTEGER";
+  std::string_view num = backend_->dialect() == sql_dialect::postgres ? "BIGINT" : "INTEGER";
   auto now = unix_now();
   auto sql = std::format(
       "INSERT INTO cbot_kv(key, value, expires_at, version) VALUES(?, ?, NULL, ?) ON CONFLICT(key) DO UPDATE SET "

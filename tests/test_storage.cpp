@@ -237,6 +237,7 @@ int main() {
     loop.run(kv_suite(*db, "sqlite"));
     loop.run(check_kv(*db, "sqlite"));
     loop.run(check_store(*db, "sqlite"));
+    expect(db->dialect() == storage::sql_dialect::sqlite, "sqlite: dialect");
     loop.run(sql_suite(*db));
   }
   {

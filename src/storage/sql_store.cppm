@@ -14,7 +14,7 @@ class sql_backend {
  public:
   virtual ~sql_backend() = default;
   virtual sql_result exec(const std::string& sql, const std::vector<sql_value>& params) = 0;
-  virtual bool is_postgres() const noexcept = 0;  // the only dialect switch
+  virtual sql_dialect dialect() const noexcept = 0;
 };
 
 // SQL database + KV store (table cbot_kv) over one connection. Every statement leases the
@@ -34,6 +34,7 @@ class sql_store final : public sql_database, public kv_store {
   std::chrono::milliseconds busy_timeout = default_busy_timeout;  // waiting longer for the connection throws
   std::chrono::milliseconds slow_tx_warning{1'000};
 
+  sql_dialect dialect() const noexcept override { return backend_->dialect(); }
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
   task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) override;
 

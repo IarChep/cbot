@@ -66,7 +66,7 @@ cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::string name
   co_await kv.incr("v");
   auto c = co_await kv.get_versioned("v");
   expect(c && c->json == "5" && c->version > b->version, name + " versioned: incr raises the version");
-  co_await kv.remove("v");
+  expect(co_await kv.remove("v") && !(co_await kv.remove("v")), name + " remove: true once, then false");
   co_await kv.set("v", "6");
   auto d = co_await kv.get_versioned("v");
   expect(d && d->version > c->version, name + " versioned: a re-created key gets a newer version (no ABA)");
@@ -100,6 +100,27 @@ cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::string name
 cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name) {
   using cbot::task;
   using cbot::storage::sql_value;
+  {  // pipeline: results in order; a failing statement names its index, and nothing after it runs
+    co_await db.query("CREATE TABLE pipe_t(a INTEGER)");
+    std::vector<cbot::storage::sql_statement> ok{{"INSERT INTO pipe_t VALUES(?)", {std::int64_t{1}}},
+                                                 {"INSERT INTO pipe_t VALUES(?)", {std::int64_t{2}}},
+                                                 {"SELECT count(*) FROM pipe_t", {}}};
+    auto r = co_await db.pipeline(std::move(ok));
+    expect(r.size() == 3 && r[2].rows.at(0).at(0) == sql_value{std::int64_t{2}}, name + " pipeline: results in order");
+    std::vector<cbot::storage::sql_statement> bad{{"INSERT INTO pipe_t VALUES(3)", {}},
+                                                  {"INSERT INTO no_such_table VALUES(1)", {}},
+                                                  {"INSERT INTO pipe_t VALUES(4)", {}}};
+    std::string what;
+    try {
+      co_await db.pipeline(std::move(bad));
+    } catch (const cbot::storage_error& e) {
+      what = e.what();
+    }
+    auto cnt = co_await db.query("SELECT count(*) FROM pipe_t");
+    expect(what.contains("statement 2") && cnt.rows.at(0).at(0) == sql_value{std::int64_t{3}},
+           name + " pipeline: the failing statement is named, later ones do not run: " + what);
+    co_await db.query("DROP TABLE pipe_t");
+  }
   co_await db.query("CREATE TABLE tx_t(a INTEGER)");
   try {
     co_await db.transaction([name](cbot::storage::sql_database& tx) -> task<void> {

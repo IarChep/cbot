@@ -105,6 +105,7 @@ int main() {
       loop.run(kv_suite(*db));
       loop.run(check_kv(*db, "postgres"));
       loop.run(check_store(*db, "postgres"));
+      expect(db->dialect() == storage::sql_dialect::postgres, "postgres: dialect");
       loop.run(sql_suite(*db));
     } catch (const std::exception& e) {
       expect(false, std::format("unexpected: {}", e.what()));

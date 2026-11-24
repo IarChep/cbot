@@ -116,7 +116,7 @@ class postgres_backend final : public sql_backend {
   sql_result exec(const std::string& sql, const std::vector<sql_value>& params) override {
     return storage::exec(conn_.get(), sql, params);
   }
-  bool is_postgres() const noexcept override { return true; }
+  sql_dialect dialect() const noexcept override { return sql_dialect::postgres; }
 
  private:
   std::unique_ptr<PGconn, conn_free> conn_;

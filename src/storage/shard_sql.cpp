@@ -22,6 +22,7 @@ std::uint64_t next_tx_id() {
 class shard0_sql final : public sql_database {
  public:
   explicit shard0_sql(std::shared_ptr<sql_store> s) : s_(std::move(s)) {}
+  sql_dialect dialect() const noexcept override { return s_->dialect(); }  // fixed at open: safe from any shard
 
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
     co_return co_await on_shard(
@@ -64,6 +65,7 @@ class shard0_sql final : public sql_database {
     shard0_sql& s;
     std::uint64_t id;
     tx_view(shard0_sql& owner, std::uint64_t i) : s(owner), id(i) {}
+    sql_dialect dialect() const noexcept override { return s.dialect(); }
     task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
       co_return co_await on_shard(
           0,

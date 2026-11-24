@@ -67,11 +67,24 @@ struct sql_result {
   std::int64_t affected = 0;  // rows changed by INSERT/UPDATE/DELETE
 };
 
+enum class sql_dialect { sqlite, postgres, mysql };
+
+// One statement of a pipeline.
+struct sql_statement {
+  std::string sql;
+  std::vector<sql_value> params;
+};
+
 // SQL database: one statement per query, `?` placeholders bound from `params`.
 class sql_database {
  public:
   virtual ~sql_database() = default;
+  virtual sql_dialect dialect() const noexcept = 0;
   virtual task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) = 0;
+  // Statements sent together (Postgres pipeline mode; others one after another by default), results
+  // in order. A failing statement throws storage_error naming it ("statement 2: ..."); the ones
+  // after it do not run. Not a transaction: the ones before it stay applied.
+  virtual task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements);
   // Runs `body` in a transaction: committed if it returns, rolled back (and rethrown) if it throws.
   virtual task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) = 0;
 };
