@@ -288,6 +288,15 @@ void dispatch() {
     expect(replied(fb.text("/ban 3", 1, 1), "shop text"), "guard refuses: selection goes on, as with a filter");
     expect(replied(fb.text("/boom"), admin_on ? "admin failed: boom" : "shop text"), "the module's on::error");
   }
+  {  // the bot's filter() applies to module rules as to its own (found by a security review)
+    testing::fake_bot fb;
+    modules::shard_set<^^dm> set(modules::shard_env{.api = &fb.env().api, .db = &fb.db()});
+    fb.routes().use_modules(&rules::rules);
+    fb.routes().filter(F::from(7));
+    fb.configure([&](services& sv) { sv.modules = &set; });
+    expect(!replied(fb.text("/buy milk", 1, 1), "bought"), "filter refuses user 1: no module rule runs");
+    expect(replied(fb.text("/buy milk", 1, 7), "bought milk"), "filter lets user 7 through");
+  }
   testing::fake_bot clash;
   clash.routes().use_modules(&rules::rules);
   clash.routes().command("buy", [](context&) { return "mine"; });

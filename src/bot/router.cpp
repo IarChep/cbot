@@ -251,7 +251,8 @@ task<void> router::route(context& ctx) {
   rule* hit = nullptr;
   const mentry* mhit = nullptr;  // a module's rule (spec C.6: at each stage the modules come first)
   void* mods = ctx.env().modules;
-  const module_rules* mr = mods ? modules_ : nullptr;
+  // module rules belong to this router: its filter() applies to them as to its own rules
+  const module_rules* mr = mods && modules_ && scope_->filter(ctx) ? modules_ : nullptr;
   // the cancel command wins over state rules: it must be able to leave any state
   bool cancel = !ctx.command().empty() && ctx.command() == ctx.env().cancel_command;
   bool module_states = mr && !mr->states.empty();
