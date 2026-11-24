@@ -184,13 +184,34 @@ int main() {
     expect(got == 17, "a second typed button");
     got = 0;
     out = bot.press(encode_button(old_cnt{true}));
-    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery" && out[0].json.contains("out of date"),
-           "a button of an older schema: answered as out of date, not decoded");
+    expect(got == 0 && raw == encode_button(old_cnt{true}), "with a rule for raw data, that rule takes an old button");
     out = bot.press("yes");
     expect(got == 0 && raw == "yes" && out.size() == 1, "raw callback data goes to on_callback(f)");
     raw.clear();
     out = bot.press(std::string(64, 'z'));  // any UTF-8 is some number; its type id is not a registered one
     expect(got == 0 && raw == std::string(64, 'z') && out.size() == 1, "long raw data goes to on_callback(f) untouched");
+    // Any UTF-8 string is some number, and some raw strings carry a registered type's id ('Юз}Р' carries
+    // cnt's). Raw data is still raw (spec D.7).
+    auto twin_of = [](auto want) {  // random printable strings: a fixed family may miss some ids
+      std::mt19937 gen(7);
+      for (int i = 0; i < 10'000'000; ++i) {
+        std::string s;  // Latin and Cyrillic, as raw data of real bots ("yes", "да")
+        for (int k = 0; k < 4; ++k) {
+          int cp = std::uniform_int_distribution<int>(0, 1)(gen) ? std::uniform_int_distribution<int>(0x21, 0x7e)(gen)
+                                                                : std::uniform_int_distribution<int>(0x410, 0x44f)(gen);
+          if (cp < 0x80) s += char(cp);
+          else s += {char(0xC0 | (cp >> 6)), char(0x80 | (cp & 0x3F))};
+        }
+        if (auto t = peek_tag(s); t && want(*t)) return s;
+      }
+      return std::string("none");
+    };
+    for (auto twin : {twin_of([](button_tag_t t) { return t.id == button_tag<cnt>().id && t.check != button_tag<cnt>().check; })}) {
+      expect(twin != "none", "a raw string with the wanted id exists");
+      raw.clear();
+      out = bot.press(twin);
+      expect(got == 0 && raw == twin, std::format("raw data '{}' with a typed id goes to on_callback(f), got '{}'", twin, raw));
+    }
     expect_throws<std::logic_error>([&] { bot.routes().on_callback<cnt>([](context&, cnt) {}); },
                                     "two on_callback<T> for one type");
     expect_throws<std::logic_error>([&] { bot.routes().on_callback<clash>([](context&, clash) {}); },
@@ -199,6 +220,16 @@ int main() {
     r2.on_state(a::step::one, [](context&) {});
     r2.on_state(b::step::one, [](context&) {});  // qualified keys: no clash
     expect(true, "same enum name in two namespaces");
+  }
+
+  // ---- an old button with no rule for raw data: out of date ----
+  {
+    testing::fake_bot bot;
+    int got = 0;
+    bot.routes().on_callback<new_cnt>([&](context&, new_cnt c) { got = 10 + c.step; });
+    auto out = bot.press(encode_button(old_cnt{true}));
+    expect(got == 0 && out.size() == 1 && out[0].method == "answerCallbackQuery" && out[0].json.contains("out of date"),
+           "a button of an older schema: answered as out of date, not decoded");
   }
 
   // ---- button data stored on the server (spec D.5) ----

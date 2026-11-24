@@ -40,6 +40,7 @@ struct module_rules {
   struct entry {
     std::string_view key;          // command name or state key, else ""
     std::uint16_t button = 0;      // button data type id
+    std::uint16_t button_check = 0;  // and its schema check
     std::uint32_t module = 0;      // index in names
     match_fn match = nullptr;      // which updates (states and catch-all rules)
     check_fn check = nullptr;            // nullptr: no async guard
@@ -231,7 +232,7 @@ class router {
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);
   void set_usage(std::string name, std::pair<std::string, std::string> usage);
-  router& add_button(std::uint16_t id, std::string type, predicate when, handler h);
+  router& add_button(button_tag_t tag, std::string type, predicate when, handler h);
   void add_button_id(std::uint16_t id, std::string type);
   task<void> run_rule(rule& r, context& ctx);
   task<void> report(context& ctx, std::exception_ptr e);
@@ -245,6 +246,7 @@ class router {
   std::map<std::string, std::pair<std::string, std::string>> usages_;  // command -> parameters, field help
   std::unordered_map<std::string, std::string> state_keys_;  // -> type, for clashes
   std::unordered_map<std::uint16_t, std::string> button_ids_;  // -> type, for clashes
+  std::unordered_map<std::uint16_t, std::uint16_t> button_checks_;  // -> schema check
   error_handler on_error_;
   const module_rules* modules_ = nullptr;
   std::string username_;
@@ -255,7 +257,7 @@ template <class T, class Fn>
   requires std::invocable<Fn&, context&, T>
 router& router::on_callback(Fn f, predicate p) {
   static_assert(button_data<T>, button_schema::error<T>());
-  return add_button(button_tag<T>().id, std::string(json::qualified_name<T>()), std::move(p),
+  return add_button(button_tag<T>(), std::string(json::qualified_name<T>()), std::move(p),
                     [f = std::move(f)](context& c) mutable -> task<void> {
                       auto* stored = c.find<detail::stored_record>();
                       auto d = stored ? decode_stored<T>(stored->text) : decode_button<T>(c.callback()->data.value_or(""));

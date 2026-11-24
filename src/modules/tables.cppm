@@ -268,6 +268,7 @@ consteval module_rules::entry make_entry() {
   } else if constexpr (H.k == kind::button) {
     using T = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(H.method)[1]):]>;
     e.button = button_tag<T>().id;
+    e.button_check = button_tag<T>().check;
   } else if constexpr (H.k == kind::state) {
     using A = [:plain(std::meta::type_of(H.annotation)):];
     constexpr auto v = std::meta::extract<A>(H.annotation).value;

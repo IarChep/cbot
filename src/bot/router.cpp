@@ -57,6 +57,7 @@ router::router(const router& o)
       usages_(o.usages_),
       state_keys_(o.state_keys_),
       button_ids_(o.button_ids_),
+      button_checks_(o.button_checks_),
       on_error_(o.on_error_),
       modules_(o.modules_),
       username_(o.username_) {
@@ -170,10 +171,11 @@ void router::add_button_id(std::uint16_t id, std::string type) {
                                      it->second, type, id));
 }
 
-router& router::add_button(std::uint16_t id, std::string type, predicate when, handler h) {
-  add_button_id(id, std::move(type));
+router& router::add_button(button_tag_t tag, std::string type, predicate when, handler h) {
+  add_button_id(tag.id, std::move(type));
   ++generation_;
-  buttons_.emplace(id, std::make_shared<rule>(std::move(when), std::move(h), scope_));
+  button_checks_.emplace(tag.id, tag.check);
+  buttons_.emplace(tag.id, std::make_shared<rule>(std::move(when), std::move(h), scope_));
   return *this;
 }
 
@@ -198,6 +200,7 @@ router& router::include(router sub) {
   std::ranges::move(sub.others_, std::back_inserter(others_));
   for (auto& [name, rules] : sub.commands_) std::ranges::move(rules, std::back_inserter(commands_[name]));
   buttons_.merge(sub.buttons_);
+  button_checks_.merge(sub.button_checks_);
   std::ranges::move(sub.descriptions_, std::back_inserter(descriptions_));
   usages_.merge(sub.usages_);
   return *this;
@@ -287,6 +290,8 @@ task<void> router::dispatch(context& ctx, std::move_only_function<task<void>(con
 task<void> router::route(context& ctx) {
   detail::context_access::parse_command(ctx, username_);
   rule* hit = nullptr;
+  rule* typed_hit = nullptr;  // a typed button rule that waits for the catch-all rules (see below)
+  const mentry* typed_mhit = nullptr;
   const mentry* mhit = nullptr;  // a module's rule (spec C.6: at each stage the modules come first)
   void* mods = ctx.env().modules;
   // Whether a module entry takes this update: 1 yes, 0 no, -1 its async guard must say (no coroutine
@@ -345,14 +350,23 @@ task<void> router::route(context& ctx) {
         ctx.set(detail::stored_record{std::move(*record)});
       }
     }
+    bool same_schema = true;
     if (id != 0 && module_buttons)
       if (auto* e = find_button(mr->buttons, id)) {
         int t = takes(*e);
         if (t < 0) t = co_await e->check(mods, ctx);
-        if (t) mhit = e;
+        if (t) mhit = e, same_schema = e->button_check == tag->check;
       }
     if (id != 0 && !mhit)
-      if (auto b = buttons_.find(id); b != buttons_.end() && matches(*b->second, ctx)) hit = b->second.get();
+      if (auto b = buttons_.find(id); b != buttons_.end() && matches(*b->second, ctx))
+        hit = b->second.get(), same_schema = button_checks_.at(id) == tag->check;
+    // The type's id but another schema check: an old button of the type, or raw data whose number
+    // happens to carry that id (any UTF-8 is some number; spec D.7). A rule for raw data that takes
+    // it wins; otherwise the typed handler answers "out of date".
+    if (!same_schema) {
+      typed_hit = std::exchange(hit, nullptr);
+      typed_mhit = std::exchange(mhit, nullptr);
+    }
   }
   if (!hit && !mhit && mr)
     for (auto& e : mr->others) {
@@ -367,6 +381,7 @@ task<void> router::route(context& ctx) {
     auto it = std::ranges::find_if(others_, [&](auto& r) { return matches(*r, ctx); });
     if (it != others_.end()) hit = it->get();
   }
+  if (!hit && !mhit) hit = typed_hit, mhit = typed_mhit;
   if (mhit)
     co_await mhit->call(mods, ctx);
   else if (hit)
