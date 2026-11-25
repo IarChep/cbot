@@ -4,6 +4,7 @@ import cbot.core;
 import cbot.net.socket;
 import cbot.storage;
 import cbot.storage.providers.redis;
+import cbot.storage.records;
 import cbot.testing;
 import cbot.testing.kv;
 
@@ -177,6 +178,59 @@ int main() {
     expect(srv.data.contains("bot:after"), "reconnects and retries after a dropped connection");
   }());
 
+  // ---- the redis provider (plan task 11): pipelining, error classes, no retries ----
+  auto url = std::format("redis://:s3cret@127.0.0.1:{}/2?prefix=bot:", l.port());
+  auto rp = loop.run(storage::redis_provider::open(storage::parse_url(url)));
+  loop.run([&]() -> task<> {
+    std::vector<task<void>> workers;
+    std::atomic<int> out_of_order = 0;
+    for (int w = 0; w < 50; ++w)
+      workers.push_back([](storage::redis_provider& p, std::atomic<int>& bad) -> task<void> {
+        std::int64_t last = 0;
+        for (int i = 0; i < 20; ++i) {
+          std::vector<std::string> cmd{"INCRBY", "bot:ctr", "1"};
+          auto r = co_await p.command(std::move(cmd));
+          if (r.num <= last) ++bad;
+          last = r.num;
+        }
+      }(rp, out_of_order));
+    auto rounds0 = rp.round_trips();
+    co_await when_all(std::move(workers));
+    expect(srv.data["bot:ctr"] == "1000" && out_of_order == 0, "redis provider: 1000 INCRBY from 50 tasks, replies in order");
+    expect(rp.round_trips() - rounds0 < 1000, std::format("redis provider: commands are pipelined ({} round trips for 1000)",
+                                                          rp.round_trips() - rounds0));
+
+    srv.drop_next = true;  // the server drops the connection with 10 commands in flight
+    std::vector<task<void>> ten;
+    int unknown = 0;
+    for (int i = 0; i < 10; ++i)
+      ten.push_back([](storage::redis_provider& p, int& n) -> task<void> {
+        try {
+          std::vector<std::string> cmd{"INCRBY", "bot:dropped", "1"};
+          (void)co_await p.command(std::move(cmd));
+        } catch (const storage_error& e) {
+          n += e.code() == storage_errc::unknown_outcome;
+        }
+      }(rp, unknown));
+    co_await when_all(std::move(ten));
+    expect(unknown == 10 && !srv.data.contains("bot:dropped"), std::format("redis provider: a drop with 10 in flight -> 10 x unknown_outcome, none retried ({})", unknown));
+    std::vector<std::string> after{"SET", "bot:after2", "x"};
+    co_await rp.command(std::move(after));
+    expect(srv.data.contains("bot:after2"), "redis provider: the next command reconnects");
+  }());
+  {
+    auto closed = tcp_listener::bind("127.0.0.1", 0).port();  // nobody listens there any more
+    auto np = loop.run(storage::redis_provider::open(storage::parse_url(std::format("redis://127.0.0.1:{}", closed))));
+    storage_errc code = storage_errc::other;
+    try {
+      std::vector<std::string> ping{"PING"};
+      loop.run(np.command(std::move(ping)));
+    } catch (const storage_error& e) {
+      code = e.code();
+    }
+    expect(code == storage_errc::unavailable, "redis provider: no server -> unavailable");
+  }
+
   auto bad = storage::open_redis({.host = "127.0.0.1", .port = l.port(), .password = "wrong"});
   expect_throws<storage_error>([&] { loop.run(bad->get("x")); }, "wrong password -> storage_error");
 
@@ -204,6 +258,17 @@ int main() {
   }
   try {
     loop.run(check_kv(*real, "valkey"));
+    auto vp = loop.run(storage::redis_provider::open(storage::parse_url(std::format("redis://127.0.0.1:{}?prefix=p:", port))));
+    auto sp = loop.run([](storage::redis_provider& p) -> task<storage::redis_space> { co_return co_await p.open_space({"t11"}); }(vp));
+    auto anyr = storage::make_any_records<storage::redis_provider>(sp);
+    loop.run(check_records(anyr, "valkey records"));
+    loop.run([&]() -> task<void> {  // pub/sub on its own connection
+      std::vector<std::string> got;
+      auto sub = co_await vp.subscribe("news", [&](std::string m) { got.push_back(std::move(m)); });
+      co_await vp.publish("news", "hello");
+      for (int i = 0; i < 100 && got.empty(); ++i) co_await sleep(std::chrono::milliseconds(10));
+      expect(got.size() == 1 && got[0] == "hello", "valkey: publish reaches the subscriber");
+    }());
   } catch (const std::exception& e) {
     expect(false, std::format("valkey: unexpected {}", e.what()));
   }

@@ -62,4 +62,61 @@ class redis final : public kv_store {
 
 std::shared_ptr<redis> open_redis(redis_config cfg);
 
+// ---- the redis provider (spec 4.4, 8) ----
+
+namespace detail {
+class redis_client;  // one connection, commands pipelined (redis.cpp)
+struct redis_sub;    // a subscriber connection (redis.cpp)
+}
+
+// A record space: keys "<prefix><space>:<key>"; the version of a key lives in "<key>\x1fv" with
+// the same TTL, every write is one Lua script (EVALSHA), so value and version change together.
+class redis_space {
+ public:
+  redis_space(detail::redis_client* c, std::string prefix) : c_(c), prefix_(std::move(prefix)) {}
+
+  op<std::optional<record>> get(std::string key, record_opts o);
+  op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o);
+  op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o);
+  op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl, record_opts o);
+  op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts o);
+  op<std::int64_t> add(std::string key, std::int64_t delta, record_opts o);
+  op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o);
+
+ private:
+  detail::redis_client* c_;
+  std::string prefix_;
+};
+
+// A subscription: messages go to the callback on this shard until it is destroyed.
+class redis_subscription {
+ public:
+  explicit redis_subscription(std::unique_ptr<detail::redis_sub> s) noexcept;
+  redis_subscription(redis_subscription&&) noexcept;
+  redis_subscription& operator=(redis_subscription&&) noexcept;
+  ~redis_subscription();
+
+ private:
+  std::unique_ptr<detail::redis_sub> s_;
+};
+
+// redis://[:password@]host[:port][/db][?prefix=p]. One connection per shard with commands
+// pipelined (several in flight; a batch per round trip). Never retries: a connection lost before a
+// command is sent — unavailable, after — unknown_outcome. Error replies: "not an integer" /
+// WRONGTYPE — invalid, LOADING / BUSY — unavailable / timeout.
+struct redis_provider {
+  static constexpr capabilities caps{.ttl = true, .cas = true, .pubsub = true};
+  using space = redis_space;
+
+  std::shared_ptr<detail::redis_client> client;
+
+  op<space> open_space(space_spec s);
+  // A raw command through the pipeline; an error reply throws storage_error.
+  task<resp_value> command(std::vector<std::string> args);
+  task<void> publish(std::string channel, std::string message);
+  task<redis_subscription> subscribe(std::string channel, std::move_only_function<void(std::string)> on_message);
+  std::size_t round_trips() const noexcept;  // tests: how many batches went out
+  static task<redis_provider> open(const url& u);
+};
+
 }  // namespace cbot::storage
