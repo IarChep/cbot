@@ -154,6 +154,9 @@ struct capabilities {
   bool pipeline = false;      // SQL statements sent without waiting for each answer
 };
 
+// How a batch of writes applies: all or nothing, or each on its own (one result per write).
+enum class batch_mode { atomic, independent };
+
 // A SQL database's differences, as data: the library builds every statement it runs from these
 // (no `if postgres` in common code).
 struct sql_dialect {

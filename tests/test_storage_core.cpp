@@ -4,6 +4,7 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.pool;
+import cbot.storage.sql;
 import cbot.testing;
 
 using namespace cbot;
@@ -237,12 +238,156 @@ task<void> pool_checks() {
   }
 }
 
+// ---- sql_engine ----
+
+struct log_state {
+  std::vector<std::pair<int, std::string>> log;  // (connection, statement)
+  event gate;
+  int connects = 0;
+  bool has(std::string_view sql) const {
+    return std::ranges::any_of(log, [&](auto& e) { return e.second == sql; });
+  }
+  int conn_of(std::string_view sql) const {
+    auto it = std::ranges::find_if(log, [&](auto& e) { return e.second == sql; });
+    return it == log.end() ? -1 : it->first;
+  }
+};
+task<st::sql_result> log_exec(log_state& s, int id, std::string sql) {
+  s.log.emplace_back(id, sql);
+  if (sql == "bad") throw storage_error(storage_errc::constraint, "bad statement");
+  if (sql == "wait") co_await s.gate.wait();
+  co_return st::sql_result{};
+}
+struct log_conn {
+  log_state* s;
+  int id;
+  st::op<st::sql_result> exec(st::statement_ref r, std::span<const st::sql_value>) {
+    return log_exec(*s, id, std::string(r.text));
+  }
+  st::op<void> reset() {
+    s->log.emplace_back(id, "RESET");
+    return {};
+  }
+};
+struct log_sql {
+  static constexpr st::sql_dialect dialect{.name = "log"};
+  using connection = log_conn;
+  log_state* s = nullptr;
+  st::op<log_conn> connect() { return log_conn{s, ++s->connects}; }
+  static task<log_sql> open(const st::url&) { co_return log_sql{}; }
+};
+struct log_sql_dollar {
+  static constexpr st::sql_dialect dialect{.name = "log$", .placeholders = st::sql_dialect::placeholder_style::dollar};
+  using connection = log_conn;
+  log_state* s = nullptr;
+  st::op<log_conn> connect() { return log_conn{s, ++s->connects}; }
+  static task<log_sql_dollar> open(const st::url&) { co_return log_sql_dollar{}; }
+};
+
+task<void> engine_checks() {
+  {  // a transaction commits on its own connection; a statement outside uses another
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 2);
+    co_await scope::run([&](scope& sc) -> task<void> {
+      sc.spawn(e.transaction([](st::sql_tx& tx) -> task<void> {
+        co_await tx.query("in-tx");
+        co_await tx.query("wait");
+      }));
+      for (int i = 0; i < 5; ++i) co_await yield();
+      co_await e.query("outside");
+      ls.gate.set();
+    });
+    expect(ls.conn_of("BEGIN") == ls.conn_of("in-tx") && ls.conn_of("BEGIN") == ls.conn_of("COMMIT") &&
+               ls.conn_of("outside") != ls.conn_of("BEGIN"),
+           "engine: a transaction holds its connection and commits");
+  }
+  {  // a failing body rolls back and rethrows
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 1);
+    bool threw = false;
+    try {
+      co_await e.transaction([](st::sql_tx& tx) -> task<void> {
+        co_await tx.query("x");
+        throw std::runtime_error("body failed");
+      });
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    expect(threw && ls.has("ROLLBACK") && !ls.has("COMMIT"), "engine: a failing body rolls back");
+  }
+  {  // a stopped body rolls back; the only connection is free again
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 1);
+    co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
+      sc.spawn(e.transaction([](st::sql_tx& tx) -> task<void> { co_await sleep(10s); }));
+      for (int i = 0; i < 5; ++i) co_await yield();
+      sc.request_stop();
+    }));
+    for (int i = 0; i < 5; ++i) co_await yield();
+    co_await e.query("after");
+    expect(ls.has("ROLLBACK") && ls.has("after"), "engine: a stopped transaction rolls back and frees its connection");
+  }
+  {  // nested transactions are refused
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 1);
+    storage_errc code = storage_errc::other;
+    try {
+      co_await e.transaction([](st::sql_tx& tx) -> task<void> {
+        co_await tx.transaction([](st::sql_tx&) -> task<void> { co_return; });
+      });
+    } catch (const storage_error& x) {
+      code = x.code();
+    }
+    expect(code == storage_errc::invalid, "engine: a nested transaction is invalid");
+  }
+  {  // atomic batch: a failure in the 2nd -> nothing after it, rolled back, named
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 1);
+    std::string what;
+    storage_errc code = storage_errc::other;
+    try {
+      (void)co_await e.pipeline({{"a", {}}, {"bad", {}}, {"c", {}}});
+    } catch (const storage_error& x) {
+      what = x.what(), code = x.code();
+    }
+    expect(what.contains("statement 2") && code == storage_errc::constraint && ls.has("ROLLBACK") && !ls.has("c") &&
+               !ls.has("COMMIT"),
+           "engine: atomic batch, all or nothing: " + what);
+  }
+  {  // independent batch: each on its own; the failing one does not cancel the others
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 1);
+    auto r = co_await e.pipeline_independent({{"a", {}}, {"bad", {}}, {"c", {}}});
+    expect(r.size() == 3 && r[0].has_value() && !r[1].has_value() && r[1].error().code() == storage_errc::constraint &&
+               r[2].has_value() && ls.has("c") && !ls.has("BEGIN"),
+           "engine: independent batch, one result per statement");
+  }
+  {  // `?` -> `$n` for a dollar dialect, outside quotes
+    expect(st::rewrite_placeholders("SELECT '?', ?, \"?\", ?", st::sql_dialect{.placeholders = st::sql_dialect::placeholder_style::dollar}) ==
+               "SELECT '?', $1, \"?\", $2",
+           "rewrite_placeholders: $n outside quotes");
+    log_state ls;
+    st::sql_engine<log_sql_dollar> e(log_sql_dollar{&ls}, 1);
+    co_await e.query("SELECT ?", {std::int64_t{1}});
+    expect(ls.has("SELECT $1"), "engine: a dollar dialect gets $n");
+  }
+  {  // the config binding: any_sql over an engine
+    log_state ls;
+    st::sql_engine<log_sql> e(log_sql{&ls}, 1);
+    auto any = st::make_any_sql(e);
+    co_await any.query("via-any");
+    co_await any.transaction([](st::sql_tx& tx) -> task<void> { co_await tx.query("any-tx"); });
+    expect(ls.has("via-any") && ls.has("any-tx") && any.dialect().name == "log", "any_sql: queries and transactions");
+  }
+}
+
 }  // namespace
 
 int main() {
   event_loop loop;
   loop.run(op_checks());
   loop.run(pool_checks());
+  loop.run(engine_checks());
 
   // ---- error classes ----
   storage_error plain("x");

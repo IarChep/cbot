@@ -44,6 +44,10 @@ class pool {
       if (p_) p_->give_back(i_);
     }
     C& operator*() const noexcept { return *p_->slots_[i_].conn; }
+    // An exchange is in flight (its caller was stopped half-way when this is still set at the end).
+    bool in_exchange() const noexcept { return p_->slots_[i_].running; }
+    // The connection was dropped after an unavailable / unknown_outcome error.
+    bool lost() const noexcept { return !p_->slots_[i_].conn; }
     C* operator->() const noexcept { return &*p_->slots_[i_].conn; }
 
     // Runs f(connection) — an awaitable — as one exchange: a stop half-way marks the connection
@@ -51,6 +55,7 @@ class pool {
     template <class F>
     auto run(F f) -> task<await_result_t<std::invoke_result_t<F&, C&>>> {
       auto& s = p_->slots_[i_];
+      if (!s.conn) throw storage_error(storage_errc::unavailable, "the connection was lost earlier in this lease");
       s.running = true;
       std::exception_ptr failed;
       bool drop = false;
