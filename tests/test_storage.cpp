@@ -327,6 +327,12 @@ cbot::task<int> memory_provider_shard(std::size_t i, std::vector<std::filesystem
   auto any = storage::make_any_records<storage::memory_provider>(space);
   storage::sql_engine<storage::memory_provider> sql(p, 1);
   files[i] = p.sql_file();
+  if (i == 0) {  // a private directory: other local users cannot read the bot's data
+    auto perms = std::filesystem::status(p.sql_file().parent_path()).permissions();
+    expect(p.sql_file().parent_path() != std::filesystem::temp_directory_path() &&
+               (perms & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) == std::filesystem::perms::none,
+           "memory provider: the SQL file lives in a directory only the owner can enter");
+  }
   if (i == 1) {
     co_await any.put("from1", "1", {}, {.shard_hint = 7});
     co_await sql.query("CREATE TABLE m9(x INTEGER)");
@@ -355,7 +361,8 @@ void memory_provider_tests() {
     s.run<int>([&](std::size_t i) { return memory_provider_shard(i, files); });
   }
   expect(files[0] == files[3] && !files[0].empty(), "memory provider: every shard has the same SQL file");
-  expect(!std::filesystem::exists(files[0]), "memory provider: the SQL file is gone with the store");
+  expect(!std::filesystem::exists(files[0]) && !std::filesystem::exists(files[0].parent_path()),
+         "memory provider: the SQL file and its directory are gone with the store");
   {  // one loop: a hit is answered without a coroutine frame
     cbot::event_loop loop;
     auto p = loop.run(storage::memory_provider::open(storage::parse_url("memory")));

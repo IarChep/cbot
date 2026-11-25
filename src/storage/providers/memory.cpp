@@ -1,3 +1,8 @@
+module;
+#ifndef _WIN32
+#include <stdlib.h>
+#include <errno.h>
+#endif
 module cbot.storage.providers.memory;
 import std;
 import cbot.error;
@@ -121,17 +126,34 @@ namespace detail {
 struct memory_store {
   explicit memory_store(std::size_t partitions) : parts(std::max<std::size_t>(partitions, 1)) {
 #ifdef CBOT_WITH_SQLITE
-    std::random_device rd;
-    auto id = (std::uint64_t(rd()) << 32) | rd();
-    sql_file = std::filesystem::temp_directory_path() / std::format("cbot-memory-{:016x}.db", id);
+    sql_file = private_dir() / "memory.db";
 #endif
   }
   memory_store(const memory_store&) = delete;
   memory_store& operator=(const memory_store&) = delete;
   ~memory_store() {
     if (sql_file.empty()) return;
-    std::error_code ec;  // nothing to do if it was never created
-    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(sql_file.string() + ext, ec);
+    std::error_code ec;  // the database, its WAL files and the directory
+    std::filesystem::remove_all(sql_file.parent_path(), ec);
+  }
+
+  // A new directory only this user can enter, for the SQL file: the bot's data must not be
+  // readable by other local users (the shared temporary directory, a file created 0644).
+  static std::filesystem::path private_dir() {
+#ifdef _WIN32
+    // %TEMP% is per user on Windows; a random name that must not exist yet
+    std::random_device rd;
+    auto id = (std::uint64_t(rd()) << 32) | rd();
+    auto dir = std::filesystem::temp_directory_path() / std::format("cbot-memory-{:016x}", id);
+    if (!std::filesystem::create_directory(dir))
+      throw storage_error(storage_errc::unavailable, "memory: cannot create a private directory");
+    return dir;
+#else
+    auto tmpl = (std::filesystem::temp_directory_path() / "cbot-memory-XXXXXX").string();
+    if (!::mkdtemp(tmpl.data()))  // mode 0700
+      throw storage_error(storage_errc::unavailable, std::format("memory: mkdtemp: {}", std::system_category().message(errno)));
+    return tmpl;
+#endif
   }
 
   std::size_t owner(const std::string& key, std::optional<std::int64_t> hint) const {
