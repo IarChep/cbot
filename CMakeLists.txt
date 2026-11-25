@@ -63,6 +63,7 @@ cbot_add(cbot_lib
           src/storage/pool.cppm
           src/storage/sql.cppm
           src/storage/records.cppm
+          src/storage/sql_records.cppm
           src/storage/sql_store.cppm
           src/storage/database.cppm
           src/storage/open.cppm
@@ -105,6 +106,7 @@ cbot_add(cbot_lib
           src/tg/updates.cpp
           src/storage/storage.cpp
           src/storage/sql.cpp
+          src/storage/sql_records.cpp
           src/storage/providers/redis.cpp
           src/storage/sql_store.cpp
           src/storage/providers/memory.cpp

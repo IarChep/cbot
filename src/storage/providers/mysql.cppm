@@ -53,6 +53,7 @@ struct mysql_provider {
       .prefix_match = "LEFT({col}, CHAR_LENGTH({arg})) = {arg}",
       .begin = "START TRANSACTION",
       .supports_pipeline = false,
+      .lock_suffix = " FOR UPDATE",
   };
   using connection = mysql_connection;
 

@@ -44,6 +44,8 @@ struct postgres_provider {
       .key_text_type = "TEXT",
       .prefix_match = "starts_with({col}, {arg})",
       .supports_pipeline = true,
+      .order_bytes = " COLLATE \"C\"",
+      .lock_suffix = " FOR UPDATE",
   };
   using connection = postgres_connection;
 

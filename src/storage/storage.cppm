@@ -173,6 +173,8 @@ struct sql_dialect {
   std::string_view prefix_match = "substr({col}, 1, length({arg})) = {arg}";
   std::string_view begin = "BEGIN", commit = "COMMIT", rollback = "ROLLBACK";
   bool supports_pipeline = false;
+  std::string_view order_bytes = "";  // ORDER BY a text column in byte order (Postgres: COLLATE "C")
+  std::string_view lock_suffix = "";  // SELECT ... that locks the row until the transaction ends
 };
 
 // A statement and a stable id (0: run once) under which a connection may keep it prepared.

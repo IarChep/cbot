@@ -5,6 +5,8 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.sql;
+import cbot.storage.records;
+import cbot.storage.sql_records;
 import cbot.storage.providers.mysql;
 import cbot.testing;
 import cbot.testing.kv;
@@ -40,6 +42,10 @@ task<void> suite(server& srv) {
   storage::sql_engine<storage::mysql_provider> e(std::move(p), 4);
   auto any = storage::make_any_sql(e);
   co_await check_sql(any, "mysql");
+  storage::sql_records<storage::mysql_provider> recs(e);
+  auto rsp = co_await recs.open_space({"cbot_t10"});
+  auto anyr = storage::make_any_records<storage::sql_records<storage::mysql_provider>>(rsp);
+  co_await check_records(anyr, "mysql records");
   {  // `?` inside a string literal is not a parameter; typed values back
     auto r = co_await any.query("SELECT 'x?y' AS a, ? AS b, 2.5 AS c, NULL AS d", {std::int64_t{7}});
     expect(r.rows.size() == 1 && r.rows[0][0] == sql_value{std::string("x?y")} && r.rows[0][1] == sql_value{std::int64_t{7}} &&

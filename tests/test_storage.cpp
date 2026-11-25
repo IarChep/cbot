@@ -4,6 +4,7 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.sql;
 import cbot.storage.records;
+import cbot.storage.sql_records;
 import cbot.storage.database;
 import cbot.storage.providers.memory;
 import cbot.storage.sql_store;
@@ -419,6 +420,10 @@ int main() {
     storage::sql_engine<storage::sqlite_provider> me(std::move(mp), 1);
     auto many = storage::make_any_sql(me);
     loop.run(check_sql(many, "sqlite provider :memory:"));
+    storage::sql_records<storage::sqlite_provider> recs(e);
+    auto rsp = loop.run([](storage::sql_records<storage::sqlite_provider>& r) -> task<storage::sql_records<storage::sqlite_provider>::space> { co_return co_await r.open_space({"cbot_t10"}); }(recs));
+    auto anyr = storage::make_any_records<storage::sql_records<storage::sqlite_provider>>(rsp);
+    loop.run(check_records(anyr, "sqlite records"));
     auto fp = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite:" + path.string() + "?sync=full")));
     storage::sql_engine<storage::sqlite_provider> fe(std::move(fp), 1);
     auto sync = loop.run(fe.query("PRAGMA synchronous"));

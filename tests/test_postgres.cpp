@@ -5,6 +5,8 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.sql;
+import cbot.storage.records;
+import cbot.storage.sql_records;
 import cbot.storage.database;
 import cbot.storage.providers.postgres;
 import cbot.storage.open;
@@ -139,6 +141,10 @@ cbot::task<void> provider_suite(std::string dir) {
   storage::sql_engine<storage::postgres_provider> e(std::move(p), 4);
   auto any = storage::make_any_sql(e);
   co_await check_sql(any, "postgres provider");
+  storage::sql_records<storage::postgres_provider> recs(e);
+  auto rsp = co_await recs.open_space({"cbot_t10"});
+  auto anyr = storage::make_any_records<storage::sql_records<storage::postgres_provider>>(rsp);
+  co_await check_records(anyr, "postgres records");
   {  // a pool of 4: four statements at once
     auto t0 = cbot::now();
     co_await scope::run([&](scope& sc) -> task<void> {
