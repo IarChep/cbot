@@ -324,3 +324,37 @@ cbot::task<void> check_records(cbot::storage::any_records& r, std::string name) 
   for (auto k : {"a", "n", "w", "s:1", "s:2", "s_x", "t:short", "t:long", "cnt"}) co_await r.remove(k);
 }
 
+cbot::task<void> check_errors(cbot::storage::any_sql& db, std::size_t pool_size, std::string name) {
+  using namespace cbot;
+  co_await db.query("DROP TABLE IF EXISTS cbot_check_err");
+  co_await db.query("CREATE TABLE cbot_check_err(id BIGINT PRIMARY KEY)");
+  co_await db.query("INSERT INTO cbot_check_err(id) VALUES(?)", {std::int64_t{1}});
+  auto code_of = [](storage::any_sql& d, std::string sql, std::vector<storage::sql_value> p) -> task<storage_errc> {
+    storage_errc c = storage_errc::other;
+    try {
+      co_await d.query(std::move(sql), std::move(p));
+    } catch (const storage_error& e) {
+      c = e.code();
+    }
+    co_return c;
+  };
+  expect(co_await code_of(db, "INSERT INTO cbot_check_err(id) VALUES(?)", {std::int64_t{1}}) == storage_errc::constraint,
+         name + " errors: a duplicate key is constraint");
+  expect(co_await code_of(db, "SELECT * FROM no_such_table_here", {}) == storage_errc::invalid,
+         name + " errors: an unknown table is invalid");
+  // every connection held by a transaction: the next statement waits busy_timeout, then timeout
+  db.set_busy_timeout(std::chrono::milliseconds(100));
+  event release;
+  storage_errc busy = storage_errc::other;
+  co_await scope::run([&](scope& sc) -> task<void> {
+    for (std::size_t i = 0; i < pool_size; ++i)
+      sc.spawn(db.transaction([&release](storage::sql_tx&) -> task<void> { co_await release.wait(); }));
+    co_await sleep(std::chrono::milliseconds(50));
+    busy = co_await code_of(db, "SELECT 1", {});
+    release.set();
+  });
+  db.set_busy_timeout(storage::default_busy_timeout);
+  expect(busy == storage_errc::timeout, name + " errors: a full pool is timeout");
+  co_await db.query("DROP TABLE cbot_check_err");
+}
+

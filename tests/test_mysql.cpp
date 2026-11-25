@@ -42,6 +42,7 @@ task<void> suite(server& srv) {
   storage::sql_engine<storage::mysql_provider> e(std::move(p), 4);
   auto any = storage::make_any_sql(e);
   co_await check_sql(any, "mysql");
+  co_await check_errors(any, 4, "mysql");
   storage::sql_records<storage::mysql_provider> recs(e);
   auto rsp = co_await recs.open_space({"cbot_t10"});
   auto anyr = storage::make_any_records<storage::sql_records<storage::mysql_provider>>(rsp);

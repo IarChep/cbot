@@ -416,6 +416,7 @@ int main() {
     storage::sql_engine<storage::sqlite_provider> e(std::move(p), 3);
     auto any = storage::make_any_sql(e);
     loop.run(check_sql(any, "sqlite provider"));
+    loop.run(check_errors(any, 3, "sqlite provider"));
     auto mp = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite::memory:")));
     storage::sql_engine<storage::sqlite_provider> me(std::move(mp), 1);
     auto many = storage::make_any_sql(me);

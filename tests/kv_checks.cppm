@@ -26,3 +26,7 @@ export cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name);
 // The records facet contract over the config binding (plan task 9): versions, create / replace /
 // remove with an expected version, TTL, scan, add, and concurrent compare-and-set loops.
 export cbot::task<void> check_records(cbot::storage::any_records& r, std::string name);
+
+// Error classes at the boundary (plan task 12): a duplicate key outside a batch is constraint, a
+// syntax error invalid, a statement waiting for a pool whose every connection is leased — timeout.
+export cbot::task<void> check_errors(cbot::storage::any_sql& db, std::size_t pool_size, std::string name);

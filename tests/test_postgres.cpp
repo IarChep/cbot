@@ -141,6 +141,7 @@ cbot::task<void> provider_suite(std::string dir) {
   storage::sql_engine<storage::postgres_provider> e(std::move(p), 4);
   auto any = storage::make_any_sql(e);
   co_await check_sql(any, "postgres provider");
+  co_await check_errors(any, 4, "postgres provider");
   storage::sql_records<storage::postgres_provider> recs(e);
   auto rsp = co_await recs.open_space({"cbot_t10"});
   auto anyr = storage::make_any_records<storage::sql_records<storage::postgres_provider>>(rsp);

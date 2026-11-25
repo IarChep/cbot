@@ -203,6 +203,7 @@ class any_sql {
     virtual task<void> transaction(tx_body body) = 0;
     virtual task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) = 0;
     virtual task<independent_results> pipeline_independent(std::vector<sql_statement> statements) = 0;
+    virtual void set_busy_timeout(std::chrono::milliseconds t) noexcept = 0;
   };
   explicit any_sql(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
 
@@ -217,6 +218,8 @@ class any_sql {
   inline task<independent_results> pipeline_independent(std::vector<sql_statement> statements) {
     return i_->pipeline_independent(std::move(statements));
   }
+  // How long a statement waits for a free connection before storage_error (timeout).
+  inline void set_busy_timeout(std::chrono::milliseconds t) noexcept { i_->set_busy_timeout(t); }
 
  private:
   std::unique_ptr<iface> i_;
@@ -239,6 +242,7 @@ any_sql make_any_sql(sql_engine<P>& e) {
     task<independent_results> pipeline_independent(std::vector<sql_statement> statements) override {
       return e.pipeline_independent(std::move(statements));
     }
+    void set_busy_timeout(std::chrono::milliseconds t) noexcept override { e.connections().busy_timeout = t; }
   };
   return any_sql(std::make_unique<impl>(e));
 }
