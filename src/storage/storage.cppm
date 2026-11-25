@@ -62,6 +62,10 @@ class [[nodiscard]] op<void> {
   task<void> t_;
 };
 
+// How long a statement waits for a free connection of the pool, and SQLite for its file lock
+// between the connections of several shards.
+inline constexpr std::chrono::milliseconds default_busy_timeout{30'000};
+
 // ---- URLs ----
 
 // A storage URL: scheme://[user[:password]@]host[:port][/path][?k=v&...], or the short forms

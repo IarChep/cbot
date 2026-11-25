@@ -3,6 +3,7 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
+import cbot.storage.pool;
 import cbot.testing;
 
 using namespace cbot;
@@ -104,11 +105,144 @@ task<void> op_checks() {
   expect(!resumed, "op: a stopped await does not resume the caller");
 }
 
+// ---- pool<C> ----
+
+struct gate_state {
+  event gate;
+  int running = 0, most = 0, resets = 0, connects = 0, calls = 0;
+  std::deque<storage_errc> fail_next;  // the next exec calls fail with these classes
+};
+task<st::sql_result> gate_exec(gate_state& g, std::string sql) {
+  ++g.calls;
+  if (!g.fail_next.empty()) {
+    auto c = g.fail_next.front();
+    g.fail_next.pop_front();
+    throw storage_error(c, "scripted failure");
+  }
+  g.most = std::max(g.most, ++g.running);
+  struct down {
+    int& r;
+    ~down() { --r; }
+  } d{g.running};
+  if (sql == "wait") co_await g.gate.wait();
+  co_return st::sql_result{};
+}
+struct gate_conn {
+  gate_state* g;
+  int id;
+  st::op<st::sql_result> exec(st::statement_ref s, std::span<const st::sql_value>) {
+    return gate_exec(*g, std::string(s.text));
+  }
+  st::op<void> reset() {
+    ++g->resets;
+    return {};
+  }
+};
+static_assert(st::sql_connection<gate_conn>);
+
+std::unique_ptr<st::pool<gate_conn>> make_pool(gate_state& g, std::size_t n) {
+  return std::make_unique<st::pool<gate_conn>>(n, [&g]() -> st::op<gate_conn> { return gate_conn{&g, ++g.connects}; });
+}
+task<st::sql_result> run_on(st::pool<gate_conn>& p, std::string sql) {
+  auto l = co_await p.acquire();
+  co_return co_await l.run([&](gate_conn& c) { return c.exec({sql}, {}); });
+}
+
+task<void> pool_checks() {
+  {  // lazy: no connection before the first statement; three at once on three, the fourth waits
+    gate_state g;
+    auto p = make_pool(g, 3);
+    expect(g.connects == 0, "pool: connects lazily");
+    co_await scope::run([&](scope& sc) -> task<void> {
+      for (int i = 0; i < 4; ++i) sc.spawn([](st::pool<gate_conn>& pp) -> task<void> { (void)co_await run_on(pp, "wait"); }(*p));
+      for (int i = 0; i < 5; ++i) co_await yield();
+      expect(g.running == 3 && g.most == 3, std::format("pool: 3 statements at once with 3 connections ({})", g.most));
+      g.gate.set();
+    });
+    expect(g.calls == 4 && g.running == 0 && g.connects == 3, "pool: the fourth ran on a freed connection");
+  }
+  {  // a statement stopped half-way: its connection is reset before the next statement
+    gate_state g;
+    auto p = make_pool(g, 1);
+    co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
+      sc.spawn([](st::pool<gate_conn>& pp) -> task<void> { (void)co_await run_on(pp, "wait"); }(*p));
+      while (g.running == 0) co_await yield();
+      sc.request_stop();
+    }));
+    (void)co_await run_on(*p, "next");
+    expect(g.resets == 1, std::format("pool: a stopped statement resets its connection ({} resets)", g.resets));
+  }
+  {  // every connection leased: busy after busy_timeout, a timeout-class error, not a hang
+    gate_state g;
+    auto p = make_pool(g, 1);
+    p->busy_timeout = 30ms;
+    auto held = co_await p->acquire();
+    storage_errc code = storage_errc::other;
+    std::string what;
+    try {
+      (void)co_await run_on(*p, "x");
+    } catch (const storage_error& e) {
+      code = e.code(), what = e.what();
+    }
+    expect(code == storage_errc::timeout && what.contains("busy"), "pool: busy_timeout -> timeout: " + what);
+  }
+  {  // unavailable: the connection is dropped and the retry runs on a new one
+    gate_state g;
+    auto p = make_pool(g, 1);
+    g.fail_next = {storage_errc::unavailable};
+    auto r = co_await st::with_retry(*p, false, [](gate_conn& c) { return c.exec({"x"}, {}); });
+    (void)r;
+    expect(g.calls == 2 && g.connects == 2, std::format("with_retry: unavailable is retried on a new connection "
+                                                        "(calls {}, connects {})", g.calls, g.connects));
+  }
+  {  // unknown_outcome, not idempotent: no retry
+    gate_state g;
+    auto p = make_pool(g, 1);
+    g.fail_next = {storage_errc::unknown_outcome};
+    storage_errc code = storage_errc::other;
+    try {
+      (void)co_await st::with_retry(*p, false, [](gate_conn& c) { return c.exec({"add"}, {}); });
+    } catch (const storage_error& e) {
+      code = e.code();
+    }
+    expect(code == storage_errc::unknown_outcome && g.calls == 1, "with_retry: unknown_outcome of a non-idempotent op is not retried");
+    (void)co_await run_on(*p, "next");
+    expect(g.connects == 2, "pool: a connection that lost its exchange is replaced");
+  }
+  {  // unknown_outcome, idempotent: retried once
+    gate_state g;
+    auto p = make_pool(g, 1);
+    g.fail_next = {storage_errc::unknown_outcome};
+    (void)co_await st::with_retry(*p, true, [](gate_conn& c) { return c.exec({"get"}, {}); });
+    expect(g.calls == 2, "with_retry: unknown_outcome of an idempotent op is retried");
+    g.fail_next = {storage_errc::unavailable, storage_errc::unavailable};
+    storage_errc code = storage_errc::other;
+    try {
+      (void)co_await st::with_retry(*p, true, [](gate_conn& c) { return c.exec({"get"}, {}); });
+    } catch (const storage_error& e) {
+      code = e.code();
+    }
+    expect(code == storage_errc::unavailable, "with_retry: one retry only");
+  }
+  {  // other classes are not retried and keep the connection
+    gate_state g;
+    auto p = make_pool(g, 1);
+    g.fail_next = {storage_errc::constraint};
+    try {
+      (void)co_await st::with_retry(*p, true, [](gate_conn& c) { return c.exec({"x"}, {}); });
+    } catch (const storage_error&) {
+    }
+    (void)co_await run_on(*p, "next");
+    expect(g.calls == 2 && g.connects == 1, "with_retry: a constraint error is not retried; the connection stays");
+  }
+}
+
 }  // namespace
 
 int main() {
   event_loop loop;
   loop.run(op_checks());
+  loop.run(pool_checks());
 
   // ---- error classes ----
   storage_error plain("x");

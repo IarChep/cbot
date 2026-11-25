@@ -60,6 +60,7 @@ cbot_add(cbot_lib
           src/tg/api.cppm
           src/tg/updates.cppm
           src/storage/storage.cppm
+          src/storage/pool.cppm
           src/storage/sql_store.cppm
           src/storage/database.cppm
           src/storage/open.cppm

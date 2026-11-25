@@ -5,9 +5,6 @@ import cbot.storage;
 
 export namespace cbot::storage {
 
-// How long a statement waits for the connection: sql_store's lease, and SQLite's own lock between
-// the connections of several shards to one file.
-inline constexpr std::chrono::milliseconds default_busy_timeout{30'000};
 
 // One connection of a SQL driver. sql_store calls it one statement at a time (never two at once on
 // one connection). A blocking driver (SQLite) runs its call in offload(); a native one waits with
