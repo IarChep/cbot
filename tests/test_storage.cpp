@@ -2,6 +2,7 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
+import cbot.storage.sql;
 import cbot.storage.database;
 import cbot.storage.providers.memory;
 import cbot.storage.sql_store;
@@ -342,6 +343,25 @@ int main() {
     loop.run(check_store(*db, "sqlite"));
     expect(db->dialect() == storage::legacy_sql_kind::sqlite, "sqlite: dialect");
     loop.run(sql_suite(*db));
+  }
+  {  // the sqlite provider on the SQL engine (plan task 6)
+    auto p = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite:" + path.string() + "?pool=3")));
+    storage::sql_engine<storage::sqlite_provider> e(std::move(p), 3);
+    auto any = storage::make_any_sql(e);
+    loop.run(check_sql(any, "sqlite provider"));
+    auto mp = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite::memory:")));
+    storage::sql_engine<storage::sqlite_provider> me(std::move(mp), 1);
+    auto many = storage::make_any_sql(me);
+    loop.run(check_sql(many, "sqlite provider :memory:"));
+    auto fp = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite:" + path.string() + "?sync=full")));
+    storage::sql_engine<storage::sqlite_provider> fe(std::move(fp), 1);
+    auto sync = loop.run(fe.query("PRAGMA synchronous"));
+    expect(std::get<std::int64_t>(sync.rows.at(0).at(0)) == 2, "sqlite provider: ?sync=full");
+    auto np = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite:" + path.string())));
+    storage::sql_engine<storage::sqlite_provider> ne(std::move(np), 1);
+    expect(std::get<std::int64_t>(loop.run(ne.query("PRAGMA synchronous")).rows.at(0).at(0)) == 1, "sqlite provider: synchronous=NORMAL by default");
+    expect_throws<config_error>([&] { (void)loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite::memory:?pool=2"))); },
+                                "sqlite provider: :memory: with a pool of 2 is one database per connection");
   }
   {
     auto mem_db = loop.run(storage::open_sqlite(":memory:"));

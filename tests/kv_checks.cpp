@@ -4,6 +4,7 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
+import cbot.storage.sql;
 import cbot.testing;
 
 using namespace std::chrono_literals;
@@ -156,3 +157,97 @@ cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name) {
   co_await db.remove("tx:k");
   co_await db.query("DROP TABLE tx_t");
 }
+
+namespace {
+cbot::task<std::int64_t> count_rows(cbot::storage::any_sql& db) {
+  auto r = co_await db.query("SELECT COUNT(*) FROM cbot_check_sql");
+  co_return std::get<std::int64_t>(r.rows.at(0).at(0));
+}
+cbot::task<void> insert(cbot::storage::any_sql& db, std::int64_t id, std::string v) {
+  co_await db.query("INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {id, std::move(v)});
+}
+}  // namespace
+
+cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name) {
+  using namespace cbot;
+  using storage::sql_value;
+  co_await db.query("DROP TABLE IF EXISTS cbot_check_sql");
+  co_await db.query("CREATE TABLE cbot_check_sql(id BIGINT PRIMARY KEY, name TEXT)");
+  co_await insert(db, 1, "a?'b");
+  auto r = co_await db.query("SELECT id, name FROM cbot_check_sql WHERE id = ?", {std::int64_t{1}});
+  expect(r.rows.size() == 1 && r.columns.size() == 2 && std::get<std::int64_t>(r.rows[0][0]) == 1 &&
+             std::get<std::string>(r.rows[0][1]) == "a?'b",
+         name + " sql: parameters and a row back");
+  auto up = co_await db.query("UPDATE cbot_check_sql SET name = ? WHERE id = ?", {std::string("z"), std::int64_t{1}});
+  expect(up.affected == 1, name + " sql: affected rows");
+
+  // transactions: committed / rolled back on an exception
+  co_await db.transaction([](storage::sql_tx& tx) -> task<void> {
+    co_await tx.query("INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{2}, std::string("b")});
+  });
+  bool threw = false;
+  try {
+    co_await db.transaction([](storage::sql_tx& tx) -> task<void> {
+      co_await tx.query("INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{3}, std::string("c")});
+      throw std::runtime_error("body failed");
+    });
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  expect(threw && co_await count_rows(db) == 2, name + " sql: commit kept, a failing body rolled back");
+
+  // a stopped transaction is rolled back and the pool is usable again
+  co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
+    sc.spawn(db.transaction([](storage::sql_tx& tx) -> task<void> {
+      co_await tx.query("INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{4}, std::string("d")});
+      co_await sleep(std::chrono::hours(1));
+    }));
+    co_await sleep(50ms);
+    sc.request_stop();
+  }));
+  co_await sleep(50ms);  // the rollback runs in the engine's scope
+  expect(co_await count_rows(db) == 2, name + " sql: a stopped transaction is rolled back");
+
+  // atomic batch: a duplicate key in the 2nd -> none applied, class constraint, named
+  std::string what;
+  storage_errc code = storage_errc::other;
+  try {
+    std::vector<storage::sql_statement> batch;
+    batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{10}, std::string("x")}});
+    batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{1}, std::string("dup")}});
+    batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{11}, std::string("y")}});
+    (void)co_await db.pipeline(std::move(batch));
+  } catch (const storage_error& e) {
+    what = e.what(), code = e.code();
+  }
+  expect(what.contains("statement 2") && code == storage_errc::constraint && co_await count_rows(db) == 2,
+         name + " sql: atomic batch is all or nothing: " + what);
+
+  // independent batch: the failing one does not undo the others
+  std::vector<storage::sql_statement> batch;
+  batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{20}, std::string("x")}});
+  batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{1}, std::string("dup")}});
+  batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{21}, std::string("y")}});
+  auto ind = co_await db.pipeline_independent(std::move(batch));
+  expect(ind.size() == 3 && ind[0] && !ind[1] && ind[1].error().code() == storage_errc::constraint && ind[2] &&
+             co_await count_rows(db) == 4,
+         name + " sql: independent batch, one result each");
+
+  // a syntax error is class invalid
+  code = storage_errc::other;
+  try {
+    co_await db.query("SELEC nonsense");
+  } catch (const storage_error& e) {
+    code = e.code();
+  }
+  expect(code == storage_errc::invalid, name + " sql: a syntax error is class invalid");
+
+  // parallel statements on the pool
+  co_await scope::run([&](scope& sc) -> task<void> {
+    for (std::int64_t i = 0; i < 6; ++i) sc.spawn(insert(db, 100 + i, "p"));
+    co_return;
+  });
+  expect(co_await count_rows(db) == 10, name + " sql: parallel statements");
+  co_await db.query("DROP TABLE cbot_check_sql");
+}
+

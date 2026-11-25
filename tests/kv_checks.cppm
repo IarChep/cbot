@@ -5,6 +5,7 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
+import cbot.storage.sql;
 import cbot.testing;
 
 // GCC 16 cannot read back a module interface that defines exported coroutines ("Bad file data"),
@@ -16,3 +17,7 @@ export cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::stri
 
 // sql_store: transactions cover KV and SQL; a statement outside an open transaction waits, then fails.
 export cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name);
+
+// The SQL facet contract over the config binding (plan task 6): statements, transactions, both
+// batch modes with their error classes, a stopped transaction, parallel statements on the pool.
+export cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name);

@@ -403,6 +403,10 @@ int main() {
          "parse_url: every part, percent-decoded");
   auto sq = st::parse_url("sqlite:data/bot.db");
   expect(sq.scheme == "sqlite" && sq.path == "data/bot.db" && sq.host.empty(), "parse_url: sqlite:<path>");
+  auto sqq = st::parse_url("sqlite:data/bot.db?pool=3&sync=full");
+  expect(sqq.path == "data/bot.db" && sqq.query.at("pool") == "3" && sqq.query.at("sync") == "full",
+         "parse_url: sqlite:<path>?query");
+  expect(st::parse_url("sqlite::memory:").path == ":memory:", "parse_url: sqlite::memory:");
   expect(st::parse_url("memory").scheme == "memory" && st::parse_url("tiered:cache+persistent").path == "cache+persistent",
          "parse_url: memory, tiered:a+b");
   std::string perr;

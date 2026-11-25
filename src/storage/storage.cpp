@@ -33,7 +33,19 @@ url parse_url(std::string_view text) {
   url u;
   u.text = std::string(text);
   auto sep = text.find("://");
-  if (sep == text.npos) {  // memory | sqlite:<path> | tiered:<a>+<b>
+  auto parse_query = [&](std::string_view q) {
+    for (auto kv : std::views::split(q, '&')) {
+      std::string_view item(kv.begin(), kv.end());
+      if (item.empty()) continue;
+      auto eq = item.find('=');
+      u.query[decode(item.substr(0, eq), "query")] = eq == item.npos ? "" : decode(item.substr(eq + 1), "query");
+    }
+  };
+  if (sep == text.npos) {  // memory | sqlite:<path>[?k=v] | tiered:<a>+<b>[?k=v]
+    if (auto q = text.find('?'); q != text.npos) {
+      parse_query(text.substr(q + 1));
+      text = text.substr(0, q);
+    }
     auto colon = text.find(':');
     u.scheme = std::string(text.substr(0, colon));
     if (colon != text.npos) u.path = std::string(text.substr(colon + 1));
@@ -44,12 +56,7 @@ url parse_url(std::string_view text) {
   if (u.scheme.empty()) throw bad_url("no scheme");
   auto rest = text.substr(sep + 3);
   if (auto q = rest.find('?'); q != rest.npos) {
-    for (auto kv : std::views::split(rest.substr(q + 1), '&')) {
-      std::string_view item(kv.begin(), kv.end());
-      if (item.empty()) continue;
-      auto eq = item.find('=');
-      u.query[decode(item.substr(0, eq), "query")] = eq == item.npos ? "" : decode(item.substr(eq + 1), "query");
-    }
+    parse_query(rest.substr(q + 1));
     rest = rest.substr(0, q);
   }
   auto slash = rest.find('/');
