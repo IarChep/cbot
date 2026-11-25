@@ -57,7 +57,7 @@ class sql_store final : public sql_database, public kv_store {
   task<bool> compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl = {},
                              kv_opts o = {}) override;
 
-  // A transaction in steps, for a body that runs on another shard (cbot.storage.shard_sql). The
+  // A transaction in steps, for a body that runs on another shard (cbot.storage.providers.shard_sql). The
   // caller picks `id` (unique per store). end_tx() for an id whose begin_tx() has not finished
   // makes that begin_tx() roll back at once: a rollback sent by a cancelled caller may arrive
   // while BEGIN still waits for the connection.

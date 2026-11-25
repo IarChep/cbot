@@ -3,7 +3,7 @@ import cbot.error;
 import cbot.core;
 import cbot.net.socket;
 import cbot.storage;
-import cbot.storage.redis;
+import cbot.storage.providers.redis;
 import cbot.testing;
 import cbot.testing.kv;
 

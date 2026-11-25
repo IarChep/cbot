@@ -2,11 +2,11 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.memory;
+import cbot.storage.providers.memory;
 import cbot.storage.database;
-import cbot.storage.sqlite;
+import cbot.storage.providers.sqlite;
 import cbot.storage.open;
-import cbot.storage.redis;
+import cbot.storage.providers.redis;
 import cbot.testing;
 
 using namespace cbot;

@@ -1,6 +1,6 @@
 // In-process KV store (spec E.4: a partition per shard). The implementation lives in memory.cpp:
 // GCC 16 cannot read back an interface holding these coroutines ("Bad file data").
-export module cbot.storage.memory;
+export module cbot.storage.providers.memory;
 import std;
 import cbot.core;
 import cbot.storage;

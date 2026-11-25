@@ -3,7 +3,7 @@ import std;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
-import cbot.storage.redis;
+import cbot.storage.providers.redis;
 
 export namespace cbot::storage {
 

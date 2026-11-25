@@ -1,4 +1,4 @@
-module cbot.storage.shard_sql;
+module cbot.storage.providers.shard_sql;
 import std;
 import cbot.error;
 import cbot.core;

@@ -3,12 +3,12 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
-import cbot.storage.memory;
+import cbot.storage.providers.memory;
 import cbot.storage.sql_store;
 #ifdef CBOT_WITH_SQLITE
-import cbot.storage.sqlite;
+import cbot.storage.providers.sqlite;
 import cbot.storage.open;
-import cbot.storage.shard_sql;
+import cbot.storage.providers.shard_sql;
 #endif
 import cbot.testing;
 import cbot.testing.kv;

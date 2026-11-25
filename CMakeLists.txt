@@ -63,9 +63,9 @@ cbot_add(cbot_lib
           src/storage/sql_store.cppm
           src/storage/database.cppm
           src/storage/open.cppm
-          src/storage/memory.cppm
-          src/storage/shard_sql.cppm
-          src/storage/redis.cppm
+          src/storage/providers/memory.cppm
+          src/storage/providers/shard_sql.cppm
+          src/storage/providers/redis.cppm
           src/bot/context.cppm
           src/bot/handler.cppm
           src/bot/router.cppm
@@ -101,10 +101,10 @@ cbot_add(cbot_lib
           src/tg/gen/methods.cpp
           src/tg/updates.cpp
           src/storage/storage.cpp
-          src/storage/redis.cpp
+          src/storage/providers/redis.cpp
           src/storage/sql_store.cpp
-          src/storage/memory.cpp
-          src/storage/shard_sql.cpp
+          src/storage/providers/memory.cpp
+          src/storage/providers/shard_sql.cpp
           src/storage/open.cpp
           src/storage/database.cpp
           src/bot/context.cpp
@@ -130,8 +130,8 @@ cbot_add(cbot_lib WHEN linux
 
 cbot_find(SQLITE3_LIB WHEN sqlite NAMES libsqlite3.a sqlite3)
 cbot_add(cbot_lib WHEN sqlite
-  MODULES src/storage/sqlite.cppm
-  SOURCES src/storage/sqlite.cpp
+  MODULES src/storage/providers/sqlite.cppm
+  SOURCES src/storage/providers/sqlite.cpp
   LIBS    ${SQLITE3_LIB}
   DEFINES CBOT_WITH_SQLITE)
 
@@ -161,8 +161,8 @@ if(_pg_mingw)
   list(TRANSFORM _pg_libs REPLACE "^${PG_PQ_LIB}$" ${_pg_renamed})
 endif()
 cbot_add(cbot_lib WHEN postgres
-  MODULES src/storage/postgres.cppm
-  SOURCES src/storage/postgres.cpp
+  MODULES src/storage/providers/postgres.cppm
+  SOURCES src/storage/providers/postgres.cpp
   LIBS    ${_pg_libs}
   DEFINES CBOT_WITH_POSTGRES)
 cbot_add(cbot_lib WHEN postgres windows LIBS secur32 wldap32 ws2_32 crypt32)

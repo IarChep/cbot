@@ -5,7 +5,7 @@ module;
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #endif
-module cbot.storage.postgres;
+module cbot.storage.providers.postgres;
 import std;
 import cbot.error;
 import cbot.log;

@@ -17,9 +17,9 @@
 import std;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.memory;
+import cbot.storage.providers.memory;
 import cbot.storage.database;
-import cbot.storage.postgres;
+import cbot.storage.providers.postgres;
 
 using namespace cbot;
 using opt_str = std::optional<std::string>;

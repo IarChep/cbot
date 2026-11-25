@@ -14,7 +14,7 @@ import cbot.bot.router;
 import cbot.bot.dispatcher;
 import cbot.bot.dedup;
 import cbot.storage;
-import cbot.storage.shard_sql;
+import cbot.storage.providers.shard_sql;
 import cbot.button;
 
 namespace cbot {

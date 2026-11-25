@@ -7,7 +7,7 @@ import cbot.http.message;
 import cbot.tg.api;
 import cbot.storage;
 import cbot.storage.database;
-import cbot.storage.shard_sql;
+import cbot.storage.providers.shard_sql;
 import cbot.storage.open;
 import cbot.bot.context;
 import cbot.bot.router;

@@ -3,14 +3,14 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.memory;
+import cbot.storage.providers.memory;
 import cbot.storage.database;
-import cbot.storage.redis;
+import cbot.storage.providers.redis;
 #ifdef CBOT_WITH_SQLITE
-import cbot.storage.sqlite;
+import cbot.storage.providers.sqlite;
 #endif
 #ifdef CBOT_WITH_POSTGRES
-import cbot.storage.postgres;
+import cbot.storage.providers.postgres;
 #endif
 
 // The only place that knows which storage backends are compiled in.

@@ -1,4 +1,4 @@
-module cbot.storage.memory;
+module cbot.storage.providers.memory;
 import std;
 import cbot.error;
 import cbot.core;

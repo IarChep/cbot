@@ -5,7 +5,7 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
-import cbot.storage.postgres;
+import cbot.storage.providers.postgres;
 import cbot.storage.open;
 import cbot.testing;
 import cbot.testing.kv;

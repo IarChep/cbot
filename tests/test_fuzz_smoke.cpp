@@ -8,7 +8,7 @@ import cbot.json;
 import cbot.error;
 import cbot.config;
 import cbot.http.message;
-import cbot.storage.redis;
+import cbot.storage.providers.redis;
 import cbot.tg.api;
 import cbot.bot.handler;
 

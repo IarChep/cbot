@@ -1,4 +1,4 @@
-module cbot.storage.redis;
+module cbot.storage.providers.redis;
 import std;
 import cbot.error;
 import cbot.core;

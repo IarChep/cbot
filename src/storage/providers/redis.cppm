@@ -1,4 +1,4 @@
-export module cbot.storage.redis;
+export module cbot.storage.providers.redis;
 import std;
 import cbot.core;
 import cbot.net.socket;

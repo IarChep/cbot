@@ -1,4 +1,4 @@
-export module cbot.storage.sqlite;
+export module cbot.storage.providers.sqlite;
 import std;
 import cbot.core;
 export import cbot.storage.sql_store;

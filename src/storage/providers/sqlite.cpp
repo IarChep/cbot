@@ -1,6 +1,6 @@
 module;
 #include <sqlite3.h>
-module cbot.storage.sqlite;
+module cbot.storage.providers.sqlite;
 import std;
 import cbot.error;
 import cbot.core;

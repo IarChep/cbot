@@ -1,5 +1,5 @@
 // "memory" storage under shards: one SQLite :memory: connection on shard 0, reached from the others.
-export module cbot.storage.shard_sql;
+export module cbot.storage.providers.shard_sql;
 import std;
 import cbot.storage;
 import cbot.storage.database;

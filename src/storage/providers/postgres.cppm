@@ -1,4 +1,4 @@
-export module cbot.storage.postgres;
+export module cbot.storage.providers.postgres;
 import std;
 import cbot.core;
 export import cbot.storage.sql_store;
