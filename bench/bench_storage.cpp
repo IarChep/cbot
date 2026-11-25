@@ -2,6 +2,8 @@
 // One op = read an existing short key from an in-process map, the same work in every row:
 //   static      provider type known at compile time, coroutine member (1 frame per op + caller's)
 //   virtual     same provider behind a virtual interface (what kv_store does today)
+//   virt&&      virtual, key passed by && (no extra move per layer)
+//   fntable     hand-made static table of function pointers (no virtual)
 //   variant     closed set of providers, std::visit per op
 //   ready       static provider whose hit completes without a coroutine frame (await_ready = true)
 //   chain7      static, but 7 nested coroutine frames per op (the depth of sql_store::get today)
@@ -58,6 +60,30 @@ struct erased final : records_iface {
   task<opt_str> get(std::string key) override { return p.get(std::move(key)); }
 };
 
+// A hand-made static table of function pointers (what a vtable is, built by us): one table per
+// provider type, a pointer to it and to the provider in the role object.
+struct records_table {
+  task<opt_str> (*get)(void* self, std::string key);
+};
+template <class P>
+inline constexpr records_table table_of{[](void* self, std::string key) { return static_cast<P*>(self)->get(std::move(key)); }};
+struct table_ref {
+  const records_table* t;
+  void* self;
+  task<opt_str> get(std::string key) const { return t->get(self, std::move(key)); }
+};
+
+// Virtual, but the key is passed by && down to the provider: no extra std::string move per layer.
+struct records_iface2 {
+  virtual ~records_iface2() = default;
+  virtual task<opt_str> get(std::string&& key) = 0;
+};
+template <class P>
+struct erased2 final : records_iface2 {
+  P p;
+  task<opt_str> get(std::string&& key) override { return p.get(std::move(key)); }
+};
+
 using any_records = std::variant<other_records, mem_records>;
 
 task<opt_str> via_variant(any_records& v, std::string key) {
@@ -99,6 +125,21 @@ task<void> run_all(long n, bool pick_other) {
     e->p.m[key] = value;
     vi = std::move(e);
   }
+  std::unique_ptr<records_iface2> vi2;
+  if (pick_other) {
+    auto e = std::make_unique<erased2<other_records>>();
+    e->p.m[key] = value;
+    vi2 = std::move(e);
+  } else {
+    auto e = std::make_unique<erased2<mem_records>>();
+    e->p.m[key] = value;
+    vi2 = std::move(e);
+  }
+  other_records ot;
+  ot.m[key] = value;
+  mem_records st2;
+  st2.m[key] = value;
+  table_ref tr = pick_other ? table_ref{&table_of<other_records>, &ot} : table_ref{&table_of<mem_records>, &st2};
   any_records va = pick_other ? any_records(other_records{}) : any_records(mem_records{});
   std::visit([](auto& p) { p.m[key] = value; }, va);
 
@@ -111,6 +152,8 @@ task<void> run_all(long n, bool pick_other) {
   auto row = [&](std::string_view name, double ns) { rows.emplace_back(name, ns); };
   row("static", co_await measure(n, [&] { return st.get(key); }));
   row("virtual", co_await measure(n, [&] { return vi->get(key); }));
+  row("virt&&", co_await measure(n, [&] { return vi2->get(std::string(key)); }));
+  row("fntable", co_await measure(n, [&] { return tr.get(key); }));
   row("variant", co_await measure(n, [&] { return via_variant(va, key); }));
   row("ready", co_await measure(n, [&] { return st.get_ready(key); }));
   row("chain7", co_await measure(n, [&] { return chain(st, key, 7); }));
