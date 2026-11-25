@@ -4,6 +4,7 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
+import cbot.storage.sql;
 import cbot.storage.database;
 import cbot.storage.providers.postgres;
 import cbot.storage.open;
@@ -131,6 +132,66 @@ cbot::task<void> native_suite(std::string conninfo, std::string dir) {
   }
 }
 
+// The postgres provider on the SQL engine (plan task 7).
+cbot::task<void> provider_suite(std::string dir) {
+  using namespace std::chrono_literals;
+  auto p = co_await storage::postgres_provider::open(storage::parse_url("postgres://postgres@127.0.0.1:54329/postgres"));
+  storage::sql_engine<storage::postgres_provider> e(std::move(p), 4);
+  auto any = storage::make_any_sql(e);
+  co_await check_sql(any, "postgres provider");
+  {  // a pool of 4: four statements at once
+    auto t0 = cbot::now();
+    co_await scope::run([&](scope& sc) -> task<void> {
+      for (int i = 0; i < 4; ++i) sc.spawn([](storage::any_sql& d) -> task<void> { co_await d.query("SELECT pg_sleep(0.2)"); }(any));
+      co_return;
+    });
+    expect(cbot::now() - t0 < 500ms, "postgres provider: 4 x pg_sleep(0.2) at once on a pool of 4");
+  }
+  {  // the atomic batch goes through pipeline mode: 100 statements, 100 results
+    co_await any.query("DROP TABLE IF EXISTS pl2");
+    co_await any.query("CREATE TABLE pl2(a BIGINT PRIMARY KEY)");
+    std::vector<storage::sql_statement> st;
+    for (int i = 0; i < 100; ++i) st.push_back({"INSERT INTO pl2 VALUES(?)", {std::int64_t{i}}});
+    auto r = co_await any.pipeline(std::move(st));
+    auto cnt = co_await any.query("SELECT count(*) FROM pl2");
+    expect(r.size() == 100 && cnt.rows[0][0] == sql_value{std::int64_t{100}}, "postgres provider: pipeline of 100");
+  }
+  {  // a statement stopped half-way: the next one runs at once
+    co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
+      for (int i = 0; i < 4; ++i) sc.spawn([](storage::any_sql& d) -> task<void> { co_await d.query("SELECT pg_sleep(5)"); }(any));
+      co_await cbot::sleep(100ms);
+      sc.request_stop();
+    }));
+    auto t0 = cbot::now();
+    auto one = co_await any.query("SELECT 1");
+    expect(one.rows.size() == 1 && cbot::now() - t0 < 2s, "postgres provider: a stopped statement, the next runs at once");
+  }
+  {  // Review Focus 1: a restart while a statement is in flight -> unknown_outcome, not retried; then it works
+    storage_errc code = storage_errc::other;
+    co_await scope::run([&](scope& sc) -> task<void> {
+      sc.spawn([](storage::any_sql& d, storage_errc& c) -> task<void> {
+        try {
+          co_await d.query("SELECT pg_sleep(3)");
+        } catch (const storage_error& x) {
+          c = x.code();
+        }
+      }(any, code));
+      co_await cbot::sleep(200ms);
+      run(std::format("pg_ctl -D \"{}\" -m fast -w restart > {} 2>&1", dir, null_dev));
+    });
+    expect(code == storage_errc::unknown_outcome, std::format("postgres provider: in flight at a restart -> unknown_outcome ({})", int(code)));
+    int failed = 0;
+    for (int i = 0; i < 4; ++i) {  // idle connections the server closed are found before sending: retried
+      try {
+        co_await any.query("SELECT 1");
+      } catch (const storage_error&) {
+        ++failed;
+      }
+    }
+    expect(failed == 0, std::format("postgres provider: after a restart every statement works ({} failed)", failed));
+  }
+}
+
 int main() {
   if (run(std::format("initdb --version > {} 2>&1", null_dev)) != 0) {
     std::println("initdb not found: skipping");
@@ -157,6 +218,7 @@ int main() {
       expect(db->dialect() == storage::legacy_sql_kind::postgres, "postgres: dialect");
       loop.run(sql_suite(*db));
       loop.run(native_suite("host=127.0.0.1 port=54329 user=postgres dbname=postgres", dir));
+      loop.run(provider_suite(dir));
       // the registry: postgres:// URL with ?pool (not passed on to libpq)
       auto viaurl = loop.run(storage::open_storage("postgres://postgres@127.0.0.1:54329/postgres?pool=2"));
       expect(loop.run(viaurl.query<int>("SELECT 7")).at(0) == 7, "open_storage(postgres://...?pool=2)");

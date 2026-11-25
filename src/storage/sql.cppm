@@ -75,11 +75,25 @@ class sql_engine {
     if (failure) std::rethrow_exception(failure);
   }
 
-  // All or nothing: a failing statement throws "statement N: ..." and none stays applied.
+  // All or nothing: a failing statement throws "statement N: ..." and none stays applied. A
+  // connection with pipeline mode sends them without waiting for each answer (one round trip).
   task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) {
-    std::vector<sql_result> out;
-    co_await transaction(batch_body{&statements, &out});
-    co_return out;
+    if constexpr (P::dialect.supports_pipeline && has_pipeline) {
+      std::vector<std::string> texts;
+      std::vector<std::vector<sql_value>> params;
+      texts.reserve(statements.size());
+      params.reserve(statements.size());
+      for (auto& s : statements) {
+        texts.push_back(in_dialect(std::move(s.sql)));
+        params.push_back(std::move(s.params));
+      }
+      auto refs = refs_of(texts);
+      co_return co_await with_retry(pool_, false, pipeline_fn{refs, params});
+    } else {
+      std::vector<sql_result> out;
+      co_await transaction(batch_body{&statements, &out});
+      co_return out;
+    }
   }
 
   // Each statement on its own: one result per statement; a failing one does not undo the others.
@@ -109,6 +123,19 @@ class sql_engine {
     std::span<const sql_value> params;
     op<sql_result> operator()(C& c) const { return c.exec(statement_ref{text, id}, params); }
   };
+  static constexpr bool has_pipeline = requires(C& c, std::span<const statement_ref> r, std::span<const std::vector<sql_value>> p) {
+    { c.pipeline(r, p) } -> std::same_as<op<std::vector<sql_result>>>;
+  };
+  struct pipeline_fn {
+    std::span<const statement_ref> refs;
+    std::span<const std::vector<sql_value>> params;
+    op<std::vector<sql_result>> operator()(C& c) const { return c.pipeline(refs, params); }
+  };
+  static std::vector<statement_ref> refs_of(const std::vector<std::string>& texts) {
+    std::vector<statement_ref> out(texts.size());
+    for (std::size_t i = 0; i < texts.size(); ++i) out[i].text = texts[i];
+    return out;
+  }
   struct batch_body {
     std::vector<sql_statement>* statements;
     std::vector<sql_result>* out;

@@ -40,7 +40,7 @@ std::string trimmed_error(const char* msg) {
 struct text_params {
   std::vector<std::string> storage;
   std::vector<const char*> values;
-  explicit text_params(const std::vector<sql_value>& params) : storage(params.size()), values(params.size(), nullptr) {
+  explicit text_params(std::span<const sql_value> params) : storage(params.size()), values(params.size(), nullptr) {
     for (std::size_t i = 0; i < params.size(); ++i) {
       std::visit(
           [&]<class V>(const V& v) {
@@ -99,47 +99,77 @@ void quiet_notices(PGconn* c) {  // server NOTICEs go to our log at debug, not t
   PQsetNoticeProcessor(c, [](void*, const char* m) { log::debug("postgres: {}", trimmed_error(m)); }, nullptr);
 }
 
-#ifdef _WIN32
-// Windows: the blocking libpq calls run on the pool (plan 4c, ruling 3: the native path is Linux's).
-class postgres_backend final : public sql_backend {
+// The class of a server error by its SQLSTATE.
+storage_errc class_of(const PGresult* r) {
+  const char* st = PQresultErrorField(r, PG_DIAG_SQLSTATE);
+  std::string_view s = st ? st : "";
+  if (s.starts_with("23")) return storage_errc::constraint;
+  if (s == "40001" || s == "40P01") return storage_errc::conflict;
+  if (s.starts_with("42") || s.starts_with("22")) return storage_errc::invalid;
+  if (s == "57014") return storage_errc::timeout;
+  if (s.starts_with("57P") || s.starts_with("08")) return storage_errc::unknown_outcome;  // shutdown, connection
+  return storage_errc::other;
+}
+
+}  // namespace
+
+namespace detail {
+
+class pg_core {
  public:
-  explicit postgres_backend(std::string conninfo) : conninfo_(std::move(conninfo)) {}
+  explicit pg_core(std::string conninfo) : conninfo_(std::move(conninfo)) {}
+  bool connected() const noexcept { return conn_ && PQstatus(conn_.get()) == CONNECTION_OK; }
+
+#ifdef _WIN32
+  // Windows: the blocking libpq calls run on the pool (plan 4c, ruling 3: the native path is Linux's).
   task<void> connect() {
     conn_ = co_await offload([this] {
       conn_ptr c(PQconnectdb(conninfo_.c_str()));
-      if (PQstatus(c.get()) != CONNECTION_OK) throw storage_error("postgres connect: " + trimmed_error(PQerrorMessage(c.get())));
+      if (PQstatus(c.get()) != CONNECTION_OK)
+        throw storage_error(storage_errc::unavailable, "postgres connect: " + trimmed_error(PQerrorMessage(c.get())));
       quiet_notices(c.get());
       return c;
     });
   }
-  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
+  task<sql_result> exec(std::string_view text, std::span<const sql_value> params) {
+    co_return co_await offload([&] { return blocking_exec(text, params); });
+  }
+  task<std::vector<sql_result>> pipeline(std::span<const statement_ref> st, std::span<const std::vector<sql_value>> params) {
     co_return co_await offload([&] {
-      if (PQstatus(conn_.get()) != CONNECTION_OK) PQreset(conn_.get());
-      if (PQstatus(conn_.get()) != CONNECTION_OK) throw storage_error("postgres: " + trimmed_error(PQerrorMessage(conn_.get())));
-      auto text = to_dollar_params(sql);
-      text_params p(params);
-      result_ptr r(PQexecParams(conn_.get(), text.c_str(), int(params.size()), nullptr, p.values.data(), nullptr, nullptr, 0));
-      if (!ok_status(PQresultStatus(r.get())))
-        throw storage_error(std::format("postgres: {} in \"{}\"", trimmed_error(PQresultErrorMessage(r.get())), sql));
-      return to_result(r.get());
+      blocking_exec("BEGIN", {});
+      std::vector<sql_result> out;
+      for (std::size_t i = 0; i < st.size(); ++i) {
+        try {
+          out.push_back(blocking_exec(st[i].text, params[i]));
+        } catch (const storage_error& e) {
+          if (connected()) blocking_exec("ROLLBACK", {});
+          throw storage_error(e.code(), std::format("statement {}: {}", i + 1, e.what()));
+        }
+      }
+      blocking_exec("COMMIT", {});
+      return out;
     });
   }
-  task<void> reset() override {
-    co_await offload([this] { PQreset(conn_.get()); });
-  }
-  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::postgres; }
 
  private:
-  std::string conninfo_;
-  conn_ptr conn_;
-};
-#else
-// Linux: libpq in non-blocking mode driven by the event loop (probe lib/tools/probes/phase4c/pgnb.cpp).
-// A connection that fails mid-exchange is dropped; the next statement connects again.
-class postgres_backend final : public sql_backend {
- public:
-  explicit postgres_backend(std::string conninfo) : conninfo_(std::move(conninfo)) {}
+  sql_result blocking_exec(std::string_view text, std::span<const sql_value> params) {
+    if (!connected()) throw storage_error(storage_errc::unavailable, "postgres: not connected");
+    std::string sql(text);
+    text_params p(params);
+    result_ptr r(PQexecParams(conn_.get(), sql.c_str(), int(params.size()), nullptr, p.values.data(), nullptr, nullptr, 0));
+    if (!r || PQstatus(conn_.get()) != CONNECTION_OK) {
+      auto msg = trimmed_error(PQerrorMessage(conn_.get()));
+      conn_.reset();
+      throw storage_error(storage_errc::unknown_outcome, "postgres: " + msg);
+    }
+    if (!ok_status(PQresultStatus(r.get())))
+      throw storage_error(class_of(r.get()), std::format("postgres: {} in \"{}\"", trimmed_error(PQresultErrorMessage(r.get())), sql));
+    return to_result(r.get());
+  }
 
+ public:
+#else
+  // Linux: libpq in non-blocking mode driven by the event loop (probe lib/tools/probes/phase4c/pgnb.cpp).
   task<void> connect() {
     conn_.reset();
     auto params = co_await connect_params();
@@ -152,54 +182,68 @@ class postgres_backend final : public sql_backend {
     values.push_back(nullptr);
     conn_ptr c(PQconnectStartParams(keys.data(), values.data(), 0));
     if (!c || PQstatus(c.get()) == CONNECTION_BAD)
-      throw storage_error("postgres connect: " + trimmed_error(c ? PQerrorMessage(c.get()) : "out of memory"));
+      throw storage_error(storage_errc::unavailable,
+                          "postgres connect: " + trimmed_error(c ? PQerrorMessage(c.get()) : "out of memory"));
     for (auto st = PGRES_POLLING_WRITING; st != PGRES_POLLING_OK;) {
-      if (st == PGRES_POLLING_FAILED) throw storage_error("postgres connect: " + trimmed_error(PQerrorMessage(c.get())));
+      if (st == PGRES_POLLING_FAILED)
+        throw storage_error(storage_errc::unavailable, "postgres connect: " + trimmed_error(PQerrorMessage(c.get())));
       co_await net::wait_fd(PQsocket(c.get()), st == PGRES_POLLING_READING ? net::io::read : net::io::write,
                             std::chrono::seconds(30));
       st = PQconnectPoll(c.get());
     }
-    if (PQsetnonblocking(c.get(), 1) != 0) throw storage_error("postgres: " + trimmed_error(PQerrorMessage(c.get())));
+    if (PQsetnonblocking(c.get(), 1) != 0)
+      throw storage_error(storage_errc::unavailable, "postgres: " + trimmed_error(PQerrorMessage(c.get())));
     quiet_notices(c.get());
     conn_ = std::move(c);
   }
 
-  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
-    co_await ensure_connected();
-    auto text = to_dollar_params(sql);
+  task<sql_result> exec(std::string_view text, std::span<const sql_value> params) {
+    check_idle();
+    std::string sql(text);
     text_params p(params);
-    if (!PQsendQueryParams(conn_.get(), text.c_str(), int(params.size()), nullptr, p.values.data(), nullptr, nullptr, 0))
-      fail("send");
+    if (!PQsendQueryParams(conn_.get(), sql.c_str(), int(params.size()), nullptr, p.values.data(), nullptr, nullptr, 0))
+      fail(false, "send");
     co_await flush();
     std::optional<sql_result> out;
     std::string error;
+    storage_errc code = storage_errc::other;
     for (;;) {
       auto r = co_await next_result();
       if (!r) break;
       auto st = PQresultStatus(r.get());
-      if (ok_status(st))
+      if (ok_status(st)) {
         out = to_result(r.get());
-      else if (error.empty())
+      } else if (error.empty()) {
         error = trimmed_error(PQresultErrorMessage(r.get()));
+        code = class_of(r.get());
+      }
     }
-    if (!error.empty()) throw storage_error(std::format("postgres: {} in \"{}\"", error, sql));
+    if (!error.empty()) {
+      if (!connected()) {  // the server ended the session with the error (a shutdown)
+        conn_.reset();
+        code = storage_errc::unknown_outcome;
+      }
+      throw storage_error(code, std::format("postgres: {} in \"{}\"", error, sql));
+    }
     co_return out ? std::move(*out) : sql_result{};
   }
 
   // Pipeline mode with one sync point: the statements form one implicit transaction (all or nothing).
-  task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
-    co_await ensure_connected();
-    if (!PQenterPipelineMode(conn_.get())) fail("pipeline");
-    for (auto& s : statements) {
-      auto text = to_dollar_params(s.sql);
-      text_params p(s.params);
-      if (!PQsendQueryParams(conn_.get(), text.c_str(), int(s.params.size()), nullptr, p.values.data(), nullptr, nullptr, 0))
-        fail("pipeline send");
+  task<std::vector<sql_result>> pipeline(std::span<const statement_ref> statements,
+                                         std::span<const std::vector<sql_value>> params) {
+    check_idle();
+    if (!PQenterPipelineMode(conn_.get())) fail(false, "pipeline");
+    for (std::size_t i = 0; i < statements.size(); ++i) {
+      std::string sql(statements[i].text);
+      text_params p(params[i]);
+      if (!PQsendQueryParams(conn_.get(), sql.c_str(), int(params[i].size()), nullptr, p.values.data(), nullptr, nullptr, 0))
+        fail(false, "pipeline send");
     }
-    if (!PQpipelineSync(conn_.get())) fail("pipeline sync");
+    if (!PQpipelineSync(conn_.get())) fail(false, "pipeline sync");
     co_await flush();
     std::vector<sql_result> out;
     std::string error;
+    storage_errc code = storage_errc::other;
     std::size_t failed_at = 0;
     for (std::size_t i = 0;;) {
       auto r = co_await next_result();
@@ -213,36 +257,39 @@ class postgres_backend final : public sql_backend {
         out.push_back(to_result(r.get()));
       } else if (st != PGRES_PIPELINE_ABORTED && error.empty()) {
         error = trimmed_error(PQresultErrorMessage(r.get()));
+        code = class_of(r.get());
         failed_at = i + 1;
       }
     }
-    if (!PQexitPipelineMode(conn_.get())) fail("pipeline exit");
-    if (!error.empty()) throw storage_error(std::format("statement {}: postgres: {}", failed_at, error));
+    if (!PQexitPipelineMode(conn_.get())) fail(true, "pipeline exit");
+    if (!error.empty()) throw storage_error(code, std::format("statement {}: postgres: {}", failed_at, error));
     co_return out;
   }
 
-  task<void> reset() override { co_await connect(); }
-  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::postgres; }
-
  private:
-  task<void> ensure_connected() {
-    if (!conn_ || PQstatus(conn_.get()) != CONNECTION_OK) co_await connect();
+  // Before sending: a connection the server closed while it was idle (a restart) is found here, so
+  // the statement fails as unavailable (never sent: safe to retry), as Go's database/sql checks a
+  // pooled connection before reusing it.
+  void check_idle() {
+    if (!conn_) throw storage_error(storage_errc::unavailable, "postgres: not connected");
+    if (!PQconsumeInput(conn_.get()) || PQstatus(conn_.get()) != CONNECTION_OK) fail(false, "idle connection");
   }
 
-  // A failure of the connection itself: drop it (the next statement reconnects) and throw.
-  [[noreturn]] void fail(std::string_view what) {
+  // A failure of the connection itself: drop it and throw. `sent`: the server may have the statement.
+  [[noreturn]] void fail(bool sent, std::string_view what) {
     auto msg = trimmed_error(PQerrorMessage(conn_.get()));
     conn_.reset();
-    throw storage_error(std::format("postgres {}: {}", what, msg));
+    throw storage_error(sent ? storage_errc::unknown_outcome : storage_errc::unavailable,
+                        std::format("postgres {}: {}", what, msg));
   }
 
   task<void> flush() {
     for (;;) {
       int f = PQflush(conn_.get());
       if (f == 0) co_return;
-      if (f < 0) fail("flush");
+      if (f < 0) fail(true, "flush");
       co_await net::wait_fd(PQsocket(conn_.get()), net::io::read | net::io::write);
-      if (!PQconsumeInput(conn_.get())) fail("read");
+      if (!PQconsumeInput(conn_.get())) fail(true, "read");
     }
   }
 
@@ -250,7 +297,7 @@ class postgres_backend final : public sql_backend {
   task<result_ptr> next_result() {
     while (PQisBusy(conn_.get())) {
       co_await net::wait_fd(PQsocket(conn_.get()), net::io::read);
-      if (!PQconsumeInput(conn_.get())) fail("read");
+      if (!PQconsumeInput(conn_.get())) fail(true, "read");
     }
     co_return result_ptr(PQgetResult(conn_.get()));
   }
@@ -283,7 +330,7 @@ class postgres_backend final : public sql_backend {
           hints.ai_socktype = SOCK_STREAM;
           addrinfo* res = nullptr;
           if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res)
-            throw storage_error(std::format("postgres: cannot resolve host '{}'", host));
+            throw storage_error(storage_errc::unavailable, std::format("postgres: cannot resolve host '{}'", host));
           std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> owned(res, &freeaddrinfo);
           char buf[INET6_ADDRSTRLEN] = {};
           const void* a = res->ai_family == AF_INET6
@@ -298,10 +345,51 @@ class postgres_backend final : public sql_backend {
     co_return out;
   }
 
+ public:
+#endif
+
+ private:
   std::string conninfo_;
   conn_ptr conn_;
 };
-#endif
+
+}  // namespace detail
+
+namespace {
+
+std::vector<statement_ref> refs_of(const std::vector<std::string>& texts) {
+  std::vector<statement_ref> out(texts.size());
+  for (std::size_t i = 0; i < texts.size(); ++i) out[i].text = texts[i];
+  return out;
+}
+
+// sql_store's connection (until plan task 17): reconnects itself before a statement.
+class postgres_backend final : public sql_backend {
+ public:
+  explicit postgres_backend(std::string conninfo) : core_(std::move(conninfo)) {}
+  task<void> connect() { co_await core_.connect(); }
+  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
+    if (!core_.connected()) co_await core_.connect();
+    auto text = to_dollar_params(sql);
+    co_return co_await core_.exec(text, params);
+  }
+  task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
+    if (!core_.connected()) co_await core_.connect();
+    std::vector<std::string> texts;
+    std::vector<std::vector<sql_value>> params;
+    for (auto& s : statements) {
+      texts.push_back(to_dollar_params(s.sql));
+      params.push_back(std::move(s.params));
+    }
+    auto refs = refs_of(texts);
+    co_return co_await core_.pipeline(refs, params);
+  }
+  task<void> reset() override { co_await core_.connect(); }
+  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::postgres; }
+
+ private:
+  detail::pg_core core_;
+};
 
 // A postgres:// URL without the options libpq does not know (pool).
 std::string without_pool(std::string_view conninfo) {
@@ -337,6 +425,39 @@ std::string to_dollar_params(std::string_view sql) {
     }
   }
   return out;
+}
+
+// ---- the provider ----
+
+postgres_connection::postgres_connection(std::unique_ptr<detail::pg_core> c) noexcept : c_(std::move(c)) {}
+postgres_connection::postgres_connection(postgres_connection&&) noexcept = default;
+postgres_connection& postgres_connection::operator=(postgres_connection&&) noexcept = default;
+postgres_connection::~postgres_connection() = default;
+
+op<sql_result> postgres_connection::exec(statement_ref s, std::span<const sql_value> params) {
+  return c_->exec(s.text, params);
+}
+op<std::vector<sql_result>> postgres_connection::pipeline(std::span<const statement_ref> statements,
+                                                          std::span<const std::vector<sql_value>> params) {
+  return c_->pipeline(statements, params);
+}
+op<void> postgres_connection::reset() { return c_->connect(); }
+
+namespace {
+task<postgres_connection> connect_new(std::string conninfo) {
+  auto c = std::make_unique<detail::pg_core>(std::move(conninfo));
+  co_await c->connect();
+  co_return postgres_connection(std::move(c));
+}
+}  // namespace
+
+op<postgres_connection> postgres_provider::connect() { return connect_new(conninfo); }
+
+task<postgres_provider> postgres_provider::open(const url& u) {
+  if (u.scheme != "postgres" && u.scheme != "postgresql") throw config_error("storage URL: expected postgres://");
+  postgres_provider p;
+  p.conninfo = without_pool(u.text);
+  co_return p;
 }
 
 task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo, std::size_t pool) {

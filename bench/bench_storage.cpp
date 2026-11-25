@@ -20,6 +20,7 @@ import cbot.storage;
 import cbot.storage.providers.memory;
 import cbot.storage.database;
 import cbot.storage.providers.postgres;
+import cbot.storage.sql;
 
 using namespace cbot;
 using opt_str = std::optional<std::string>;
@@ -323,6 +324,17 @@ task<void> pg_bench(std::string conninfo, long n) {
   auto t2 = std::chrono::steady_clock::now();
   auto us = [&](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count() / double(n); };
   std::println("postgres incr {:.1f} us/op, get {:.1f} us/op ({} each)", us(t0, t1), us(t1, t2), n);
+  // the same statement through sql_store (old) and through the provider's engine (new)
+  auto t3 = std::chrono::steady_clock::now();
+  for (long i = 0; i < n; ++i) (void)co_await db->query("SELECT ?", {std::int64_t{i}});
+  auto t4 = std::chrono::steady_clock::now();
+  auto p = co_await storage::postgres_provider::open(storage::parse_url("postgres://postgres@127.0.0.1:54330/postgres"));
+  storage::sql_engine<storage::postgres_provider> e(std::move(p), 1);
+  (void)co_await e.query("SELECT 1");
+  auto t5 = std::chrono::steady_clock::now();
+  for (long i = 0; i < n; ++i) (void)co_await e.query("SELECT ?", {std::int64_t{i}});
+  auto t6 = std::chrono::steady_clock::now();
+  std::println("postgres SELECT ?: sql_store {:.1f} us/op, engine {:.1f} us/op", us(t3, t4), us(t5, t6));
 }
 
 }  // namespace
