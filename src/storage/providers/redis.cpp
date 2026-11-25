@@ -527,8 +527,9 @@ task<std::vector<std::pair<std::string, record>>> r_scan(redis_client& c, std::s
     auto r = checked_reply(co_await c.call(std::move(args)), "SCAN");
     if (r.type != kind::array || r.items.size() != 2) throw storage_error("redis SCAN: unexpected reply");
     cursor = r.items[0].str;
+    // a value key's remainder after the space holds no 0x1F; a version key's does ("<key>\x1fv")
     for (auto& k : r.items[1].items)
-      if (!k.str.ends_with(version_suffix)) keys.push_back(std::move(k.str));
+      if (k.str.find('\x1f', space_prefix.size()) == std::string::npos) keys.push_back(std::move(k.str));
     if (cursor == "0") break;
   }
   std::ranges::sort(keys);
@@ -587,7 +588,9 @@ redis_subscription::~redis_subscription() = default;
 
 op<redis_space> redis_provider::open_space(space_spec s) {
   if (s.name.find('\x1f') != s.name.npos) throw storage_error(storage_errc::invalid, "redis: bad space name");
-  return redis_space(client.get(), client->config().prefix + s.name + ":");
+  // 0x1F, which neither keys nor space names may hold, ends the space name: (space, key) -> one
+  // Redis key, and two spaces never share a key ("a" + "b:c" is not "a:b" + "c")
+  return redis_space(client.get(), client->config().prefix + s.name + "\x1f");
 }
 
 task<resp_value> redis_provider::command(std::vector<std::string> args) {

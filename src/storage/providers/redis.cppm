@@ -69,7 +69,8 @@ class redis_client;  // one connection, commands pipelined (redis.cpp)
 struct redis_sub;    // a subscriber connection (redis.cpp)
 }
 
-// A record space: keys "<prefix><space>:<key>"; the version of a key lives in "<key>\x1fv" with
+// A record space: keys "<prefix><space>\x1f<key>" (0x1F is refused in keys and space names, so the
+// encoding is injective); the version of a key lives in "<key>\x1fv" with
 // the same TTL, every write is one Lua script (EVALSHA), so value and version change together.
 class redis_space {
  public:

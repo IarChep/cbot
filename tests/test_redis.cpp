@@ -262,6 +262,15 @@ int main() {
     auto sp = loop.run([](storage::redis_provider& p) -> task<storage::redis_space> { co_return co_await p.open_space({"t11"}); }(vp));
     auto anyr = storage::make_any_records<storage::redis_provider>(sp);
     loop.run(check_records(anyr, "valkey records"));
+    loop.run([&]() -> task<void> {  // spaces never overlap: the encoding of (space, key) is injective
+      auto a = co_await vp.open_space({"a"});
+      auto ab = co_await vp.open_space({"a:b"});
+      (void)co_await a.put("b:c", "1", {}, {});
+      expect(!(co_await ab.get("c", {})), "valkey: space a + key b:c is not space a:b + key c");
+      (void)co_await a.put("v", "2", {}, {});  // the version suffix is \x1fv: a key named v must still scan
+      auto all = co_await a.scan("", {});
+      expect(all.size() == 2 && all[1].first == "v" && all[1].second.value == "2", "valkey: a key named v is scanned");
+    }());
     loop.run([&]() -> task<void> {  // pub/sub on its own connection
       std::vector<std::string> got;
       auto sub = co_await vp.subscribe("news", [&](std::string m) { got.push_back(std::move(m)); });
