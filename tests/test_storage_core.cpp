@@ -5,6 +5,10 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.pool;
 import cbot.storage.sql;
+import cbot.storage.records;
+import cbot.storage.roles;
+import cbot.storage.providers.redis;
+import cbot.modules.scan;
 import cbot.testing;
 
 using namespace cbot;
@@ -381,6 +385,99 @@ task<void> engine_checks() {
   }
 }
 
+// ---- roles and provider registration (plan task 13) ----
+
+// A records provider in a std::map, answering at once (ready ops): what a plugin author writes.
+struct map_space {
+  std::shared_ptr<std::map<std::string, st::record>> m;
+  st::op<std::optional<st::record>> get(std::string k, st::record_opts) {
+    auto it = m->find(k);
+    return it == m->end() ? std::optional<st::record>{} : std::optional(it->second);
+  }
+  st::op<std::uint64_t> put(std::string k, std::string v, std::chrono::milliseconds, st::record_opts) {
+    auto ver = st::next_version(m->contains(k) ? (*m)[k].version : 0);
+    (*m)[k] = st::record{std::move(v), ver};
+    return ver;
+  }
+  st::op<bool> create(std::string k, std::string v, std::chrono::milliseconds t, st::record_opts o) {
+    if (m->contains(k)) return false;
+    (void)put(std::move(k), std::move(v), t, o);
+    return true;
+  }
+  st::op<bool> replace(std::string k, std::string v, std::uint64_t e, std::chrono::milliseconds t, st::record_opts o) {
+    if (!m->contains(k) || (*m)[k].version != e) return false;
+    (void)put(std::move(k), std::move(v), t, o);
+    return true;
+  }
+  st::op<bool> remove(std::string k, std::optional<std::uint64_t>, st::record_opts) { return m->erase(k) > 0; }
+  st::op<std::int64_t> add(std::string, std::int64_t d, st::record_opts) { return d; }
+  st::op<std::vector<std::pair<std::string, st::record>>> scan(std::string, st::record_opts) {
+    return std::vector<std::pair<std::string, st::record>>{};
+  }
+};
+struct mydb {
+  static constexpr st::capabilities caps{.cas = true};
+  using space = map_space;
+  std::string host;
+  st::op<map_space> open_space(st::space_spec) { return map_space{std::make_shared<std::map<std::string, st::record>>()}; }
+  static task<mydb> open(const st::url& u) { co_return mydb{u.host}; }
+};
+struct other_db : mydb {
+  static task<other_db> open(const st::url&) { co_return other_db{}; }
+};
+
+}  // namespace
+
+namespace t13 {  // a provider found by scanning a namespace, as cbot::app<^^t13> does
+struct [[=cbot::storage_provider("annot")]] annot_db : mydb {
+  static task<annot_db> open(const st::url&) { co_return annot_db{}; }
+};
+}  // namespace t13
+
+namespace {
+
+task<void> role_checks() {
+  st::register_provider<mydb>("mydb");
+  st::register_provider<mydb>("mydb");  // the same type again: nothing happens
+  expect_throws<std::logic_error>([] { st::register_provider<other_db>("mydb"); }, "register_provider: a scheme taken by another type");
+  auto r = co_await st::open_role("mydb://here");
+  expect(r.scheme() == "mydb" && r.as<mydb>() && r.as<mydb>()->host == "here" && !r.as<st::redis_provider>() && !r.sql(),
+         "open_role: a custom provider; as<P> only for its own type; no SQL");
+  auto* sp = co_await r.records({"x"});
+  (void)co_await sp->put("k", "v");
+  expect((co_await sp->get("k"))->value == "v" && co_await r.records({"x"}) == sp, "role: a records space, opened once per name");
+
+  auto sq = co_await st::open_role("sqlite::memory:");
+  expect(sq.sql() != nullptr && sq.sql()->dialect().name == "sqlite", "open_role: sqlite gives SQL");
+  auto* rs = co_await sq.records({"t13"});
+  (void)co_await rs->put("k", "w");
+  expect((co_await rs->get("k"))->value == "w", "role: a provider with SQL only gets records built over it");
+
+  std::string err;
+  try {
+    (void)co_await st::open_role("nosuchdb://u:secret@h/x");
+  } catch (const config_error& e) {
+    err = e.what();
+  }
+  expect(err.contains("nosuchdb") && err.contains("sqlite") && err.contains("mydb") && !err.contains("secret"),
+         "open_role: an unknown scheme lists the schemes, without the password: " + err);
+  bool bad_pool = false;
+  try {
+    (void)co_await st::open_role("sqlite::memory:?pool=0");
+  } catch (const config_error&) {
+    bad_pool = true;
+  }
+  expect(bad_pool, "open_role: pool 0 is a config error");
+
+  cbot::modules::register_providers<^^t13>();
+  auto an = co_await st::open_role("annot://");
+  expect(an.as<t13::annot_db>() != nullptr, "register_providers<^^ns>: an annotated provider is found by the scan");
+  auto schemes = st::provider_schemes();
+  expect(std::ranges::contains(schemes, std::string("memory")) && std::ranges::contains(schemes, std::string("redis")) &&
+             std::ranges::contains(schemes, std::string("postgres")) && std::ranges::contains(schemes, std::string("annot")),
+         "provider_schemes: built-in and registered");
+}
+
 }  // namespace
 
 int main() {
@@ -388,6 +485,7 @@ int main() {
   loop.run(op_checks());
   loop.run(pool_checks());
   loop.run(engine_checks());
+  loop.run(role_checks());
 
   // ---- error classes ----
   storage_error plain("x");

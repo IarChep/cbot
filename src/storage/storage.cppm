@@ -232,6 +232,21 @@ concept records_provider = requires(P& p, space_spec sp) {
   { p.open_space(sp) } -> std::same_as<op<typename P::space>>;
 };
 
+}  // namespace cbot::storage
+
+export namespace cbot {
+
+// [[=cbot::storage_provider("mongo")]] on a provider type: cbot::app<^^ns> finds it by scanning and
+// registers it for that URL scheme (spec 2).
+struct storage_provider_t {
+  const char* scheme;  // from std::define_static_string
+};
+consteval storage_provider_t storage_provider(std::string_view scheme) { return {std::define_static_string(scheme)}; }
+
+}  // namespace cbot
+
+export namespace cbot::storage {
+
 // What register_provider accepts: opened on every shard from the role's URL.
 template <class P>
 concept storage_provider_type = (sql_provider<P> || records_provider<P>) && requires(const url& u) {

@@ -7,6 +7,8 @@
 export module cbot.modules.scan;
 import std;
 export import cbot.modules.rules;
+import cbot.storage;
+import cbot.storage.roles;
 
 export namespace cbot {
 
@@ -130,6 +132,58 @@ consteval std::string_view app_error() {
 template <auto... Roots>
 consteval std::span<const std::meta::info> scan() {
   return std::define_static_array(detail::scan_all<Roots...>().modules);
+}
+
+}  // namespace cbot::modules
+
+// ---- storage providers found by the scan (spec 2): classes marked [[=cbot::storage_provider("x")]] ----
+
+namespace cbot::modules::detail {
+
+consteval std::string_view provider_scheme_of(std::meta::info cls) {
+  auto a = std::meta::annotations_of_with_type(cls, ^^cbot::storage_provider_t);
+  return a.empty() ? std::string_view() : std::string_view(std::meta::extract<cbot::storage_provider_t>(a[0]).scheme);
+}
+
+consteval void collect_providers(std::meta::info ns, std::vector<std::meta::info>& out) {
+  for (auto m : std::meta::members_of(ns, std::meta::access_context::unchecked())) {
+    if (std::meta::is_namespace(m) && !std::meta::is_namespace_alias(m))
+      collect_providers(m, out);
+    else if (std::meta::is_type(m) && std::meta::is_class_type(m) && !provider_scheme_of(m).empty())
+      out.push_back(m);
+  }
+}
+
+template <auto... Roots>
+consteval std::vector<std::meta::info> providers_of() {
+  std::vector<std::meta::info> out;
+  auto take = [&](auto root) {
+    if constexpr (std::same_as<decltype(root), std::meta::info>) {
+      if (root != ^^:: && std::meta::is_namespace(root)) collect_providers(root, out);
+    }
+  };
+  (take(Roots), ...);
+  return out;
+}
+
+}  // namespace cbot::modules::detail
+
+export namespace cbot::modules {
+
+// The storage provider types under the roots.
+template <auto... Roots>
+consteval std::span<const std::meta::info> scan_providers() {
+  return std::define_static_array(detail::providers_of<Roots...>());
+}
+
+// Registers every provider the scan finds for its scheme (cbot::app does this at construction).
+template <auto... Roots>
+void register_providers() {
+  template for (constexpr auto p : scan_providers<Roots...>()) {
+    static_assert(cbot::storage::storage_provider_type<typename[:p:]>,
+                  "[[=cbot::storage_provider]]: the type is not a provider (static task<P> open(const url&) and a sql or records facet)");
+    cbot::storage::register_provider<typename[:p:]>(std::string(detail::provider_scheme_of(p)));
+  }
 }
 
 }  // namespace cbot::modules
