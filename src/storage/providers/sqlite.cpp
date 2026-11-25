@@ -33,7 +33,7 @@ class sqlite_backend final : public sql_backend {
     sync_exec("PRAGMA synchronous=NORMAL", {});
   }
 
-  sql_dialect dialect() const noexcept override { return sql_dialect::sqlite; }
+  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::sqlite; }
 
   // Statements are prepared once per connection and reused (as Python's sqlite3 and rusqlite's
   // prepare_cached do): parsing a statement costs as much as running a small one. Callers hold the

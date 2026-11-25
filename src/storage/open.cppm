@@ -7,18 +7,6 @@ import cbot.storage.providers.redis;
 
 export namespace cbot::storage {
 
-// A storage URL: scheme://[user[:password]@]host[:port][/path][?k=v&...], or the short forms
-// `memory`, `sqlite:<path>`, `tiered:<role>+<role>`. user, password, path and query values are
-// percent-decoded. `text` is the URL as given (it may hold a password: never log it).
-struct url {
-  std::string scheme, user, password, host;
-  std::uint16_t port = 0;
-  std::string path;
-  std::map<std::string, std::string> query;
-  std::string text;
-};
-// Throws config_error naming the part that is wrong, never the URL itself.
-url parse_url(std::string_view text);
 
 // What a scheme opens: KV, SQL or both (spec E.1).
 struct provider {

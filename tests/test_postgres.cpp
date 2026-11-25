@@ -154,7 +154,7 @@ int main() {
       loop.run(kv_suite(*db));
       loop.run(check_kv(*db, "postgres"));
       loop.run(check_store(*db, "postgres"));
-      expect(db->dialect() == storage::sql_dialect::postgres, "postgres: dialect");
+      expect(db->dialect() == storage::legacy_sql_kind::postgres, "postgres: dialect");
       loop.run(sql_suite(*db));
       loop.run(native_suite("host=127.0.0.1 port=54329 user=postgres dbname=postgres", dir));
       // the registry: postgres:// URL with ?pool (not passed on to libpq)

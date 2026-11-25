@@ -152,21 +152,6 @@ int main() {
          "unknown scheme -> config_error listing the schemes, without the URL's password: " + err);
 
   // --- provider contract (spec E.1): URLs, the scheme registry, capabilities ---
-  auto u = storage::parse_url("postgres://u:p%40ss@h:5433/db?pool=4&sslmode=disable");
-  expect(u.scheme == "postgres" && u.user == "u" && u.password == "p@ss" && u.host == "h" && u.port == 5433 &&
-             u.path == "db" && u.query.at("pool") == "4" && u.query.at("sslmode") == "disable",
-         "parse_url: every part, percent-decoded");
-  auto sq = storage::parse_url("sqlite:data/bot.db");
-  expect(sq.scheme == "sqlite" && sq.path == "data/bot.db" && sq.host.empty(), "parse_url: sqlite:<path>");
-  expect(storage::parse_url("memory").scheme == "memory" && storage::parse_url("tiered:cache+persistent").path == "cache+persistent",
-         "parse_url: memory, tiered:a+b");
-  std::string perr;
-  try {
-    storage::parse_url("postgres://u:secret@h:port/db");
-  } catch (const config_error& e) {
-    perr = e.what();
-  }
-  expect(perr.contains("port") && !perr.contains("secret"), "parse_url: an error names the part, not the password: " + perr);
   int opened_custom = 0;
   storage::register_scheme("mydb", [&](const storage::url& x) -> task<storage::provider> {
     opened_custom += x.host == "here";

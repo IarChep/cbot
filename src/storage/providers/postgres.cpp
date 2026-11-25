@@ -127,7 +127,7 @@ class postgres_backend final : public sql_backend {
   task<void> reset() override {
     co_await offload([this] { PQreset(conn_.get()); });
   }
-  sql_dialect dialect() const noexcept override { return sql_dialect::postgres; }
+  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::postgres; }
 
  private:
   std::string conninfo_;
@@ -222,7 +222,7 @@ class postgres_backend final : public sql_backend {
   }
 
   task<void> reset() override { co_await connect(); }
-  sql_dialect dialect() const noexcept override { return sql_dialect::postgres; }
+  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::postgres; }
 
  private:
   task<void> ensure_connected() {

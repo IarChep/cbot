@@ -16,7 +16,7 @@ class sql_backend {
  public:
   virtual ~sql_backend() = default;
   virtual task<sql_result> exec(std::string sql, std::vector<sql_value> params) = 0;
-  virtual sql_dialect dialect() const noexcept = 0;
+  virtual legacy_sql_kind dialect() const noexcept = 0;
   // Back to a clean idle state with no open transaction, after a statement was stopped half-way:
   // reconnect (a network driver), or roll back an open transaction (SQLite).
   virtual task<void> reset() = 0;
@@ -43,7 +43,7 @@ class sql_store final : public sql_database, public kv_store {
   std::chrono::milliseconds busy_timeout = default_busy_timeout;  // waiting longer for the connection throws
   std::chrono::milliseconds slow_tx_warning{1'000};
 
-  sql_dialect dialect() const noexcept override { return pool_.front().b->dialect(); }
+  legacy_sql_kind dialect() const noexcept override { return pool_.front().b->dialect(); }
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override;
   task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override;
   task<void> transaction(std::move_only_function<task<void>(sql_database&)> body) override;

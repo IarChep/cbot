@@ -231,7 +231,7 @@ struct gate_backend final : storage::sql_backend {
     --*running;
     co_return storage::sql_result{};
   }
-  storage::sql_dialect dialect() const noexcept override { return storage::sql_dialect::sqlite; }
+  storage::legacy_sql_kind dialect() const noexcept override { return storage::legacy_sql_kind::sqlite; }
   task<void> reset() override {
     ++*resets;
     co_return;
@@ -340,7 +340,7 @@ int main() {
     loop.run(kv_suite(*db, "sqlite"));
     loop.run(check_kv(*db, "sqlite"));
     loop.run(check_store(*db, "sqlite"));
-    expect(db->dialect() == storage::sql_dialect::sqlite, "sqlite: dialect");
+    expect(db->dialect() == storage::legacy_sql_kind::sqlite, "sqlite: dialect");
     loop.run(sql_suite(*db));
   }
   {

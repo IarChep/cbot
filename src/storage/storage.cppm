@@ -3,9 +3,79 @@ import std;
 import cbot.error;
 import cbot.core;
 
-// Database-agnostic interfaces. An adapter implements one or both; which adapter is used is a
-// runtime choice (config), hence virtual interfaces. Blocking drivers must run on run_blocking.
+// The storage core (spec docs/superpowers/specs/2026-11-25-cbot-storage-plugins-design.md): op<R>,
+// the facet concepts a provider satisfies, the dialect as data, URLs. The old virtual interfaces
+// (kv_store, sql_database) below are removed once the library runs on collections (plan task 17).
 export namespace cbot::storage {
+
+// ---- op<R>: the result of a storage operation ----
+
+// Either a value that is already there (no coroutine frame: a hit in memory or in a cache) or a
+// task to await. Errors and stops behave as with task. Await it where it is made.
+template <class R>
+class [[nodiscard]] op {
+ public:
+  op(R v) noexcept(std::is_nothrow_move_constructible_v<R>) : ready_(true) { std::construct_at(&v_, std::move(v)); }
+  op(task<R> t) noexcept : t_(std::move(t)) {}
+  op(op&& o) noexcept(std::is_nothrow_move_constructible_v<R>) : ready_(o.ready_), t_(std::move(o.t_)) {
+    if (ready_) std::construct_at(&v_, std::move(o.v_));
+  }
+  op& operator=(op&&) = delete;
+  ~op() {
+    if (ready_) std::destroy_at(&v_);
+  }
+
+  bool await_ready() const noexcept { return ready_; }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    return t_.await_suspend(h);
+  }
+  R await_resume() { return ready_ ? R(std::move(v_)) : t_.await_resume(); }
+
+ private:
+  bool ready_ = false;
+  union {
+    R v_;
+  };
+  task<R> t_;
+};
+
+template <>
+class [[nodiscard]] op<void> {
+ public:
+  op() noexcept = default;  // done
+  op(task<void> t) noexcept : ready_(false), t_(std::move(t)) {}
+  op(op&&) noexcept = default;
+  op& operator=(op&&) = delete;
+
+  bool await_ready() const noexcept { return ready_; }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    return t_.await_suspend(h);
+  }
+  void await_resume() {
+    if (!ready_) t_.await_resume();
+  }
+
+ private:
+  bool ready_ = true;
+  task<void> t_;
+};
+
+// ---- URLs ----
+
+// A storage URL: scheme://[user[:password]@]host[:port][/path][?k=v&...], or the short forms
+// `memory`, `sqlite:<path>`, `tiered:<role>+<role>`. user, password, path and query values are
+// percent-decoded. `text` is the URL as given (it may hold a password: never log it).
+struct url {
+  std::string scheme, user, password, host;
+  std::uint16_t port = 0;
+  std::string path;
+  std::map<std::string, std::string> query;
+  std::string text;
+};
+// Throws config_error naming the part that is wrong, never the URL itself.
+url parse_url(std::string_view text);
 
 // Per-call options of kv_store.
 struct kv_opts {
@@ -67,7 +137,97 @@ struct sql_result {
   std::int64_t affected = 0;  // rows changed by INSERT/UPDATE/DELETE
 };
 
-enum class sql_dialect { sqlite, postgres, mysql };
+enum class legacy_sql_kind { sqlite, postgres, mysql };
+
+// ---- facets (spec 4) ----
+
+// Optional abilities of a provider; checked at compile time with a static binding, at start otherwise.
+struct capabilities {
+  bool ttl = false;           // writes may expire
+  bool cas = false;           // versions: create / replace / remove with an expected version
+  bool atomic_batch = false;  // a batch of record writes applies all or nothing
+  bool pubsub = false;
+  bool pipeline = false;      // SQL statements sent without waiting for each answer
+};
+
+// A SQL database's differences, as data: the library builds every statement it runs from these
+// (no `if postgres` in common code).
+struct sql_dialect {
+  enum class placeholder_style { question, dollar };  // `?` or `$1, $2, ...`
+  enum class upsert_style { on_conflict, on_duplicate_key };
+  std::string_view name;
+  placeholder_style placeholders = placeholder_style::question;
+  upsert_style upsert = upsert_style::on_conflict;
+  bool returning = true;  // INSERT/UPDATE ... RETURNING
+  char quote = '"';       // identifier quote
+  std::string_view int_type = "INTEGER", real_type = "REAL", text_type = "TEXT";
+  std::string_view key_text_type = "TEXT";  // a text primary key (MySQL: VARCHAR(255))
+  // A text column starts with a parameter: {col} and {arg} are replaced.
+  std::string_view prefix_match = "substr({col}, 1, length({arg})) = {arg}";
+  std::string_view begin = "BEGIN", commit = "COMMIT", rollback = "ROLLBACK";
+  bool supports_pipeline = false;
+};
+
+// A statement and a stable id (0: run once) under which a connection may keep it prepared.
+struct statement_ref {
+  std::string_view text;
+  std::uint32_t id = 0;
+};
+
+// A value of a record space with its version (0: absent).
+struct record {
+  std::string value;
+  std::uint64_t version = 0;
+};
+struct record_opts {
+  std::optional<std::int64_t> shard_hint;  // the partition that owns the key (memory)
+};
+// Which record space to open: a table (SQL) or a key prefix (key-value stores).
+struct space_spec {
+  std::string name;
+  bool ttl = false;  // writes may expire
+};
+
+// One connection of a SQL provider. The library's pool calls it one statement at a time.
+template <class C>
+concept sql_connection = requires(C& c, statement_ref s, std::span<const sql_value> params) {
+  { c.exec(s, params) } -> std::same_as<op<sql_result>>;
+  { c.reset() } -> std::same_as<op<void>>;  // back to a clean idle state, no open transaction
+};
+
+template <class P>
+concept sql_provider = requires(P& p) {
+  typename P::connection;
+  requires sql_connection<typename P::connection>;
+  { P::dialect } -> std::convertible_to<const sql_dialect&>;
+  { p.connect() } -> std::same_as<op<typename P::connection>>;
+};
+
+template <class S>
+concept records_space = requires(S& s, std::string k, std::string v, std::uint64_t ver, std::chrono::milliseconds ttl,
+                                 std::int64_t d, std::optional<std::uint64_t> expected, record_opts o) {
+  { s.get(k, o) } -> std::same_as<op<std::optional<record>>>;
+  { s.put(k, v, ttl, o) } -> std::same_as<op<std::uint64_t>>;  // the new version
+  { s.create(k, v, ttl, o) } -> std::same_as<op<bool>>;        // false: the key exists
+  { s.replace(k, v, ver, ttl, o) } -> std::same_as<op<bool>>;  // false: another version
+  { s.remove(k, expected, o) } -> std::same_as<op<bool>>;      // false: absent or another version
+  { s.add(k, d, o) } -> std::same_as<op<std::int64_t>>;        // atomic integer add; absent counts as 0
+  { s.scan(k, o) } -> std::same_as<op<std::vector<std::pair<std::string, record>>>>;  // by key, live only
+};
+
+template <class P>
+concept records_provider = requires(P& p, space_spec sp) {
+  typename P::space;
+  requires records_space<typename P::space>;
+  { P::caps } -> std::convertible_to<const capabilities&>;
+  { p.open_space(sp) } -> std::same_as<op<typename P::space>>;
+};
+
+// What register_provider accepts: opened on every shard from the role's URL.
+template <class P>
+concept storage_provider_type = (sql_provider<P> || records_provider<P>) && requires(const url& u) {
+  { P::open(u) } -> std::same_as<task<P>>;
+};
 
 // One statement of a pipeline.
 struct sql_statement {
@@ -79,7 +239,7 @@ struct sql_statement {
 class sql_database {
  public:
   virtual ~sql_database() = default;
-  virtual sql_dialect dialect() const noexcept = 0;
+  virtual legacy_sql_kind dialect() const noexcept = 0;
   virtual task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) = 0;
   // Statements sent together (Postgres: pipeline mode, no wait for each answer), results in order.
   // All or nothing: a failing statement throws storage_error naming it ("statement 2: ...") and none

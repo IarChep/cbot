@@ -31,7 +31,7 @@ struct sql_store::tx_view final : sql_database, kv_store {
   conn& c;
   tx_view(sql_store& st, conn& cn) : s(st), c(cn) {}
 
-  sql_dialect dialect() const noexcept override { return s.dialect(); }
+  legacy_sql_kind dialect() const noexcept override { return s.dialect(); }
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}) override {
     return s.run(c, std::move(sql), std::move(params));
   }
@@ -156,7 +156,7 @@ task<sql_result> sql_store::run(conn& c, std::string sql, std::vector<sql_value>
 task<void> sql_store::init() {
   {
     auto l = co_await acquire();
-    if (dialect() == sql_dialect::postgres) {
+    if (dialect() == legacy_sql_kind::postgres) {
       co_await run(l.c(), "CREATE TABLE IF NOT EXISTS cbot_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)", {});
       co_await run(l.c(), "ALTER TABLE cbot_kv ADD COLUMN IF NOT EXISTS expires_at BIGINT", {});
       co_await run(l.c(), "ALTER TABLE cbot_kv ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1", {});
@@ -329,7 +329,7 @@ task<bool> sql_store::kv_remove(conn& c, std::string key) {
 
 task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(conn& c, std::string prefix) {
   sql_result r;
-  if (dialect() == sql_dialect::postgres) {
+  if (dialect() == legacy_sql_kind::postgres) {
     r = co_await run(c, std::format("SELECT key, value FROM cbot_kv WHERE starts_with(key, ?) AND {} ORDER BY key COLLATE \"C\"", live),
                      {std::move(prefix), unix_now()});
   } else {
@@ -345,7 +345,7 @@ task<std::vector<std::pair<std::string, std::string>>> sql_store::kv_scan(conn& 
 task<std::int64_t> sql_store::kv_incr(conn& c, std::string key, std::int64_t by) {
   // One statement: an expired value counts as 0 and loses its expiry; a non-integer value matches no
   // row (SQLite casts 'abc' to 0 silently, so the WHERE clause rejects it explicitly).
-  std::string_view num = dialect() == sql_dialect::postgres ? "BIGINT" : "INTEGER";
+  std::string_view num = dialect() == legacy_sql_kind::postgres ? "BIGINT" : "INTEGER";
   auto now = unix_now();
   auto sql = std::format(
       "INSERT INTO cbot_kv(key, value, expires_at, version) VALUES(?, ?, NULL, ?) ON CONFLICT(key) DO UPDATE SET "
