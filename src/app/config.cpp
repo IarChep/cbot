@@ -27,8 +27,67 @@ void validate(const config& c) {
   static constexpr std::array alphabets{"utf8", "ascii", "printable"};
   if (!std::ranges::contains(alphabets, std::string_view(c.callback_alphabet)))
     throw config_error(std::format("config: callback_alphabet \"{}\" (expected utf8, ascii or printable)", c.callback_alphabet));
-  if (thread_count(c) > 1 && (c.storage == "sqlite::memory:" || c.storage == "sqlite:"))
-    throw config_error("config: storage sqlite::memory: is one connection's database; use threads 1 or a file");
+  auto roles = storage_roles(c);
+  for (auto& [role, url] : roles)
+    if (thread_count(c) > 1 && (url.starts_with("sqlite::memory:") || url == "sqlite:"))
+      throw config_error(std::format("config: storage.{}: sqlite::memory: is one connection's database; use threads 1 or a file", role));
+  static constexpr std::array schema_modes{"create", "validate", "off"};
+  for (auto& [name, col] : c.collections) {
+    if (col.role && !roles.contains(*col.role))
+      throw config_error(std::format("config: collections.{}.role: no storage role \"{}\"", name, *col.role));
+    if (col.schema && !std::ranges::contains(schema_modes, std::string_view(*col.schema)))
+      throw config_error(std::format("config: collections.{}.schema \"{}\" (expected create, validate or off)", name, *col.schema));
+    if (col.ttl_s && *col.ttl_s < 0) throw config_error(std::format("config: collections.{}.ttl_s must be >= 0", name));
+  }
+}
+
+namespace {
+// A value names another role unless it is a URL (a scheme followed by ':', or "memory").
+bool is_url(std::string_view v) { return v == "memory" || v.contains(':'); }
+}  // namespace
+
+std::map<std::string, std::string> storage_roles(const config& c) {
+  std::map<std::string, std::string> given;
+  if (auto* s = std::get_if<std::string>(&c.storage))
+    given["default"] = *s;
+  else
+    given = std::get<std::map<std::string, std::string>>(c.storage);
+  if (!given.contains("default")) throw config_error("config: storage: no \"default\" role");
+  given.try_emplace("cache", "memory");
+  given.try_emplace("persistent", "default");
+  std::map<std::string, std::string> out;
+  auto resolve = [&](const std::string& role) {
+    std::vector<std::string> chain{role};
+    for (auto cur = role;;) {
+      auto& v = given.at(cur);
+      if (is_url(v)) {
+        out[role] = v;
+        return;
+      }
+      if (!given.contains(v)) throw config_error(std::format("config: storage.{}: no role \"{}\"", cur, v));
+      if (std::ranges::contains(chain, v)) {
+        std::string path;
+        for (auto& r : chain) path += r + " -> ";
+        throw config_error(std::format("config: storage: a cycle: {}{}", path, v));
+      }
+      chain.push_back(v);
+      cur = v;
+    }
+  };
+  resolve("default");  // first: its chain names a cycle from where a reader starts
+  for (auto& [role, v] : given) resolve(role);
+  return out;
+}
+
+void check_role_schemes(const std::map<std::string, std::string>& roles, std::span<const std::string> schemes) {
+  for (auto& [role, url] : roles) {
+    auto end = url.find(':');
+    auto scheme = std::string_view(url).substr(0, end);
+    if (std::ranges::contains(schemes, scheme)) continue;
+    std::string list;
+    for (auto& s : schemes) list += (list.empty() ? "" : ", ") + s;
+    throw config_error(std::format("config: storage.{}: unknown scheme \"{}\" (expected: {})", role, scheme, list));
+  }
 }
 
 std::size_t thread_count(const config& c) {

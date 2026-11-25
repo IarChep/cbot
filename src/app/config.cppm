@@ -8,13 +8,26 @@ export namespace cbot {
 
 enum class run_mode { polling, webhook };
 
+// "collections": {"<name>": {...}} — where and how one collection of data is stored (storage spec 5.2).
+struct collection_config {
+  std::optional<std::string> role;    // a storage role (default: "default")
+  std::optional<std::string> table;   // SQL table (default: cbot_<name>)
+  std::optional<std::string> prefix;  // key prefix in key-value stores (default: <name>:)
+  std::optional<std::int64_t> ttl_s;  // records expire after this many seconds
+  std::optional<std::string> schema;  // create | validate | off (default: create)
+};
+
 // config.json; every field is optional. Environment variables win over the file, so a file can be
 // shared without secrets. Add your own fields by deriving: struct my : cbot::config { std::int64_t admin = 0; };
 struct config {
   std::string token = {};                   // or CBOT_TOKEN
   run_mode mode = run_mode::polling;
   tg::webhook_config webhook = {};
-  std::string storage = "memory";           // memory | sqlite:<path> | postgres://... | redis://...; or CBOT_STORAGE
+  // Storage roles: one URL (the "default" role), or {"<role>": "<URL or another role>", ...}.
+  // URLs: memory | sqlite:<path> | postgres://... | mysql://... | redis://... | a registered scheme.
+  // CBOT_STORAGE sets the default role.
+  std::variant<std::string, std::map<std::string, std::string>> storage = std::string("memory");
+  std::map<std::string, collection_config> collections = {};
   std::string parse_mode = {};              // "", "HTML", "Markdown", "MarkdownV2": default for every send
   int dialog_timeout_s = 600;               // ask() and FSM states; 0 = never expire
   int handler_timeout_s = 60;               // active time of one handler (not ask() waits); 0 = no limit
@@ -37,6 +50,14 @@ std::size_t thread_count(const config& c);
 // Throws config_error with a readable message.
 void validate(const config& c);
 
+// The roles with their final URLs: a role naming another role gets that role's URL; "cache" is
+// "memory" and "persistent" is "default" unless given. config_error (with the path) for a cycle, a
+// reference to no role, or no "default".
+std::map<std::string, std::string> storage_roles(const config& c);
+
+// At start, once every provider is registered: each role's URL scheme must be one of `schemes`.
+void check_role_schemes(const std::map<std::string, std::string>& roles, std::span<const std::string> schemes);
+
 std::optional<std::string> env_var(std::string_view name);
 
 // The file's text; "{}" when it does not exist but CBOT_TOKEN is set; else config_error naming the path.
@@ -49,7 +70,12 @@ T parse_config(std::string_view json_text, const std::function<std::optional<std
   if (!parsed) throw config_error(std::format("config: {}", parsed.error()));
   T c = std::move(*parsed);
   if (auto t = env("CBOT_TOKEN"); t && !t->empty()) c.token = *t;
-  if (auto s = env("CBOT_STORAGE"); s && !s->empty()) c.storage = *s;
+  if (auto s = env("CBOT_STORAGE"); s && !s->empty()) {
+    if (auto* roles = std::get_if<std::map<std::string, std::string>>(&c.storage))
+      (*roles)["default"] = *s;
+    else
+      c.storage = *s;
+  }
   if (auto s = env("CBOT_BUTTON_SECRET"); s && !s->empty()) c.button_secret = *s;
   validate(c);
   return c;

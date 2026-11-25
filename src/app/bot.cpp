@@ -196,15 +196,16 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   api.default_parse_mode = cfg.parse_mode;
   api_[i] = &api;
 
-  if (cfg.storage == "memory" && p.n > 1) {  // one store for all shards: KV partitions, SQL on shard 0
+  auto default_url = storage_roles(cfg).at("default");  // the other roles come with plan task 17
+  if (default_url == "memory" && p.n > 1) {  // one store for all shards: KV partitions, SQL on shard 0
     if (i == 0) {
-      p.memory.emplace(co_await storage::open_storage(cfg.storage));
+      p.memory.emplace(co_await storage::open_storage(default_url));
       s.db.emplace(*p.memory);
     } else {
       s.db.emplace(storage::shard_view(*p.memory));
     }
   } else {
-    s.db.emplace(co_await storage::open_storage(cfg.storage));
+    s.db.emplace(co_await storage::open_storage(default_url));
   }
   auto& db = *s.db;
   db_[i] = &db;
@@ -277,7 +278,10 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   };
   cbot::scope intake(cbot::scope::errors::log);  // polling / webhook: joined before the dispatchers close
   log::info("running as @{} ({}, storage {}, {} shard(s))", me_->username.value_or("?"),
-            cfg.mode == run_mode::polling ? "polling" : "webhook", cfg.storage.substr(0, cfg.storage.find(':')), p.n);
+            cfg.mode == run_mode::polling ? "polling" : "webhook", [&] {
+              auto u = storage_roles(cfg).at("default");
+              return u.substr(0, u.find(':'));
+            }(), p.n);
   std::shared_ptr<tg::webhook_receiver> receiver;
   if (cfg.mode == run_mode::polling) {
     tg::polling_options opts;  // named: GCC 16 ICEs on braced temporaries in looping coroutines
