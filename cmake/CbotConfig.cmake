@@ -6,6 +6,7 @@
 #   tls:<backend>          selected TLS engine: schannel | openssl | mbedtls | wolfssl
 #   sqlite                 SQLite storage adapter enabled
 #   postgres               PostgreSQL storage adapter enabled (libpq)
+#   mysql                  MySQL/MariaDB storage provider enabled (MariaDB Connector/C)
 #
 # Query them with cbot_has(<out-var> <tag>...) — all tags must hold, "!tag" negates.
 include_guard(GLOBAL)
@@ -15,6 +16,7 @@ set(CBOT_TLS auto CACHE STRING "TLS backend: auto|schannel|openssl|mbedtls|wolfs
 set_property(CACHE CBOT_TLS PROPERTY STRINGS auto schannel openssl mbedtls wolfssl)
 option(CBOT_WITH_SQLITE "Build the SQLite storage adapter" ON)
 option(CBOT_WITH_POSTGRES "Build the PostgreSQL storage adapter (needs libpq)" OFF)
+option(CBOT_WITH_MYSQL "Build the MySQL/MariaDB storage provider (needs MariaDB Connector/C)" OFF)
 
 # --- OS ---
 if(WIN32)
@@ -48,6 +50,9 @@ if(CBOT_WITH_SQLITE)
 endif()
 if(CBOT_WITH_POSTGRES)
   list(APPEND CBOT_TAGS postgres)
+endif()
+if(CBOT_WITH_MYSQL)
+  list(APPEND CBOT_TAGS mysql)
 endif()
 
 function(cbot_summary)

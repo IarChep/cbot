@@ -170,6 +170,19 @@ cbot_add(cbot_lib WHEN postgres
   DEFINES CBOT_WITH_POSTGRES)
 cbot_add(cbot_lib WHEN postgres windows LIBS secur32 wldap32 ws2_32 crypt32)
 
+# MySQL / MariaDB through MariaDB Connector/C (its non-blocking API).
+cbot_find(MARIADB_LIB WHEN mysql NAMES mariadb libmariadb)
+find_path(MARIADB_INCLUDE mysql.h PATH_SUFFIXES mysql mariadb)
+cbot_add(cbot_lib WHEN mysql
+  MODULES src/storage/providers/mysql.cppm
+  SOURCES src/storage/providers/mysql.cpp
+  LIBS    ${MARIADB_LIB}
+  DEFINES CBOT_WITH_MYSQL)
+cbot_has(_with_mysql mysql)
+if(_with_mysql)
+  target_include_directories(cbot_lib PRIVATE ${MARIADB_INCLUDE})
+endif()
+
 cbot_add(cbot_lib WHEN tls:schannel MODULES src/tls/schannel.cppm)
 cbot_add(cbot_lib WHEN tls:openssl  MODULES src/tls/openssl.cppm)
 cbot_add(cbot_lib WHEN tls:mbedtls  MODULES src/tls/mbedtls.cppm)
@@ -214,6 +227,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_database WHEN sqlite)
   cbot_test(test_redis)
   cbot_test(test_postgres WHEN postgres LABELS postgres)
+  cbot_test(test_mysql WHEN mysql LABELS mysql)
   cbot_test(test_router SHARDS)
   cbot_test(test_handler SHARDS)
   cbot_test(test_bot SHARDS CHAOS)
