@@ -31,6 +31,10 @@ storage_errc class_of(unsigned e) {
     default: return storage_errc::other;
   }
 }
+struct mysql_closer {
+  void operator()(MYSQL* m) const noexcept { mysql_close(m); }
+};
+
 bool client_error(unsigned e) { return e >= 2000 && e < 3000; }  // CR_*: the connection itself
 
 bool numeric_ip(const std::string& host) {
@@ -61,32 +65,40 @@ class mysql_core {
   task<void> connect() {
     close();
     auto host = o_.host;
-    if (!numeric_ip(host)) {
+    // TLS: the name goes to Connector/C as given (its certificate check needs it; that path blocks on
+    // the offload pool anyway). Without TLS a name is resolved by us: Connector/C would block the shard.
+    if (!o_.ssl && !numeric_ip(host)) {
       auto eps = co_await net::resolve(host, o_.port);
       if (eps.empty()) throw storage_error(storage_errc::unavailable, std::format("mysql: cannot resolve host '{}'", host));
       host = ip_of(eps.front());
     }
-    m_ = mysql_init(nullptr);
+    m_.reset(mysql_init(nullptr));
     if (!m_) throw storage_error(storage_errc::unavailable, "mysql: out of memory");
-    mysql_options(m_, MYSQL_SET_CHARSET_NAME, "utf8mb4");
+    mysql_options(m_.get(), MYSQL_SET_CHARSET_NAME, "utf8mb4");
     if (o_.ssl) {
       my_bool on = 1;
-      mysql_options(m_, MYSQL_OPT_SSL_ENFORCE, &on);
+      bool ok = mysql_options(m_.get(), MYSQL_OPT_SSL_ENFORCE, &on) == 0 &&
+                mysql_options(m_.get(), MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &on) == 0 &&
+                (o_.ssl_ca.empty() || mysql_options(m_.get(), MYSQL_OPT_SSL_CA, o_.ssl_ca.c_str()) == 0);
+      if (!ok) {  // fail closed: never a connection without the checks asked for
+        close();
+        throw storage_error(storage_errc::unavailable, "mysql: cannot enable TLS verification");
+      }
     } else {
-      mysql_options(m_, MYSQL_OPT_NONBLOCK, nullptr);
+      mysql_options(m_.get(), MYSQL_OPT_NONBLOCK, nullptr);
     }
-    MYSQL* ret = nullptr;
+    MYSQL* ret = nullptr;  // ownership: borrowed (Connector/C hands back m_ itself)
     const char* db = o_.database.empty() ? nullptr : o_.database.c_str();
     if (o_.ssl) {
       ret = co_await offload([&] {
-        return mysql_real_connect(m_, host.c_str(), o_.user.c_str(), o_.password.c_str(), db, o_.port, nullptr, 0);
+        return mysql_real_connect(m_.get(), host.c_str(), o_.user.c_str(), o_.password.c_str(), db, o_.port, nullptr, 0);
       });
     } else {
-      int st = mysql_real_connect_start(&ret, m_, host.c_str(), o_.user.c_str(), o_.password.c_str(), db, o_.port, nullptr, 0);
-      while (st) st = mysql_real_connect_cont(&ret, m_, co_await wait(st));
+      int st = mysql_real_connect_start(&ret, m_.get(), host.c_str(), o_.user.c_str(), o_.password.c_str(), db, o_.port, nullptr, 0);
+      while (st) st = mysql_real_connect_cont(&ret, m_.get(), co_await wait(st));
     }
     if (!ret) {
-      std::string msg = mysql_error(m_);
+      std::string msg = mysql_error(m_.get());
       close();
       throw storage_error(storage_errc::unavailable, "mysql connect: " + msg);
     }
@@ -217,7 +229,7 @@ class mysql_core {
     if (status & MYSQL_WAIT_READ) want = want | net::io::read;
     if (status & MYSQL_WAIT_WRITE) want = want | net::io::write;
     std::chrono::milliseconds t{};
-    if (status & MYSQL_WAIT_TIMEOUT) t = std::chrono::milliseconds(mysql_get_timeout_value_ms(m_));
+    if (status & MYSQL_WAIT_TIMEOUT) t = std::chrono::milliseconds(mysql_get_timeout_value_ms(m_.get()));
     if (want == net::io{}) {
       co_await sleep(t);
       co_return MYSQL_WAIT_TIMEOUT;
@@ -225,7 +237,7 @@ class mysql_core {
     bool timed_out = false;
     net::io got{};
     try {
-      got = co_await net::wait_fd(std::intptr_t(mysql_get_socket(m_)), want, t);
+      got = co_await net::wait_fd(std::intptr_t(mysql_get_socket(m_.get())), want, t);
     } catch (const net_error& e) {
       if (e.code != std::errc::timed_out) throw;
       timed_out = true;
@@ -251,7 +263,7 @@ class mysql_core {
 
   task<MYSQL_STMT*> prepared(const std::string& sql) {
     if (auto it = stmts_.find(sql); it != stmts_.end()) co_return it->second;
-    MYSQL_STMT* s = mysql_stmt_init(m_);
+    MYSQL_STMT* s = mysql_stmt_init(m_.get());
     if (!s) throw storage_error(storage_errc::unavailable, "mysql: out of memory");
     int err = 0;
     if (o_.ssl) {
@@ -285,10 +297,10 @@ class mysql_core {
   void check_idle() {
     if (!m_) throw storage_error(storage_errc::unavailable, "mysql: not connected");
 #ifdef _WIN32
-    WSAPOLLFD p{SOCKET(mysql_get_socket(m_)), POLLRDNORM, 0};
+    WSAPOLLFD p{SOCKET(mysql_get_socket(m_.get())), POLLRDNORM, 0};
     int n = WSAPoll(&p, 1, 0);
 #else
-    pollfd p{int(mysql_get_socket(m_)), POLLIN, 0};
+    pollfd p{int(mysql_get_socket(m_.get())), POLLIN, 0};
     int n = ::poll(&p, 1, 0);
 #endif
     if (n != 0) {
@@ -304,12 +316,11 @@ class mysql_core {
   void close() {
     if (!m_) return;
     close_statements();
-    mysql_close(m_);
-    m_ = nullptr;
+    m_.reset();
   }
 
   mysql_settings o_;
-  MYSQL* m_ = nullptr;
+  std::unique_ptr<MYSQL, mysql_closer> m_;
   std::unordered_map<std::string, MYSQL_STMT*> stmts_;
 };
 
@@ -347,10 +358,13 @@ task<mysql_provider> mysql_provider::open(const url& u) {
     if (k == "ssl") {
       if (v != "0" && v != "1") throw config_error("storage URL: mysql ssl must be 0 or 1");
       o.ssl = v == "1";
+    } else if (k == "ssl_ca") {
+      o.ssl_ca = v;
     } else {
-      throw config_error(std::format("storage URL: unknown mysql option '{}' (pool, ssl)", k));
+      throw config_error(std::format("storage URL: unknown mysql option '{}' (pool, ssl, ssl_ca)", k));
     }
   }
+  if (!o.ssl_ca.empty() && !o.ssl) throw config_error("storage URL: mysql ssl_ca needs ssl=1");
   co_return p;
 }
 

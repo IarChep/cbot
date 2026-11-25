@@ -13,7 +13,10 @@ struct mysql_settings {
   std::string host;  // a name is resolved by us (net::resolve): Connector/C would block the shard
   std::uint16_t port = 3306;
   std::string user, password, database;
-  bool ssl = false;  // TLS: the blocking API on the offload pool (non-blocking TLS: MariaDB CONC-594)
+  // TLS with the server's certificate and host name verified: the blocking API on the offload pool
+  // (non-blocking TLS: MariaDB CONC-594). ssl_ca: the CA file; empty — the system's.
+  bool ssl = false;
+  std::string ssl_ca;
 };
 
 // One connection of the mysql provider: prepared statements (`?` native), the non-blocking
@@ -34,7 +37,7 @@ class mysql_connection {
   std::unique_ptr<detail::mysql_core> c_;
 };
 
-// mysql://user[:password]@host[:port]/database[?ssl=1]  (also mariadb://)
+// mysql://user[:password]@host[:port]/database[?ssl=1[&ssl_ca=<file>]]  (also mariadb://)
 struct mysql_provider {
   static constexpr sql_dialect dialect{
       .name = "mysql",

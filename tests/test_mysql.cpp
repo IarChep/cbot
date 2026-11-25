@@ -46,6 +46,24 @@ task<void> suite(server& srv) {
                std::holds_alternative<double>(r.rows[0][2]) && std::holds_alternative<std::monostate>(r.rows[0][3]),
            "mysql: literal ?, typed values, NULL");
   }
+  {  // ssl=1 against a server without TLS: no connection (fail closed), not a silent plaintext one
+    auto sp = co_await storage::mysql_provider::open(storage::parse_url("mysql://root@localhost:33069/cbot_test?ssl=1"));
+    storage::sql_engine<storage::mysql_provider> se(std::move(sp), 1);
+    storage_errc code = storage_errc::other;
+    try {
+      co_await se.query("SELECT 1");
+    } catch (const storage_error& x) {
+      code = x.code();
+    }
+    expect(code == storage_errc::unavailable, "mysql: ssl=1 to a plaintext server fails closed");
+    bool cfg = false;
+    try {
+      (void)co_await storage::mysql_provider::open(storage::parse_url("mysql://h/db?ssl_ca=/x"));
+    } catch (const config_error&) {
+      cfg = true;
+    }
+    expect(cfg, "mysql: ssl_ca without ssl=1 is a config error");
+  }
   {  // a pool of 4: four statements at once
     auto t0 = cbot::now();
     co_await scope::run([&](scope& sc) -> task<void> {
