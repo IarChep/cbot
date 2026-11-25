@@ -62,6 +62,7 @@ cbot_add(cbot_lib
           src/storage/storage.cppm
           src/storage/pool.cppm
           src/storage/sql.cppm
+          src/storage/records.cppm
           src/storage/sql_store.cppm
           src/storage/database.cppm
           src/storage/open.cppm

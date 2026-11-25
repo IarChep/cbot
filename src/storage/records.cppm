@@ -1,0 +1,84 @@
+// The config binding of a record space (spec 4.4, 4.5): one indirect call per operation; a ready
+// op (a hit in memory) stays without a coroutine frame through the adapter.
+export module cbot.storage.records;
+import std;
+import cbot.error;
+import cbot.core;
+import cbot.storage;
+
+export namespace cbot::storage {
+
+class any_records {
+ public:
+  struct iface {
+    virtual ~iface() = default;
+    virtual capabilities caps() const noexcept = 0;
+    virtual op<std::optional<record>> get(std::string key, record_opts o) = 0;
+    virtual op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) = 0;
+    virtual op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) = 0;
+    virtual op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl,
+                             record_opts o) = 0;
+    virtual op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts o) = 0;
+    virtual op<std::int64_t> add(std::string key, std::int64_t delta, record_opts o) = 0;
+    virtual op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o) = 0;
+  };
+  explicit any_records(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
+
+  inline capabilities caps() const noexcept { return i_->caps(); }
+  inline op<std::optional<record>> get(std::string key, record_opts o = {}) { return i_->get(std::move(key), o); }
+  inline op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl = {}, record_opts o = {}) {
+    return i_->put(std::move(key), std::move(value), ttl, o);
+  }
+  inline op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl = {}, record_opts o = {}) {
+    return i_->create(std::move(key), std::move(value), ttl, o);
+  }
+  inline op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl = {},
+                          record_opts o = {}) {
+    return i_->replace(std::move(key), std::move(value), expected, ttl, o);
+  }
+  inline op<bool> remove(std::string key, std::optional<std::uint64_t> expected = {}, record_opts o = {}) {
+    return i_->remove(std::move(key), expected, o);
+  }
+  inline op<std::int64_t> add(std::string key, std::int64_t delta = 1, record_opts o = {}) {
+    return i_->add(std::move(key), delta, o);
+  }
+  inline op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o = {}) {
+    return i_->scan(std::move(prefix), o);
+  }
+
+ private:
+  std::unique_ptr<iface> i_;
+};
+
+// Owns the space (a space is a small handle: a store pointer and a name).
+template <records_provider P>
+any_records make_any_records(typename P::space s) {
+  struct impl final : any_records::iface {
+    typename P::space s;
+    explicit impl(typename P::space sp) : s(std::move(sp)) {}
+    capabilities caps() const noexcept override { return P::caps; }
+    op<std::optional<record>> get(std::string key, record_opts o) override { return s.get(std::move(key), o); }
+    op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
+      return s.put(std::move(key), std::move(value), ttl, o);
+    }
+    op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
+      return s.create(std::move(key), std::move(value), ttl, o);
+    }
+    op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl,
+                     record_opts o) override {
+      return s.replace(std::move(key), std::move(value), expected, ttl, o);
+    }
+    op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts o) override {
+      return s.remove(std::move(key), expected, o);
+    }
+    op<std::int64_t> add(std::string key, std::int64_t delta, record_opts o) override {
+      return s.add(std::move(key), delta, o);
+    }
+    op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o) override {
+      return s.scan(std::move(prefix), o);
+    }
+  };
+  return any_records(std::make_unique<impl>(std::move(s)));
+}
+
+}  // namespace cbot::storage

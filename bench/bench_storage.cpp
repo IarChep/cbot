@@ -11,6 +11,8 @@
 //   database    today's facade: database::get<std::string> (adds JSON parse)
 //   op_ready    prototype op<R> holding a ready value (plan task 1: the shape of storage results)
 //   op_task     prototype op<R> wrapping a task
+//   mem_space   the memory provider's space (plan task 9): a hit without a frame
+//   mem_any     the same through any_records (the config binding)
 //   bench_storage [iterations]   (default 5'000'000; prints ns per op)
 //   bench_storage --probe        op<R> under stop and exceptions; a mark found up the parent chain
 //   bench_storage --pg "<conninfo>" [n]   today's postgres: n incr + n get, us per op
@@ -21,6 +23,7 @@ import cbot.storage.providers.memory;
 import cbot.storage.database;
 import cbot.storage.providers.postgres;
 import cbot.storage.sql;
+import cbot.storage.records;
 
 using namespace cbot;
 using opt_str = std::optional<std::string>;
@@ -134,6 +137,20 @@ op<opt_str> op_get_ready(mem_records& p, const std::string& k) {
 }
 op<opt_str> op_get_task(mem_records& p, const std::string& k) { return p.get(k); }
 
+// An op<optional<record>> as an awaitable of opt_str, keeping a ready op frame-free.
+struct value_of {
+  storage::op<std::optional<storage::record>> o;
+  bool await_ready() const noexcept { return o.await_ready(); }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    return o.await_suspend(h);
+  }
+  opt_str await_resume() {
+    auto r = o.await_resume();
+    return r ? opt_str(std::move(r->value)) : opt_str{};
+  }
+};
+
 const std::string key = "user:123456";  // SSO: no allocation for the key copy
 const std::string value = "\"Ann\"";
 
@@ -204,6 +221,13 @@ task<void> run_all(long n, bool pick_other) {
     auto v = co_await db.get<std::string>(key);
     co_return v ? opt_str(value) : opt_str{};
   }));
+  // the memory provider of plan task 9: a hit answered without a frame, directly and through any_records
+  auto mp = co_await storage::memory_provider::open(storage::parse_url("memory"));
+  auto msp = co_await mp.open_space({"bench"});
+  (void)co_await msp.put(key, value, {}, {});
+  auto many = storage::make_any_records<storage::memory_provider>(msp);
+  row("mem_space", co_await measure(n, [&] { return value_of(msp.get(key, {})); }));
+  row("mem_any", co_await measure(n, [&] { return value_of(many.get(key)); }));
   for (auto& [name, ns] : rows) std::println("{:<10} {:7.1f} ns/op", name, ns);
 }
 

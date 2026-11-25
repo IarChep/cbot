@@ -5,6 +5,7 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
 import cbot.storage.sql;
+import cbot.storage.records;
 import cbot.testing;
 
 using namespace std::chrono_literals;
@@ -249,5 +250,77 @@ cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name) {
   });
   expect(co_await count_rows(db) == 10, name + " sql: parallel statements");
   co_await db.query("DROP TABLE cbot_check_sql");
+}
+
+cbot::task<void> check_records(cbot::storage::any_records& r, std::string name) {
+  using namespace cbot;
+  using storage::record;
+  expect(!(co_await r.get("a")), name + " records: absent");
+  auto v1 = co_await r.put("a", "1");
+  auto a = co_await r.get("a");
+  expect(a && a->value == "1" && a->version == v1 && v1 > 0, name + " records: put returns the version get sees");
+  auto v2 = co_await r.put("a", "2");
+  expect(v2 > v1, name + " records: every write raises the version");
+  expect(!(co_await r.create("a", "x")), name + " records: create on an existing key fails");
+  expect(co_await r.create("b", "1"), name + " records: create on an absent key");
+  expect(!(co_await r.replace("a", "x", v1)), name + " records: replace with a stale version fails");
+  expect(co_await r.replace("a", "3", v2), name + " records: replace with the current version");
+  auto a3 = co_await r.get("a");
+  expect(a3 && a3->value == "3" && a3->version > v2, name + " records: replace wrote a newer version");
+  expect(!(co_await r.remove("a", v2)), name + " records: remove with a stale version fails");
+  expect(co_await r.remove("a", a3->version), name + " records: remove with the current version");
+  expect(!(co_await r.remove("a")), name + " records: remove of an absent key is false");
+  co_await r.put("a", "4");
+  auto a4 = co_await r.get("a");
+  expect(a4 && a4->version > a3->version, name + " records: a re-created key gets a newer version (no ABA)");
+  expect(co_await r.remove("b"), name + " records: remove without a version");
+
+  // add
+  expect(co_await r.add("n", 1) == 1 && co_await r.add("n", 1) == 2 && co_await r.add("n", -5) == -3,
+         name + " records: add, absent = 0");
+  expect((co_await r.get("n"))->value == "-3", name + " records: add stores decimal text");
+  storage_errc code = storage_errc::other;
+  try {
+    (void)co_await r.add("a", 1);  // "4": an integer, fine
+    co_await r.put("w", "\"abc\"");
+    (void)co_await r.add("w", 1);
+  } catch (const storage_error& e) {
+    code = e.code();
+  }
+  expect(code == storage_errc::invalid, name + " records: add on a non-integer is invalid");
+
+  // scan: by key, a prefix only
+  co_await r.put("s:2", "2");
+  co_await r.put("s:1", "1");
+  co_await r.put("s_x", "x");  // LIKE wildcards must not match the prefix "s:"
+  auto sc = co_await r.scan("s:");
+  expect(sc.size() == 2 && sc[0].first == "s:1" && sc[1].first == "s:2" && sc[1].second.value == "2",
+         name + " records: scan by prefix, sorted");
+
+  // TTL
+  if (r.caps().ttl) {
+    co_await r.put("t:short", "1", std::chrono::milliseconds(300));
+    co_await r.put("t:long", "2");
+    expect((co_await r.get("t:short")).has_value(), name + " records: alive before expiry");
+    co_await sleep(std::chrono::milliseconds(450));
+    expect(!(co_await r.get("t:short")), name + " records: expired = absent");
+    expect((co_await r.scan("t:")).size() == 1, name + " records: scan skips expired");
+    expect(co_await r.create("t:short", "3"), name + " records: create over an expired key");
+  }
+
+  // 40 concurrent read / replace / retry loops on one counter: exactly +40
+  co_await r.put("cnt", "0");
+  std::vector<task<void>> adders;
+  for (int i = 0; i < 40; ++i)
+    adders.push_back([](storage::any_records& rr) -> task<void> {
+      for (;;) {
+        auto cur = co_await rr.get("cnt");
+        auto next = std::to_string(std::stoll(cur->value) + 1);
+        if (co_await rr.replace("cnt", next, cur->version)) co_return;
+      }
+    }(r));
+  co_await when_all(std::move(adders));
+  expect((co_await r.get("cnt"))->value == "40", name + " records: 40 concurrent increments by replace");
+  for (auto k : {"a", "n", "w", "s:1", "s:2", "s_x", "t:short", "t:long", "cnt"}) co_await r.remove(k);
 }
 

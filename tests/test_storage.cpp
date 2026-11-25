@@ -3,6 +3,7 @@ import cbot.error;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.sql;
+import cbot.storage.records;
 import cbot.storage.database;
 import cbot.storage.providers.memory;
 import cbot.storage.sql_store;
@@ -318,9 +319,67 @@ void pool_tests() {
   }
 }
 
+// ---- the memory provider (plan task 9): records in shard partitions, SQL in a temporary file ----
+
+cbot::task<int> memory_provider_shard(std::size_t i, std::vector<std::filesystem::path>& files) {
+  auto p = co_await storage::memory_provider::open(storage::parse_url("memory"));
+  auto space = co_await p.open_space({"t9"});
+  auto any = storage::make_any_records<storage::memory_provider>(space);
+  storage::sql_engine<storage::memory_provider> sql(p, 1);
+  files[i] = p.sql_file();
+  if (i == 1) {
+    co_await any.put("from1", "1", {}, {.shard_hint = 7});
+    co_await sql.query("CREATE TABLE m9(x INTEGER)");
+    co_await sql.query("INSERT INTO m9 VALUES(1)");
+  }
+  co_await cbot::sleep(std::chrono::milliseconds(200));  // shard 1 wrote
+  if (i == 3) {
+    auto seen = co_await any.get("from1", {.shard_hint = 7});
+    expect(seen && seen->value == "1", "memory provider: a record put on shard 1 is read on shard 3");
+    auto n = co_await sql.query("SELECT count(*) FROM m9");
+    expect(std::get<std::int64_t>(n.rows.at(0).at(0)) == 1, "memory provider: SQL written on shard 1 is read on shard 3");
+  }
+  if (i == 0) {
+    auto mine = space.get("local", {.shard_hint = std::int64_t(0)});  // owner shard_of(0, 4)
+    (void)co_await std::move(mine);
+    co_await check_records(any, "memory provider (4 shards)");
+  }
+  co_await cbot::sleep(std::chrono::milliseconds(200));
+  co_return 0;
+}
+
+void memory_provider_tests() {
+  std::vector<std::filesystem::path> files(4);
+  {
+    shards s({.threads = 4});
+    s.run<int>([&](std::size_t i) { return memory_provider_shard(i, files); });
+  }
+  expect(files[0] == files[3] && !files[0].empty(), "memory provider: every shard has the same SQL file");
+  expect(!std::filesystem::exists(files[0]), "memory provider: the SQL file is gone with the store");
+  {  // one loop: a hit is answered without a coroutine frame
+    cbot::event_loop loop;
+    auto p = loop.run(storage::memory_provider::open(storage::parse_url("memory")));
+    auto space = loop.run([](storage::memory_provider& mp) -> task<storage::memory_space> { co_return co_await mp.open_space({"one"}); }(p));
+    loop.run([](storage::memory_space& sp) -> task<void> { (void)co_await sp.put("k", "v", {}, {}); }(space));
+    auto hit = space.get("k", {});
+    expect(hit.await_ready(), "memory provider: a local hit is ready (no frame)");
+    loop.run([](storage::op<std::optional<storage::record>> h) -> task<void> {
+      auto r = co_await std::move(h);
+      expect(r && r->value == "v", "memory provider: the ready value");
+    }(std::move(hit)));
+    auto any = storage::make_any_records<storage::memory_provider>(space);
+    loop.run(check_records(any, "memory provider"));
+    auto other = loop.run(storage::memory_provider::open(storage::parse_url("memory")));
+    auto other_space = loop.run([](storage::memory_provider& mp) -> task<storage::memory_space> { co_return co_await mp.open_space({"one"}); }(other));
+    auto miss = loop.run([](storage::memory_space& sp) -> task<std::optional<storage::record>> { co_return co_await sp.get("k", {}); }(other_space));
+    expect(!miss, "memory provider: outside shards every open is its own store");
+  }
+}
+
 int main() {
   pool_tests();
   sharded_memory_tests();  // before this thread gets its own loop
+  memory_provider_tests();
 #ifdef CBOT_WITH_SQLITE
   memory_sql_tests();
 #endif

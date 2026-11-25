@@ -6,6 +6,7 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.sql_store;
 import cbot.storage.sql;
+import cbot.storage.records;
 import cbot.testing;
 
 // GCC 16 cannot read back a module interface that defines exported coroutines ("Bad file data"),
@@ -21,3 +22,7 @@ export cbot::task<void> check_store(cbot::storage::sql_store& db, std::string na
 // The SQL facet contract over the config binding (plan task 6): statements, transactions, both
 // batch modes with their error classes, a stopped transaction, parallel statements on the pool.
 export cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name);
+
+// The records facet contract over the config binding (plan task 9): versions, create / replace /
+// remove with an expected version, TTL, scan, add, and concurrent compare-and-set loops.
+export cbot::task<void> check_records(cbot::storage::any_records& r, std::string name);
