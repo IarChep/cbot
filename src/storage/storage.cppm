@@ -15,6 +15,11 @@ template <class R>
 class [[nodiscard]] op {
  public:
   op(R v) noexcept(std::is_nothrow_move_constructible_v<R>) : ready_(true) { std::construct_at(&v_, std::move(v)); }
+  // A ready value built in place (no move of it on the way out).
+  template <class... A>
+  explicit op(std::in_place_t, A&&... a) : ready_(true) {
+    std::construct_at(&v_, std::forward<A>(a)...);
+  }
   op(task<R> t) noexcept : t_(std::move(t)) {}
   op(op&& o) noexcept(std::is_nothrow_move_constructible_v<R>) : ready_(o.ready_), t_(std::move(o.t_)) {
     if (ready_) std::construct_at(&v_, std::move(o.v_));

@@ -281,7 +281,7 @@ class collection final : public collection_base {
   op<std::optional<T>> get(const K& k) {
     if (records_) {
       auto o = records_->get(keys::encode(k), {.shard_hint = keys::hint(k)});
-      if (o.await_ready()) return parse(o.await_resume());
+      if (o.await_ready()) return ready(o.await_resume());
       return get_record(std::move(o));
     }
     if (table_) return get_row(k);
@@ -350,18 +350,31 @@ class collection final : public collection_base {
     if constexpr (json::serializable<T>) return json::serialize(v);
     else throw storage_error(storage_errc::unsupported, std::format("collection '{}': the type is not JSON-serializable", name_));
   }
-  T parse_value(const std::string& text, std::string_view key) const {
+  void read_into(const std::string& text, T& out, std::string_view key) const {
     if constexpr (json::serializable<T>) {
-      auto v = json::parse<T>(text);
-      if (!v) throw storage_error(storage_errc::invalid, std::format("collection '{}' key '{}': {}", name_, key, v.error()));
-      return std::move(*v);
+      if (auto r = json::parse_into(text, out); !r)
+        throw storage_error(storage_errc::invalid, std::format("collection '{}' key '{}': {}", name_, key, r.error()));
     } else {
       throw storage_error(storage_errc::unsupported, std::format("collection '{}': the type is not JSON-serializable", name_));
     }
   }
+  T parse_value(const std::string& text, std::string_view key) const {
+    T out{};
+    read_into(text, out, key);
+    return out;
+  }
   std::optional<T> parse(std::optional<record> r) const {
     if (!r) return std::nullopt;
-    return parse_value(r->value, "");
+    std::optional<T> v(std::in_place);
+    read_into(r->value, *v, "");
+    return v;
+  }
+  // The value read straight into the optional the op holds: one move of it, into the op.
+  op<std::optional<T>> ready(std::optional<record> r) const {
+    if (!r) return op<std::optional<T>>(std::optional<T>());
+    std::optional<T> v(std::in_place);
+    read_into(r->value, *v, "");
+    return op<std::optional<T>>(std::in_place, std::move(v));
   }
   task<std::optional<T>> get_record(op<std::optional<record>> o) { co_return parse(co_await std::move(o)); }
   task<std::optional<versioned_value<T>>> get_record_versioned(op<std::optional<record>> o) {

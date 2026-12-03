@@ -418,11 +418,47 @@ struct mut_doc_free {
   void operator()(yyjson_mut_doc* d) const noexcept { yyjson_mut_doc_free(d); }
 };
 
+// A document that fits is read into this thread's buffer (yyjson's pool allocator): no malloc/free
+// per parse. The pool serves several live documents while it has room; a document it cannot hold is
+// read again with the default allocator.
+struct read_pool {
+  static constexpr std::size_t size = 64 * 1024;
+  std::unique_ptr<std::byte[]> buf = std::make_unique<std::byte[]>(size);
+  yyjson_alc alc{};
+  bool ok = yyjson_alc_pool_init(&alc, buf.get(), size);
+};
+inline yyjson_alc* thread_pool() {
+  thread_local read_pool p;
+  return p.ok ? &p.alc : nullptr;
+}
+
 std::unique_ptr<yyjson_doc, doc_free> read_doc(std::string_view json, std::string& error) {
   yyjson_read_err err{};
-  auto* doc = yyjson_read_opts(const_cast<char*>(json.data()), json.size(), 0, nullptr, &err);
+  auto* doc = yyjson_read_opts(const_cast<char*>(json.data()), json.size(), 0, thread_pool(), &err);
+  if (!doc && err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION)
+    doc = yyjson_read_opts(const_cast<char*>(json.data()), json.size(), 0, nullptr, &err);
   if (!doc) error = std::format("invalid JSON at offset {}: {}", err.pos, err.msg ? err.msg : "?");
   return std::unique_ptr<yyjson_doc, doc_free>(doc);
+}
+
+// Fast paths for the values a KV store holds most (a string, a counter, a flag), without yyjson. They
+// take only text whose meaning is plain; anything else (escapes, non-ASCII, a number out of range, a
+// malformed value) goes to yyjson, which decides and words the error.
+inline std::optional<std::string_view> plain_string(std::string_view json) noexcept {
+  if (json.size() < 2 || json.front() != '"' || json.back() != '"') return std::nullopt;
+  auto inner = json.substr(1, json.size() - 2);
+  for (unsigned char c : inner)
+    if (c < 0x20 || c >= 0x80 || c == '"' || c == '\\') return std::nullopt;
+  return inner;
+}
+template <class T>
+bool plain_integer(std::string_view json, T& out) noexcept {
+  auto digits = json;
+  if (std::signed_integral<T> && digits.starts_with('-')) digits.remove_prefix(1);
+  if (digits.empty() || (digits.size() > 1 && digits.front() == '0')) return false;  // JSON: no leading zero
+  if (!std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; })) return false;
+  auto [p, ec] = std::from_chars(json.data(), json.data() + json.size(), out);
+  return ec == std::errc() && p == json.data() + json.size();
 }
 
 }  // namespace cbot::json::detail
@@ -434,21 +470,44 @@ export namespace cbot::json {
 template <class T>
 concept serializable = detail::check_serializable<T>();
 
-// Errors name the path of the offending value, e.g. "result.chat.id: expected integer".
+// Reads `json` into `out`, which must be freshly constructed (T{}): a field the JSON does not have
+// keeps its value. The value is built where it will live (no moves of it): the storage facades read
+// into the optional they return. Errors name the path of the offending value, e.g.
+// "result.chat.id: expected integer".
 template <class T>
   requires serializable<T>
-std::expected<T, std::string> parse(std::string_view json) {
+std::expected<void, std::string> parse_into(std::string_view json, T& out) {
+  if constexpr (std::same_as<T, std::string>) {
+    if (auto s = detail::plain_string(json)) {
+      out.assign(*s);
+      return {};
+    }
+  } else if constexpr (std::same_as<T, bool>) {
+    if (json == "true" || json == "false") {
+      out = json == "true";
+      return {};
+    }
+  } else if constexpr (std::integral<T>) {
+    if (detail::plain_integer(json, out)) return {};
+  }
   std::string error;
   auto doc = detail::read_doc(json, error);
   if (!doc) return std::unexpected(std::move(error));
   try {
-    T out{};
     std::string path;
     detail::read(yyjson_doc_get_root(doc.get()), out, path);
-    return out;
+    return {};
   } catch (const detail::failure& f) {
     return std::unexpected(f.path.empty() ? f.what : std::format("{}: {}", f.path, f.what));
   }
+}
+
+template <class T>
+  requires serializable<T>
+std::expected<T, std::string> parse(std::string_view json) {
+  T out{};
+  if (auto r = parse_into(json, out); !r) return std::unexpected(std::move(r.error()));
+  return out;
 }
 
 // Types with `to_json() const` are accepted here only.

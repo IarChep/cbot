@@ -13,7 +13,7 @@ class any_records {
   struct iface {
     virtual ~iface() = default;
     virtual capabilities caps() const noexcept = 0;
-    virtual op<std::optional<record>> get(std::string key, record_opts o) = 0;
+    virtual op<std::optional<record>> get(std::string_view key, record_opts o) = 0;  // copied only if it waits
     virtual op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) = 0;
     virtual op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) = 0;
     virtual op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl,
@@ -25,7 +25,7 @@ class any_records {
   explicit any_records(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
 
   inline capabilities caps() const noexcept { return i_->caps(); }
-  inline op<std::optional<record>> get(std::string key, record_opts o = {}) { return i_->get(std::move(key), o); }
+  inline op<std::optional<record>> get(std::string_view key, record_opts o = {}) { return i_->get(key, o); }
   inline op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl = {}, record_opts o = {}) {
     return i_->put(std::move(key), std::move(value), ttl, o);
   }
@@ -58,7 +58,12 @@ any_records make_any_records_of(S space, capabilities space_caps) {
     capabilities c;
     impl(S sp, capabilities cs) : s(std::move(sp)), c(cs) {}
     capabilities caps() const noexcept override { return c; }
-    op<std::optional<record>> get(std::string key, record_opts o) override { return s.get(std::move(key), o); }
+    op<std::optional<record>> get(std::string_view key, record_opts o) override {
+      if constexpr (requires { s.get(key, o); })
+        return s.get(key, o);  // a space that reads by view (memory): no copy of the key
+      else
+        return s.get(std::string(key), o);
+    }
     op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
       return s.put(std::move(key), std::move(value), ttl, o);
     }

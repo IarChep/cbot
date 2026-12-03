@@ -20,43 +20,56 @@ using ms = std::chrono::milliseconds;
 using record_list = std::vector<std::pair<std::string, record>>;
 using space_id = std::uint32_t;
 using full_key = std::pair<space_id, std::string>;  // no string concatenation per call
+using key_view = std::pair<space_id, std::string_view>;
+
+// Orders full keys and finds them by view: a read builds no key.
+struct key_less {
+  using is_transparent = void;
+  static key_view v(const full_key& k) noexcept { return {k.first, k.second}; }
+  static key_view v(const key_view& k) noexcept { return k; }
+  template <class A, class B>
+  bool operator()(const A& a, const B& b) const noexcept {
+    auto x = v(a), y = v(b);
+    return x.first != y.first ? x.first < y.first : x.second < y.second;
+  }
+};
 
 // One shard's part of the memory store: a plain map, touched by that shard's thread only.
 class memory_partition {
  public:
   std::optional<record> get(const full_key& key) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     auto* e = find(key);
     return e ? std::optional(record{e->value, e->version}) : std::nullopt;
   }
+  // The calling shard's read: the record is built inside the op.
+  op<std::optional<record>> get_here(key_view key) {
+    auto* e = find(key);
+    if (!e) return op<std::optional<record>>(std::optional<record>());
+    return op<std::optional<record>>(std::in_place, std::in_place, e->value, e->version);
+  }
   std::uint64_t put(full_key key, std::string value, ms ttl) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     auto* e = find(key);  // before `key` is moved
     return write(std::move(key), std::move(value), ttl, e);
   }
   bool create(full_key key, std::string value, ms ttl) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     auto* e = find(key);
     if (e) return false;
     write(std::move(key), std::move(value), ttl, nullptr);
     return true;
   }
   bool replace(full_key key, std::string value, std::uint64_t expected, ms ttl) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     auto* e = find(key);
     if (!e || e->version != expected) return false;
     write(std::move(key), std::move(value), ttl, e);
     return true;
   }
   bool remove(const full_key& key, std::optional<std::uint64_t> expected) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     auto* e = find(key);
     if (!e || (expected && e->version != *expected)) return false;
     data_.erase(key);
     return true;
   }
   std::int64_t add(full_key key, std::int64_t delta) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     std::int64_t n = 0;
     auto* e = find(key);
     if (e) {
@@ -72,7 +85,6 @@ class memory_partition {
   }
   // The keys of a space under `prefix`.
   record_list scan(const full_key& prefix) {
-    ops.fetch_add(1, std::memory_order_relaxed);
     record_list out;
     auto now = cbot::now();
     for (auto it = data_.lower_bound(prefix);
@@ -80,8 +92,6 @@ class memory_partition {
       if (it->second.expires > now) out.emplace_back(it->first.second, record{it->second.value, it->second.version});
     return out;
   }
-
-  std::atomic<std::size_t> ops{0};  // operations served (tests: which shard did the work)
 
  private:
   struct entry {
@@ -103,7 +113,8 @@ class memory_partition {
     return version;
   }
   // expired entries are dropped when touched, and swept every 1024 writes
-  entry* find(const full_key& key) {
+  template <class K>
+  entry* find(const K& key) {
     auto it = data_.find(key);
     if (it == data_.end()) return nullptr;
     // the clock is read only for keys that can expire
@@ -114,7 +125,7 @@ class memory_partition {
     return &it->second;
   }
 
-  std::map<full_key, entry> data_;
+  std::map<full_key, entry, key_less> data_;
   std::size_t writes_ = 0;
   std::uint64_t high_ = 0;
 };
@@ -156,9 +167,9 @@ struct memory_store {
 #endif
   }
 
-  std::size_t owner(const std::string& key, std::optional<std::int64_t> hint) const {
+  std::size_t owner(std::string_view key, std::optional<std::int64_t> hint) const {
     if (parts.size() == 1) return 0;
-    auto k = hint ? *hint : std::int64_t(std::hash<std::string>{}(key));
+    auto k = hint ? *hint : std::int64_t(std::hash<std::string_view>{}(key));
     return shard_of(k, parts.size());
   }
   // A space's number: the same name gives the same number on every shard.
@@ -216,10 +227,10 @@ task<record_list> scan_all(memory_store& s, full_key prefix) {
 // The owner is picked by the key alone (with the space's number folded in by the hash of the pair
 // would cost a second hash): the same key in two spaces lands on the same shard, which is fine.
 
-op<std::optional<record>> memory_space::get(std::string key, record_opts o) {
+op<std::optional<record>> memory_space::get(std::string_view key, record_opts o) {
   auto p = s_->owner(key, o.shard_hint);
-  if (s_->local(p)) return s_->parts[p].get(full_key{id_, std::move(key)});
-  return remote<&memory_partition::get>(*s_, p, full_key{id_, std::move(key)});
+  if (s_->local(p)) return s_->parts[p].get_here({id_, key});
+  return remote<&memory_partition::get>(*s_, p, full_key{id_, std::string(key)});
 }
 op<std::uint64_t> memory_space::put(std::string key, std::string value, ms ttl, record_opts o) {
   auto p = s_->owner(key, o.shard_hint);

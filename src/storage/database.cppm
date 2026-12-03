@@ -34,7 +34,7 @@ class db_api {
   template <json::serializable T>
   op<std::optional<T>> get(std::string key, kv_opts o = {}) {
     auto r = self().kv().get(key, record_opts{o.shard_hint});
-    if (r.await_ready()) return parse<T>(r.await_resume(), key);
+    if (r.await_ready()) return ready_value<T>(r.await_resume(), key);
     return get_slow<T>(std::move(r), std::move(key));
   }
   // ttl 0: forever
@@ -130,14 +130,29 @@ class db_api {
   D& self() noexcept { return static_cast<D&>(*this); }
   template <class T>
   static T value_of(const std::string& text, std::string_view key) {
-    auto v = json::parse<T>(text);
-    if (!v) throw storage_error(storage_errc::invalid, std::format("kv '{}': {}", key, v.error()));
-    return std::move(*v);
+    T out{};
+    read_into(text, out, key);
+    return out;
+  }
+  template <class T>
+  static void read_into(const std::string& text, T& out, std::string_view key) {
+    if (auto r = json::parse_into(text, out); !r)
+      throw storage_error(storage_errc::invalid, std::format("kv '{}': {}", key, r.error()));
+  }
+  // The value read straight into the optional the op holds: one move of it, into the op.
+  template <class T>
+  static op<std::optional<T>> ready_value(std::optional<record> r, std::string_view key) {
+    if (!r) return op<std::optional<T>>(std::optional<T>());
+    std::optional<T> v(std::in_place);
+    read_into(r->value, *v, key);
+    return op<std::optional<T>>(std::in_place, std::move(v));
   }
   template <class T>
   static std::optional<T> parse(std::optional<record> r, std::string_view key) {
     if (!r) return std::nullopt;
-    return value_of<T>(r->value, key);
+    std::optional<T> v(std::in_place);
+    read_into(r->value, *v, key);
+    return v;
   }
   template <class T>
   static task<std::optional<T>> get_slow(op<std::optional<record>> o, std::string key) {

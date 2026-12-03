@@ -226,29 +226,37 @@ task<void> run_all(long n, bool pick_other) {
 
   std::vector<std::pair<std::string_view, double>> rows;
   auto row = [&](std::string_view name, double ns) { rows.emplace_back(name, ns); };
-  row("static", co_await measure(n, [&] { return st.get(key); }));
-  row("virtual", co_await measure(n, [&] { return vi->get(key); }));
-  row("virt&&", co_await measure(n, [&] { return vi2->get(std::string(key)); }));
-  row("fntable", co_await measure(n, [&] { return tr.get(key); }));
-  row("variant", co_await measure(n, [&] { return via_variant(va, key); }));
-  row("op_ready", co_await measure(n, [&] { return op_get_ready(st, key); }));
-  row("op_task", co_await measure(n, [&] { return op_get_task(st, key); }));
-  row("ready", co_await measure(n, [&] { return st.get_ready(key); }));
-  row("chain7", co_await measure(n, [&] { return chain(st, key, 7); }));
+  // CBOT_BENCH_ROWS=db_static,db_any: only these rows (a profile of one row)
+  const char* only = std::getenv("CBOT_BENCH_ROWS");
+  auto want = [only](std::string_view name) {
+    if (!only) return true;
+    for (auto part : std::views::split(std::string_view(only), ','))
+      if (std::string_view(part.begin(), part.end()) == name) return true;
+    return false;
+  };
+  if (want("static")) row("static", co_await measure(n, [&] { return st.get(key); }));
+  if (want("virtual")) row("virtual", co_await measure(n, [&] { return vi->get(key); }));
+  if (want("virt&&")) row("virt&&", co_await measure(n, [&] { return vi2->get(std::string(key)); }));
+  if (want("fntable")) row("fntable", co_await measure(n, [&] { return tr.get(key); }));
+  if (want("variant")) row("variant", co_await measure(n, [&] { return via_variant(va, key); }));
+  if (want("op_ready")) row("op_ready", co_await measure(n, [&] { return op_get_ready(st, key); }));
+  if (want("op_task")) row("op_task", co_await measure(n, [&] { return op_get_task(st, key); }));
+  if (want("ready")) row("ready", co_await measure(n, [&] { return st.get_ready(key); }));
+  if (want("chain7")) row("chain7", co_await measure(n, [&] { return chain(st, key, 7); }));
   // typed gets parse JSON; `parsed` maps the value back to the checksum without a frame
   auto& sdb = st_mem->bound<storage::memory_provider>("default");
   auto& coll = *co_await st_mem->cols().open<std::string, std::string>("bench");
   (void)co_await coll.put(key, std::string("Ann"));
-  row("db_any", co_await measure(n, [&] { return parsed(db.get<std::string>(key)); }));
-  row("db_static", co_await measure(n, [&] { return parsed(sdb.get<std::string>(key)); }));
-  row("coll_any", co_await measure(n, [&] { return parsed(coll.get(key)); }));
+  if (want("db_any")) row("db_any", co_await measure(n, [&] { return parsed(db.get<std::string>(key)); }));
+  if (want("db_static")) row("db_static", co_await measure(n, [&] { return parsed(sdb.get<std::string>(key)); }));
+  if (want("coll_any")) row("coll_any", co_await measure(n, [&] { return parsed(coll.get(key)); }));
   // the memory provider of plan task 9: a hit answered without a frame, directly and through any_records
   auto mp = co_await storage::memory_provider::open(storage::parse_url("memory"));
   auto msp = co_await mp.open_space({"bench"});
   (void)co_await msp.put(key, value, {}, {});
   auto many = storage::make_any_records<storage::memory_provider>(msp);
-  row("mem_space", co_await measure(n, [&] { return value_of(msp.get(key, {})); }));
-  row("mem_any", co_await measure(n, [&] { return value_of(many.get(key)); }));
+  if (want("mem_space")) row("mem_space", co_await measure(n, [&] { return value_of(msp.get(key, {})); }));
+  if (want("mem_any")) row("mem_any", co_await measure(n, [&] { return value_of(many.get(key)); }));
   for (auto& [name, ns] : rows) std::println("{:<10} {:7.1f} ns/op", name, ns);
 }
 

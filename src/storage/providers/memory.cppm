@@ -21,7 +21,7 @@ class memory_space {
  public:
   memory_space(detail::memory_store* s, std::uint32_t id) noexcept : s_(s), id_(id) {}
 
-  op<std::optional<record>> get(std::string key, record_opts o);
+  op<std::optional<record>> get(std::string_view key, record_opts o);  // the key is copied only to ask another shard
   op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o);
   op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o);
   op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl, record_opts o);
