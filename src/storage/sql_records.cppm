@@ -101,10 +101,17 @@ class sql_table {
   };
   sql_table(E& e, std::shared_ptr<const table_statements> st) noexcept : e_(&e), st_(std::move(st)) {}
 
-  task<std::optional<row>> get(sql_value key) {
-    auto r = co_await e_->query(st().get, {std::move(key), unix_ms_now()}, st().id);
+  task<std::optional<row>> get(sql_value key) { return get_as<row>(std::move(key), std::identity{}); }
+  // A row as Out (conv(row)), in this one frame: a caller converting the row needs none of its own.
+  template <class Out, class Conv>
+  task<std::optional<Out>> get_as(sql_value key, Conv conv) {
+    std::vector<sql_value> params;
+    params.reserve(2);
+    params.push_back(std::move(key));
+    params.push_back(unix_ms_now());
+    auto r = co_await e_->query(st().get, std::move(params), st().id);
     if (r.rows.empty()) co_return std::nullopt;
-    co_return to_row(std::move(r.rows[0]), 0);
+    co_return Out(conv(to_row(std::move(r.rows[0]), 0)));
   }
   task<std::uint64_t> put(sql_value key, std::vector<sql_value> values, std::chrono::milliseconds ttl) {
     std::vector<sql_value> params;
@@ -247,7 +254,7 @@ class sql_space {
  public:
   sql_space(E& e, std::shared_ptr<const table_statements> st) noexcept : t_(e, std::move(st)) {}
 
-  op<std::optional<record>> get(std::string key, record_opts) { return do_get(std::move(key)); }
+  op<std::optional<record>> get(std::string key, record_opts) { return t_.template get_as<record>(std::move(key), to_record); }
   op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts) {
     return t_.put(std::move(key), one(std::move(value)), ttl);
   }
@@ -269,10 +276,9 @@ class sql_space {
     out.emplace_back(std::move(v));
     return out;
   }
-  task<std::optional<record>> do_get(std::string key) {
-    auto r = co_await t_.get(std::move(key));
-    if (!r) co_return std::nullopt;
-    co_return record{std::get<std::string>(r->values[0]), r->version};
+  // A row of a records table as a record (one text value).
+  static record to_record(typename sql_table<E>::row&& r) {
+    return record{std::get<std::string>(std::move(r.values[0])), r.version};
   }
   task<std::vector<std::pair<std::string, record>>> do_scan(std::string prefix) {
     auto rows = co_await t_.scan(std::move(prefix));

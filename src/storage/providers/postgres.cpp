@@ -356,12 +356,6 @@ class pg_core {
 
 namespace {
 
-std::vector<statement_ref> refs_of(const std::vector<std::string>& texts) {
-  std::vector<statement_ref> out(texts.size());
-  for (std::size_t i = 0; i < texts.size(); ++i) out[i].text = texts[i];
-  return out;
-}
-
 // A postgres:// URL without the options libpq does not know (pool).
 std::string without_pool(std::string_view conninfo) {
   if (!conninfo.starts_with("postgres://") && !conninfo.starts_with("postgresql://")) return std::string(conninfo);

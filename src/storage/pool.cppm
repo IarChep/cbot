@@ -50,34 +50,46 @@ class pool {
     bool lost() const noexcept { return !p_->slots_[i_].conn; }
     C* operator->() const noexcept { return &*p_->slots_[i_].conn; }
 
-    // Runs f(connection) — an awaitable — as one exchange: a stop half-way marks the connection
-    // broken, an unavailable / unknown_outcome error drops it (the next lease connects again).
-    template <class F>
-    auto run(F f) -> task<await_result_t<std::invoke_result_t<F&, C&>>> {
+    // One exchange, in the caller's own coroutine (no frame of its own): begin() gives the connection
+    // and marks it in flight, end() after it answered, failed(e) after it reported an error (an
+    // unavailable / unknown_outcome one drops it: the next lease connects again). A stop half-way
+    // leaves it in flight: give_back marks it broken.
+    C& begin() {
       auto& s = p_->slots_[i_];
       if (!s.conn) throw storage_error(storage_errc::unavailable, "the connection was lost earlier in this lease");
       s.running = true;
-      std::exception_ptr failed;
-      bool drop = false;
+      return *s.conn;
+    }
+    void end() noexcept { p_->slots_[i_].running = false; }
+    void failed(const storage_error* e) noexcept {
+      auto& s = p_->slots_[i_];
+      s.running = false;  // the connection finished the exchange and reported an error
+      if (e && (e->code() == storage_errc::unavailable || e->code() == storage_errc::unknown_outcome)) s.conn.reset();
+    }
+
+    // Runs f(connection) — an awaitable — as one exchange (begin / end / failed above).
+    template <class F>
+    auto run(F f) -> task<await_result_t<std::invoke_result_t<F&, C&>>> {
+      std::exception_ptr failure;
       try {
+        auto& c = begin();
         if constexpr (std::is_void_v<await_result_t<std::invoke_result_t<F&, C&>>>) {
-          co_await f(*s.conn);
-          s.running = false;
+          co_await f(c);
+          end();
           co_return;
         } else {
-          auto r = co_await f(*s.conn);
-          s.running = false;
+          auto r = co_await f(c);
+          end();
           co_return r;
         }
       } catch (const storage_error& e) {
-        drop = e.code() == storage_errc::unavailable || e.code() == storage_errc::unknown_outcome;
-        failed = std::current_exception();
+        failed(&e);
+        failure = std::current_exception();
       } catch (...) {
-        failed = std::current_exception();
+        failed(nullptr);
+        failure = std::current_exception();
       }
-      s.running = false;  // the connection finished the exchange and reported an error
-      if (drop) s.conn.reset();
-      std::rethrow_exception(failed);
+      std::rethrow_exception(failure);
     }
 
    private:
@@ -87,7 +99,20 @@ class pool {
     std::size_t i_;
   };
 
-  task<lease> acquire() {
+  // An idle connection ready for a statement is leased at once (no frame); waiting for one, a reset
+  // or a connect takes a task.
+  op<lease> acquire() {
+    if (!free_count_.try_acquire()) return acquire_waiting();
+    auto i = free_.back();
+    free_.pop_back();
+    lease l(*this, i);  // from here on the connection goes back whatever happens
+    auto& s = slots_[i];
+    if (s.conn && !s.broken) return op<lease>(std::move(l));
+    return prepare(std::move(l));
+  }
+
+ private:
+  task<lease> acquire_waiting() {
     if (!co_await free_count_.acquire_for(busy_timeout))
       throw storage_error(storage_errc::timeout,
                           std::format("database busy for {}: every connection is leased (a transaction still open? "
@@ -95,8 +120,11 @@ class pool {
                                       busy_timeout));
     auto i = free_.back();
     free_.pop_back();
-    lease l(*this, i);  // from here on the connection goes back whatever happens
-    auto& s = slots_[i];
+    co_return co_await prepare(lease(*this, i));
+  }
+  // Resets a connection stopped half-way, connects a missing one.
+  task<lease> prepare(lease l) {
+    auto& s = slots_[l.i_];
     if (s.conn && s.broken) {
       s.running = true;  // a reset stopped half-way leaves it broken
       try {
@@ -112,7 +140,6 @@ class pool {
     co_return l;
   }
 
- private:
   void give_back(std::size_t i) {
     auto& s = slots_[i];
     if (s.running) {  // its exchange was stopped half-way: the connection may be mid-protocol
@@ -136,23 +163,31 @@ auto with_retry(pool<C>& p, bool idempotent, F f) -> task<await_result_t<std::in
   using R = await_result_t<std::invoke_result_t<F&, C&>>;
   for (int attempt = 0;; ++attempt) {
     bool retry = false;
-    std::exception_ptr failed;
+    std::exception_ptr failure;
     {
-      auto l = co_await p.acquire();
-      try {
+      auto l = co_await p.acquire();  // an idle connection: no frame
+      try {  // the exchange in this frame (lease::run would be one more)
+        auto& c = l.begin();
         if constexpr (std::is_void_v<R>) {
-          co_await l.run(f);
+          co_await f(c);
+          l.end();
           co_return;
         } else {
-          co_return co_await l.run(f);
+          auto r = co_await f(c);
+          l.end();
+          co_return r;
         }
       } catch (const storage_error& e) {
+        l.failed(&e);
         retry = attempt == 0 && (e.code() == storage_errc::unavailable ||
                                  (idempotent && e.code() == storage_errc::unknown_outcome));
-        failed = std::current_exception();
+        failure = std::current_exception();
+      } catch (...) {
+        l.failed(nullptr);
+        throw;
       }
     }
-    if (!retry) std::rethrow_exception(failed);
+    if (!retry) std::rethrow_exception(failure);
   }
 }
 

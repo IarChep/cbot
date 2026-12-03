@@ -323,7 +323,7 @@ task<void> engine_checks() {
     log_state ls;
     st::sql_engine<log_sql> e(log_sql{&ls}, 1);
     co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
-      sc.spawn(e.transaction([](st::sql_tx& tx) -> task<void> { co_await sleep(10s); }));
+      sc.spawn(e.transaction([](st::sql_tx&) -> task<void> { co_await sleep(10s); }));
       for (int i = 0; i < 5; ++i) co_await yield();
       sc.request_stop();
     }));
@@ -385,7 +385,13 @@ task<void> engine_checks() {
   }
 }
 
+}  // namespace
+
 // ---- roles and provider registration (plan task 13) ----
+
+// Named, not anonymous: these types end up in the frames of the library's exported templates
+// (-Wsubobject-linkage).
+namespace t13p {
 
 // A records provider in a std::map, answering at once (ready ops): what a plugin author writes.
 struct map_space {
@@ -426,7 +432,8 @@ struct other_db : mydb {
   static task<other_db> open(const st::url&) { co_return other_db{}; }
 };
 
-}  // namespace
+}  // namespace t13p
+using namespace t13p;
 
 namespace t13 {  // a provider found by scanning a namespace, as cbot::app<^^t13> does
 struct [[=cbot::storage_provider("annot")]] annot_db : mydb {

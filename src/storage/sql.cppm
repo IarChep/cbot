@@ -63,9 +63,9 @@ class sql_engine {
   std::chrono::milliseconds slow_tx_warning{1'000};
 
   // One statement on a leased connection. `id` != 0: a stable statement the connection may keep prepared.
+  // The pool's retry task itself (no frame of this call's own): the statement lives in its functor.
   task<sql_result> query(std::string sql, std::vector<sql_value> params = {}, std::uint32_t id = 0) {
-    auto text = in_dialect(std::move(sql));
-    co_return co_await with_retry(pool_, false, exec_fn{text, id, params});
+    return with_retry(pool_, false, owned_exec{in_dialect(std::move(sql)), id, std::move(params)});
   }
 
   // Committed if `body` returns, rolled back (and rethrown) if it throws, rolled back if stopped.
@@ -135,6 +135,13 @@ class sql_engine {
     std::string_view text;
     std::uint32_t id;
     std::span<const sql_value> params;
+    op<sql_result> operator()(C& c) const { return c.exec(statement_ref{text, id}, params); }
+  };
+  // A statement that owns its text and parameters (a retry runs it again).
+  struct owned_exec {
+    std::string text;
+    std::uint32_t id;
+    std::vector<sql_value> params;
     op<sql_result> operator()(C& c) const { return c.exec(statement_ref{text, id}, params); }
   };
   static constexpr bool has_pipeline = requires(C& c, std::span<const statement_ref> r, std::span<const std::vector<sql_value>> p) {

@@ -10,6 +10,7 @@
 //   db_any      the facade over a "memory" role from the config: database::get<std::string> (adds JSON parse)
 //   db_static   the same role bound in code: static_database<memory_provider>::get<std::string>
 //   coll_any    a collection<std::string, std::string> over the same role (JSON in records)
+//   db_sqlite   database::get<std::string> from a sqlite::memory: role: the SQL path (n / 50 ops)
 //   op_ready    prototype op<R> holding a ready value (plan task 1: the shape of storage results)
 //   op_task     prototype op<R> wrapping a task
 //   mem_space   the memory provider's space (plan task 9): a hit without a frame
@@ -250,6 +251,13 @@ task<void> run_all(long n, bool pick_other) {
   if (want("db_any")) row("db_any", co_await measure(n, [&] { return parsed(db.get<std::string>(key)); }));
   if (want("db_static")) row("db_static", co_await measure(n, [&] { return parsed(sdb.get<std::string>(key)); }));
   if (want("coll_any")) row("coll_any", co_await measure(n, [&] { return parsed(coll.get(key)); }));
+  // the SQL path: a facade read from a sqlite::memory: role (pool, engine, offload to a pool thread)
+  if (want("db_sqlite")) {
+    std::map<std::string, std::string> sq{{"default", "sqlite::memory:"}};
+    auto st_sql = co_await storage::shard_storage::open(std::move(sq), {});
+    co_await st_sql->db().set(key, std::string("Ann"));
+    row("db_sqlite", co_await measure(n / 50, [&] { return parsed(st_sql->db().get<std::string>(key)); }));
+  }
   // the memory provider of plan task 9: a hit answered without a frame, directly and through any_records
   auto mp = co_await storage::memory_provider::open(storage::parse_url("memory"));
   auto msp = co_await mp.open_space({"bench"});

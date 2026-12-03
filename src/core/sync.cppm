@@ -288,6 +288,9 @@ class semaphore {
   inline timed_awaiter acquire_for(std::chrono::milliseconds timeout) noexcept { return timed_awaiter{*this, timeout}; }
   inline void release();
   inline std::size_t available() const noexcept { return count_; }
+  // A unit now, without waiting (FIFO holds: a released unit goes straight to a waiter, so a unit is
+  // left only when nobody waits).
+  inline bool try_acquire() noexcept { return try_take(); }
 
  private:
   friend acquire_awaiter;

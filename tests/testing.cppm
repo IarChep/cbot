@@ -3,9 +3,9 @@ import std;
 import cbot.core.task;
 import cbot.core.loop;
 
-// module linkage (not internal) so exported templates may use them
-int g_checks = 0;
-int g_failures = 0;
+// module linkage (not internal) so exported templates may use them; atomic: shards check in parallel
+std::atomic<int> g_checks = 0;
+std::atomic<int> g_failures = 0;
 
 export void expect(bool ok, std::string_view what = {},
                    std::source_location loc = std::source_location::current()) {
@@ -64,6 +64,6 @@ auto stop_seen(A a, bool& seen) {
 }
 
 export int finish() {
-  std::println(std::cerr, "{} checks, {} failed", g_checks, g_failures);
-  return g_failures == 0 ? 0 : 1;
+  std::println(std::cerr, "{} checks, {} failed", g_checks.load(), g_failures.load());
+  return g_failures.load() == 0 ? 0 : 1;
 }

@@ -24,7 +24,7 @@ struct job_owner_t {};
 int main() {
   // ---- jobs ----
   {
-    testing::fake_bot bot;  // for its event loop
+    testing::fake_bot bot({.threads = 1});  // for its event loop
     auto& loop = bot.loop();
     cbot::jobs_t jq;
     int once = 0, rep = 0, failing = 0;
@@ -61,7 +61,7 @@ int main() {
   {
     std::vector<std::string> hits;
     auto check = [&](predicate p, std::string text, std::int64_t user = 1, std::int64_t chat = 5) {
-      testing::fake_bot b;
+      testing::fake_bot b({.threads = 1});  // its loop() is one thread's
       bool hit = false;
       b.routes().on(std::move(p), [&](context&) { hit = true; });
       b.text(std::move(text), chat, user);
@@ -87,7 +87,7 @@ int main() {
 
   // ---- command descriptions -> setMyCommands ----
   {
-    testing::fake_bot b;
+    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
     router r;
     r.command("ping", "Проверить задержку", [](context&) {});
     r.command("hidden", [](context&) {});
@@ -101,7 +101,7 @@ int main() {
 
   // ---- on_error ----
   {
-    testing::fake_bot b;
+    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
     std::string seen;
     b.routes().on_text([](context&) -> task<> {
       throw std::runtime_error("handler broke");
@@ -117,7 +117,7 @@ int main() {
 
   // ---- antiflood ----
   {
-    testing::fake_bot b;
+    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
     int handled = 0, dropped = 0;
     b.routes().use(cbot::antiflood(1.0, 2, [&](context&) -> task<> {
       ++dropped;
@@ -129,7 +129,7 @@ int main() {
     expect(handled == 3 && dropped == 1, std::format("antiflood: burst 2 per user ({} handled, {} dropped)", handled, dropped));
   }
   {
-    testing::fake_bot b;
+    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
     cbot::antiflood flood(1000.0, 1);  // a bucket refills in 1 ms
     b.routes().use(flood);
     b.routes().on_text([](context&) {});
@@ -153,7 +153,7 @@ int main() {
   }
   // ---- persistent typed jobs ----
   {
-    testing::fake_bot b;
+    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
     auto& loop = b.loop();
     auto& store = *b.data().jobs;
     cbot::jobs_t j;

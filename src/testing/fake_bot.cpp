@@ -121,13 +121,12 @@ struct fake_bot::impl {
   // threads > 1
   std::vector<shard_state*> states;
   std::vector<event_loop*> loops;
+  std::chrono::seconds dialog_timeout;
   visible_latch started;
   std::optional<shards> rt;
   std::jthread runner;
   std::exception_ptr failed;
   std::atomic<bool> open_failed{false};
-
-  std::chrono::seconds dialog_timeout;
 
   impl(std::size_t threads, std::chrono::seconds dialog)
       : n(std::max<std::size_t>(threads, 1)), dialog_timeout(dialog), started(std::ptrdiff_t(n)) {
