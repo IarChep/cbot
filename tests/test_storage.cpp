@@ -10,6 +10,8 @@ import cbot.storage.records;
 import cbot.storage.sql_records;
 import cbot.storage.database;
 import cbot.storage.providers.memory;
+import cbot.storage.providers.tiered;
+import cbot.storage.roles;
 #ifdef CBOT_WITH_SQLITE
 import cbot.storage.providers.sqlite;
 #endif
@@ -170,6 +172,44 @@ void memory_provider_tests() {
   }
 }
 
+#ifdef CBOT_WITH_SQLITE
+// ---- tiered (plan task 19): a memory cache over sqlite ----
+void tiered_tests(cbot::event_loop& loop, const std::filesystem::path& file) {
+  using namespace std::chrono_literals;
+  auto t = loop.run(storage::open_role("tiered:memory+sqlite::memory:?ttl=1"));
+  auto* any = loop.run(t.records({"t19"}));
+  loop.run(check_records(*any, "tiered"));
+
+  auto url = "tiered:memory+" + storage::tiered_part("sqlite:" + file.string()) + "?ttl=1";
+  auto tr = loop.run(storage::open_role(url));
+  auto direct = loop.run(storage::open_role("sqlite:" + file.string()));
+  auto* via = loop.run(tr.records({"t19b"}));
+  auto* past = loop.run(direct.records({"t19b"}));  // the same table, not through the cache
+  (void)loop.run(via->put("k", "a"));
+  auto first = loop.run(via->get("k"));
+  auto hit = via->get("k");
+  expect(hit.await_ready(), "tiered: a hit in the memory cache is ready (no frame)");
+  auto second = loop.run(std::move(hit));
+  expect(first && first->value == "a" && second && second->version == first->version,
+         "tiered: the cache keeps the persistent record's version");
+  (void)loop.run(past->put("k", "b"));
+  auto stale = loop.run(via->get("k"));
+  expect(stale && stale->value == "a", "tiered: a write past the cache is not seen within its ttl (documented)");
+  loop.run(sleep(1100ms));
+  auto fresh = loop.run(via->get("k"));
+  expect(fresh && fresh->value == "b", "tiered: ...and is seen after it");
+  (void)loop.run(via->put("k", "c"));
+  auto mine = loop.run(via->get("k"));
+  expect(mine && mine->value == "c", "tiered: a write through it is seen at once");
+  expect(!loop.run(via->replace("k", "x", fresh->version)) && loop.run(via->get("k"))->value == "c",
+         "tiered: a refused CAS leaves the current value");
+  auto notice = storage::tiered_notice("memory", "sqlite", 1s);
+  expect(notice.contains("memory: over sqlite:") && notice.contains("1s"), "tiered: the start warning names the window: " + notice);
+  expect_throws<config_error>([&] { (void)loop.run(storage::open_role("tiered:memory+sqlite::memory:?ttl=0")); }, "tiered: ?ttl=0");
+  expect_throws<config_error>([&] { (void)loop.run(storage::open_role("tiered:memory")); }, "tiered: one part");
+}
+#endif
+
 int main() {
   memory_facade_tests();  // before this thread gets its own loop
   memory_provider_tests();
@@ -212,6 +252,7 @@ int main() {
     expect_throws<config_error>([&] { (void)loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite::memory:?pool=2"))); },
                                 "sqlite provider: :memory: with a pool of 2 is one database per connection");
   }
+  tiered_tests(loop, path);
   {  // spec H.2: the purge loops live in the storage's own scopes and end with it
     long before = live_frames();
     {

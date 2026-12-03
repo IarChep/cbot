@@ -69,6 +69,7 @@ cbot_add(cbot_lib
           src/storage/database.cppm
           src/storage/providers/memory.cppm
           src/storage/providers/redis.cppm
+          src/storage/providers/tiered.cppm
           src/storage/providers/builtin.cppm
           src/bot/context.cppm
           src/bot/handler.cppm
@@ -111,6 +112,7 @@ cbot_add(cbot_lib
           src/storage/collection.cpp
           src/storage/providers/builtin.cpp
           src/storage/providers/redis.cpp
+          src/storage/providers/tiered.cpp
           src/storage/providers/memory.cpp
           src/storage/database.cpp
           src/bot/context.cpp

@@ -1,5 +1,7 @@
 // The built-in providers as a type list: the one place that names them (spec 1). Their registration
-// (builtin.cpp) and the closed set context::with_db instantiates its block for come from it.
+// (builtin.cpp) and the closed set context::with_db instantiates its block for come from it. tiered
+// is not in it: it opens its record spaces asynchronously, so it has no static binding (with_db
+// gives it the config facade).
 export module cbot.storage.providers.builtin;
 import std;
 export import cbot.storage.providers.memory;

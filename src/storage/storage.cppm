@@ -79,6 +79,9 @@ struct url {
 };
 // Throws config_error naming the part that is wrong, never the URL itself.
 url parse_url(std::string_view text);
+// A part of tiered:<a>+<b> as it is written in that URL (`%`, `+`, `?` escaped), and back.
+std::string tiered_part(std::string_view url);
+std::string tiered_unpart(std::string_view part);
 
 // The version a write gives a key whose version was `old` (0: absent).
 std::uint64_t next_version(std::uint64_t old) noexcept;

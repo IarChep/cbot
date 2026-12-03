@@ -111,6 +111,27 @@ int main() {
     expect(what.contains("storage.cache: unknown scheme \"redls\" (expected: memory, redis, sqlite)"),
            "check_role_schemes: a typo in a scheme, at start: " + what);
   }
+  // ---- tiered (plan task 19): its parts name roles, the provider gets their URLs ----
+  {
+    auto t = storage_roles(parse_config(
+        R"({"storage":{"default":"sqlite:a+b.db","fast":"memory","cache":"tiered:fast+default?ttl=60"}})", token));
+    expect(t.at("cache") == "tiered:memory+sqlite:a%2Bb.db?ttl=60", "tiered: role names become URLs, '+' escaped: " + t.at("cache"));
+    auto u = storage_roles(parse_config(R"({"storage":{"default":"sqlite:a.db","cache":"tiered:memory+default"}})", token));
+    expect(u.at("cache") == "tiered:memory+sqlite:a.db", "tiered: a part may be a URL");
+    std::vector<std::string> schemes{"memory", "sqlite", "tiered"};
+    std::string what;
+    try {
+      check_role_schemes({{"default", "sqlite:a.db"}, {"cache", "tiered:memroy+sqlite:a.db"}}, schemes);
+    } catch (const config_error& x) {
+      what = x.what();
+    }
+    expect(what.contains("storage.cache: unknown scheme \"memroy\""), "tiered: a typo in a part's scheme, at start: " + what);
+  }
+  expect(fails(R"({"storage":{"default":"sqlite:a.db","cache":"tiered:nope+default"}})", token, "storage.cache: tiered: no role \"nope\""),
+         "tiered: a part naming no role");
+  expect(fails(R"({"storage":{"default":"sqlite:a.db","t":"tiered:memory+default","cache":"tiered:t+default"}})", token,
+               "tiered over tiered"),
+         "tiered: over another tiered role");
 
   expect(read_config_file("does-not-exist.json", token) == "{}", "missing file + CBOT_TOKEN -> defaults");
   expect_throws<config_error>([&] { read_config_file("does-not-exist.json", none); }, "missing file, no token");

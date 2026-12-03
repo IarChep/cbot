@@ -1,6 +1,7 @@
 module cbot.config;
 import std;
 import cbot.error;
+import cbot.storage;
 
 namespace cbot {
 
@@ -76,17 +77,44 @@ std::map<std::string, std::string> storage_roles(const config& c) {
   };
   resolve("default");  // first: its chain names a cycle from where a reader starts
   for (auto& [role, v] : given) resolve(role);
+  // tiered:<a>+<b>: a part that names a role becomes that role's URL (the provider opens URLs)
+  for (auto& [role, v] : out) {
+    if (!v.starts_with("tiered:")) continue;
+    auto body = std::string_view(v).substr(std::string_view("tiered:").size());
+    auto q = body.find('?');
+    auto query = q == body.npos ? std::string() : std::string(body.substr(q));
+    body = body.substr(0, q);
+    auto plus = body.find('+');
+    if (plus == body.npos) throw config_error(std::format("config: storage.{}: expected tiered:<cache>+<persistent>", role));
+    auto part = [&](std::string_view p) {
+      auto raw = storage::tiered_unpart(p);
+      if (!is_url(raw) && !out.contains(raw)) throw config_error(std::format("config: storage.{}: tiered: no role \"{}\"", role, raw));
+      auto u = is_url(raw) ? raw : out.at(raw);
+      if (u.starts_with("tiered:")) throw config_error(std::format("config: storage.{}: tiered over tiered (\"{}\")", role, raw));
+      return storage::tiered_part(u);
+    };
+    v = "tiered:" + part(body.substr(0, plus)) + "+" + part(body.substr(plus + 1)) + query;
+  }
   return out;
 }
 
 void check_role_schemes(const std::map<std::string, std::string>& roles, std::span<const std::string> schemes) {
-  for (auto& [role, url] : roles) {
-    auto end = url.find(':');
-    auto scheme = std::string_view(url).substr(0, end);
-    if (std::ranges::contains(schemes, scheme)) continue;
+  auto check = [&](const std::string& role, std::string_view url) {
+    auto scheme = url.substr(0, url.find(':'));
+    if (std::ranges::contains(schemes, scheme)) return;
     std::string list;
     for (auto& s : schemes) list += (list.empty() ? "" : ", ") + s;
     throw config_error(std::format("config: storage.{}: unknown scheme \"{}\" (expected: {})", role, scheme, list));
+  };
+  for (auto& [role, url] : roles) {
+    check(role, url);
+    if (!url.starts_with("tiered:")) continue;  // and both parts (URLs by now, see storage_roles)
+    auto body = std::string_view(url).substr(std::string_view("tiered:").size());
+    body = body.substr(0, body.find('?'));
+    auto plus = body.find('+');
+    if (plus == body.npos) continue;  // storage_roles has said so
+    check(role, storage::tiered_unpart(body.substr(0, plus)));
+    check(role, storage::tiered_unpart(body.substr(plus + 1)));
   }
 }
 

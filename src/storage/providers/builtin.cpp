@@ -5,6 +5,7 @@ import std;
 import cbot.storage;
 import cbot.storage.providers.memory;
 import cbot.storage.providers.redis;
+import cbot.storage.providers.tiered;
 #ifdef CBOT_WITH_SQLITE
 import cbot.storage.providers.sqlite;
 #endif
@@ -20,6 +21,7 @@ namespace cbot::storage::detail {
 void register_builtin_providers() {
   register_provider<memory_provider>("memory");
   register_provider<redis_provider>("redis");
+  register_provider<tiered_provider>("tiered");
 #ifdef CBOT_WITH_SQLITE
   register_provider<sqlite_provider>("sqlite");
 #endif

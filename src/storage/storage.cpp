@@ -91,6 +91,29 @@ url parse_url(std::string_view text) {
   return u;
 }
 
+std::string tiered_part(std::string_view url) {
+  std::string out;
+  for (char c : url) {
+    if (c == '%') out += "%25";
+    else if (c == '+') out += "%2B";
+    else if (c == '?') out += "%3F";
+    else out += c;
+  }
+  return out;
+}
+
+std::string tiered_unpart(std::string_view part) {
+  std::string out;
+  for (std::size_t i = 0; i < part.size(); ++i) {
+    auto rest = part.substr(i);
+    if (rest.starts_with("%25")) out += '%', i += 2;
+    else if (rest.starts_with("%2B")) out += '+', i += 2;
+    else if (rest.starts_with("%3F")) out += '?', i += 2;
+    else out += part[i];
+  }
+  return out;
+}
+
 std::uint64_t next_version(std::uint64_t old) noexcept {
   auto now = std::uint64_t(
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
