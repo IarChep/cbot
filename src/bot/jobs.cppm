@@ -4,9 +4,17 @@ import std;
 import cbot.error;
 import cbot.json;
 import cbot.core;
-import cbot.storage.database;
+import cbot.storage.collection;
 
 export namespace cbot {
+
+// A persistent job as it is stored (collection "jobs": job id -> job_record).
+struct job_record {
+  std::string type;  // qualified name of the payload struct
+  json::raw_json payload;
+  std::int64_t run_at = 0;  // unix seconds
+};
+using job_store = storage::collection<std::string, job_record>;
 
 // Next `time_of_day` (UTC) strictly after `now`.
 std::chrono::sys_seconds next_daily(std::chrono::sys_seconds now, std::chrono::seconds time_of_day);
@@ -15,7 +23,7 @@ std::chrono::sys_seconds next_daily(std::chrono::sys_seconds now, std::chrono::s
 // repeating jobs keep their schedule.
 //
 // Closures (run_once, run_repeating, run_daily) live in memory. Persistent one-shot jobs survive a
-// restart: the job is a struct, stored in KV as "job:<id>", and handled by the function registered
+// restart: the job is a struct, stored in the collection "jobs" under its id, and handled by the function registered
 // for its type:
 //   b.jobs.on<reminder>([](bot& b, reminder r) -> task<> { ... });
 //   auto id = co_await c.bot().jobs.after(10s, reminder{c.chat_id(), "tea"});
@@ -63,7 +71,7 @@ class jobs_t {
   }
   template <json::serializable T>
   task<std::string> at(std::chrono::system_clock::time_point when, const T& payload) {
-    if (!db_) throw cbot::error("jobs are available after the bot has started");
+    if (!store_) throw cbot::error("jobs are available after the bot has started");
     return schedule(std::string(json::qualified_name<T>()), json::serialize(payload),
                     std::chrono::duration_cast<std::chrono::seconds>(when.time_since_epoch()).count());
   }
@@ -72,9 +80,9 @@ class jobs_t {
 
   // Loads stored jobs and schedules them (overdue ones run now); bot::run calls it.
   template <class Owner>
-  task<void> start(Owner& owner, storage::database& db) {
+  task<void> start(Owner& owner, job_store& store) {
     set_owner(owner);
-    attach(db);
+    attach(store);
     return resume_stored();
   }
   // start() in steps, for shards: owner and storage first, stored jobs once every shard is up.
@@ -82,7 +90,7 @@ class jobs_t {
   void set_owner(Owner& owner) {
     owner_ = &owner;
   }
-  void attach(storage::database& db);  // this shard's storage; this becomes the shard's scheduler
+  void attach(job_store& store);  // this shard's job collection; this becomes the shard's scheduler
   task<void> resume_stored();          // loads stored jobs and arms them (overdue ones run now)
   // Cancels every running and pending job of this scheduler and waits until they have ended.
   task<void> close();
@@ -105,7 +113,7 @@ class jobs_t {
   std::unordered_map<std::string, typed_handler> typed_;  // qualified type name -> handler
   std::unordered_map<std::string, key_fn> keys_;          // qualified type name -> its shard key
   std::any owner_;
-  storage::database* db_ = nullptr;
+  job_store* store_ = nullptr;
   shards* runtime_ = nullptr;  // set by attach() under shards
   std::size_t home_ = 0;       // the shard attach() ran on
   scope tasks_{scope::errors::log};

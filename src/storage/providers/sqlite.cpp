@@ -5,7 +5,6 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.sql_store;
 
 namespace cbot::storage {
 
@@ -44,8 +43,18 @@ struct sqlite_db {
                           std::format("sqlite open '{}': {}", file, db_ ? sqlite3_errmsg(db_.get()) : sqlite3_errstr(rc)));
     // first: switching to WAL takes the file's lock and must wait for another connection (a shard)
     sync_exec(std::format("PRAGMA busy_timeout={}", default_busy_timeout.count()), {});
-    // without WAL every KV/FSM write is a separate fsync
-    sync_exec("PRAGMA journal_mode=WAL", {});
+    // without WAL every KV/FSM write is a separate fsync. Connections (shards) switching a new file
+    // at once: SQLite answers SQLITE_BUSY at once to all but one, without the busy handler (a lock
+    // upgrade that could deadlock); WAL is the file's, so a retry finds it set.
+    for (auto deadline = std::chrono::steady_clock::now() + default_busy_timeout;;) {
+      try {
+        sync_exec("PRAGMA journal_mode=WAL", {});
+        break;
+      } catch (const storage_error& e) {
+        if (e.code() != storage_errc::timeout || std::chrono::steady_clock::now() >= deadline) throw;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));  // an offload thread: blocking is its job
+    }
     sync_exec(full_sync ? "PRAGMA synchronous=FULL" : "PRAGMA synchronous=NORMAL", {});
   }
 
@@ -169,35 +178,6 @@ task<sqlite_provider> sqlite_provider::open(const url& u) {
     }
   }
   co_return p;
-}
-
-// ---- sql_store over SQLite (until plan task 17) ----
-
-namespace {
-
-class sqlite_backend final : public sql_backend {
- public:
-  explicit sqlite_backend(const std::filesystem::path& path) : db_(path, false) {}
-  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::sqlite; }
-  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
-    co_return co_await offload([&] { return db_.sync_exec(sql, params); });
-  }
-  task<void> reset() override {
-    co_await offload([this] {
-      if (db_.in_transaction()) db_.sync_exec("ROLLBACK", {});
-    });
-  }
-
- private:
-  detail::sqlite_db db_;
-};
-
-}  // namespace
-
-task<std::shared_ptr<sql_store>> open_sqlite(std::filesystem::path path) {
-  auto s = std::make_shared<sql_store>(std::make_unique<sqlite_backend>(path));
-  co_await s->init();
-  co_return s;
 }
 
 }  // namespace cbot::storage

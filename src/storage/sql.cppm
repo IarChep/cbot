@@ -29,6 +29,20 @@ using tx_body = std::move_only_function<task<void>(sql_tx&)>;
 // Runs statements one by one on `tx`; a failing one throws storage_error "statement N: ..." with its class.
 task<std::vector<sql_result>> run_statements(sql_tx& tx, std::vector<sql_statement> statements);
 
+// The statements of an open transaction as an engine (query, transaction), for the code written over
+// one (sql_table, sql_space): a transaction inside it runs on the same one.
+class tx_engine {
+ public:
+  explicit tx_engine(sql_tx& tx) noexcept : tx_(&tx) {}
+  inline task<sql_result> query(std::string sql, std::vector<sql_value> params = {}, std::uint32_t = 0) {
+    return tx_->query(std::move(sql), std::move(params));
+  }
+  task<void> transaction(tx_body body);
+
+ private:
+  sql_tx* tx_;
+};
+
 // Each statement on its own (no transaction): one result or error per statement.
 using independent_results = std::vector<std::expected<sql_result, storage_error>>;
 

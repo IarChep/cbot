@@ -22,6 +22,7 @@ class role_handle {
     virtual void* provider() noexcept = 0;
     virtual any_sql* sql() noexcept = 0;
     virtual task<any_records> open_space(space_spec s) = 0;
+    virtual bool records_over_sql() const noexcept = 0;
   };
 
   role_handle(std::string scheme, std::unique_ptr<holder> h) noexcept : scheme_(std::move(scheme)), h_(std::move(h)) {}
@@ -31,6 +32,9 @@ class role_handle {
   any_sql* sql() noexcept { return h_->sql(); }
   // A record space, opened once per name: the provider's own, or built over its SQL.
   task<any_records*> records(space_spec s);
+  // Its record spaces are tables of its SQL (no records of the provider's own): a transaction of
+  // the role can hold them.
+  bool records_over_sql() const noexcept { return h_->records_over_sql(); }
   // The provider itself, for what it offers beyond the facets (Lua, LISTEN, aggregations); nullptr
   // if the role is another provider (the "As" of Go CDK).
   template <class P>
@@ -76,6 +80,7 @@ struct provider_holder final : role_handle::holder {
   std::type_index type() const noexcept override { return typeid(P); }
   void* provider() noexcept override { return &p; }
   any_sql* sql() noexcept override { return sql_side.binding(); }
+  bool records_over_sql() const noexcept override { return !records_provider<P>; }
   task<any_records> open_space(space_spec s) override {
     if constexpr (records_provider<P>) {
       auto sp = co_await p.open_space(std::move(s));

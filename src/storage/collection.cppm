@@ -407,10 +407,16 @@ class collections {
   collections& operator=(const collections&) = delete;
   ~collections() { tasks_.request_stop(); }
 
+  // `defaults`: the library's own settings of a collection (the FSM's TTL); the config's win.
   template <class K, class T>
-  task<collection<K, T>*> open(std::string name) {
+  task<collection<K, T>*> open(std::string name, collection_settings defaults = {}) {
     if (auto it = open_.find(name); it != open_.end()) co_return checked<K, T>(name, it->second);
     auto s = settings_.contains(name) ? settings_.at(name) : collection_settings{};
+    if (!s.role) s.role = std::move(defaults.role);
+    if (!s.table) s.table = std::move(defaults.table);
+    if (!s.prefix) s.prefix = std::move(defaults.prefix);
+    if (!s.ttl_s) s.ttl_s = defaults.ttl_s;
+    if (!s.schema) s.schema = std::move(defaults.schema);
     auto role_name = s.role.value_or("default");
     auto r = roles_.find(role_name);
     if (r == roles_.end())
@@ -426,7 +432,7 @@ class collections {
       auto base = impl->make(role);
       std::unique_ptr<collection_impl_iface<K, T>> typed(static_cast<collection_impl_iface<K, T>*>(base.release()));
       c = std::make_unique<collection<K, T>>(name, std::move(typed));
-    } else if (row_type<T> && role.sql()) {
+    } else if (row_type<T> && role.records_over_sql()) {  // a SQL database: a column per field
       if constexpr (row_type<T>) {
         auto& sql = *role.sql();
         auto st = std::make_shared<const table_statements>(row_map::statements<K, T>(sql.dialect(), name, s.table));
@@ -436,7 +442,7 @@ class collections {
       }
     } else {
       static_assert(json::serializable<T> || row_type<T>, "collection<K, T>: T must be a row type or JSON-serializable");
-      auto space = role.sql() ? (s.table ? *s.table : "cbot_" + name) : s.prefix.value_or(name);
+      auto space = role.records_over_sql() ? s.table.value_or("cbot_" + name) : s.prefix.value_or(name);
       auto* rec = co_await role.records({.name = space, .schema = mode});
       c = std::make_unique<collection<K, T>>(name, rec, ttl);
     }

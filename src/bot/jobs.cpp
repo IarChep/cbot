@@ -4,18 +4,11 @@ import cbot.json;
 import cbot.log;
 import cbot.core;
 import cbot.error;
-import cbot.storage.database;
+import cbot.storage.collection;
 
 namespace cbot {
 
 namespace {
-
-// What a persistent job looks like in KV.
-struct job_record {
-  std::string type;          // qualified name of the payload struct
-  json::raw_json payload;
-  std::int64_t run_at = 0;   // unix seconds
-};
 
 std::string random_id() {
   static constexpr std::string_view hex = "0123456789abcdef";
@@ -81,8 +74,8 @@ jobs_t::~jobs_t() {
 
 jobs_t* jobs_t::current() noexcept { return t_jobs; }
 
-void jobs_t::attach(storage::database& db) {
-  db_ = &db;
+void jobs_t::attach(job_store& store) {
+  store_ = &store;
   runtime_ = shards::current();
   home_ = shard_id();
   t_jobs = this;
@@ -141,7 +134,7 @@ task<std::string> jobs_t::schedule(std::string type, std::string payload, std::i
   if (auto* here = elsewhere()) co_return co_await here->schedule(std::move(type), std::move(payload), run_at);
   auto job_id = random_id();
   job_record r{type, json::raw_json{payload}, run_at};
-  co_await db_->set("job:" + job_id, r);
+  (void)co_await store_->put(job_id, r);
   arm_for(type, payload, job_id, run_at, shard_id());
   co_return job_id;
 }
@@ -164,16 +157,16 @@ void jobs_t::arm_for(const std::string& type, const std::string& payload, std::s
 
 task<bool> jobs_t::cancel(std::string job_id) {
   if (auto* here = elsewhere()) co_return co_await here->cancel(std::move(job_id));
-  if (!db_) co_return false;
-  co_return co_await db_->remove("job:" + job_id);  // fire() finds no record and does nothing
+  if (!store_) co_return false;
+  co_return co_await store_->remove(job_id);  // fire() finds no record and does nothing
 }
 
 task<void> jobs_t::resume_stored() {
-  if (!db_) throw cbot::error("jobs: attach() storage before resume_stored()");
-  auto all = co_await db_->scan<job_record>("job:");
-  for (auto& [key, r] : all) {
-    if (!typed_.contains(r.type)) log::warn("job {}: no handler for {} (jobs.on<T>), kept for later", key, r.type);
-    arm_for(r.type, r.payload.text, key.substr(4), r.run_at, shard_id());
+  if (!store_) throw cbot::error("jobs: attach() storage before resume_stored()");
+  auto all = co_await store_->scan("");
+  for (auto& [job_id, r] : all) {
+    if (!typed_.contains(r.type)) log::warn("job {}: no handler for {} (jobs.on<T>), kept for later", job_id, r.type);
+    arm_for(r.type, r.payload.text, job_id, r.run_at, shard_id());
   }
 }
 
@@ -184,9 +177,8 @@ void jobs_t::arm(std::string job_id, std::int64_t run_at) {
 task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {
   auto wait = std::chrono::seconds(run_at - unix_now());
   if (wait.count() > 0) co_await sleep(wait);
-  auto key = "job:" + job_id;
   try {
-    auto r = co_await db_->get<job_record>(key);
+    auto r = co_await store_->get(job_id);
     if (!r) co_return;  // cancelled
     auto h = typed_.find(r->type);
     if (h == typed_.end()) co_return;  // no handler: stays stored (warned at start)
@@ -195,7 +187,7 @@ task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {
     } catch (...) {
       log::exception(std::current_exception());  // no retries: the record goes
     }
-    co_await db_->remove(key);
+    (void)co_await store_->remove(job_id);
   } catch (...) {
     log::exception(std::current_exception());
   }

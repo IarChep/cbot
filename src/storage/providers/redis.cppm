@@ -29,39 +29,6 @@ struct redis_config {
   std::string prefix = {};    // namespace for every key, e.g. "mybot:"
 };
 
-// Redis as a kv_store, on our own sockets (no hiredis). One connection, commands serialized;
-// reconnects and retries once if the connection drops. shortcut: no TLS (rediss://) yet.
-class redis final : public kv_store {
- public:
-  explicit redis(redis_config cfg) : cfg_(std::move(cfg)) {}
-  std::uint32_t capabilities() const noexcept override {
-    return std::uint32_t(capability::ttl) | std::uint32_t(capability::cas);
-  }
-
-  // Raw command, e.g. command({"INCR", "counter"}). An error reply throws storage_error.
-  task<resp_value> command(std::vector<std::string> args);
-
-  task<std::optional<std::string>> get(std::string key, kv_opts o = {}) override;
-  task<void> set(std::string key, std::string json, std::chrono::seconds ttl = {}, kv_opts o = {}) override;
-  task<bool> remove(std::string key, kv_opts o = {}) override;
-  task<std::vector<std::pair<std::string, std::string>>> scan(std::string prefix, kv_opts o = {}) override;
-  task<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) override;
-  task<std::optional<versioned>> get_versioned(std::string key, kv_opts o = {}) override;
-  task<bool> compare_and_set(std::string key, std::uint64_t expected, std::string json, std::chrono::seconds ttl = {},
-                             kv_opts o = {}) override;
-
- private:
-  task<void> connect();
-  task<resp_value> roundtrip(const std::string& wire);
-
-  redis_config cfg_;
-  std::optional<net::tcp_socket> sock_;
-  std::string buf_;
-  async_mutex mtx_;
-};
-
-std::shared_ptr<redis> open_redis(redis_config cfg);
-
 // ---- the redis provider (spec 4.4, 8) ----
 
 namespace detail {

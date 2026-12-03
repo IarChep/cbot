@@ -5,6 +5,7 @@ import cbot.json;
 import cbot.core;
 import cbot.storage;
 import cbot.storage.database;
+import cbot.storage.collection;
 import cbot.tg.api;
 import cbot.bot.update_info;
 
@@ -21,6 +22,21 @@ storage::database& bot_base::db() {
   auto i = shard_id();
   if (i >= db_.size() || !db_[i]) throw cbot::error("storage is opened when the bot starts");
   return *db_[i];
+}
+bot_data& bot_base::data() {
+  auto i = shard_id();
+  if (i >= data_.size() || !data_[i]) throw cbot::error("storage is opened when the bot starts");
+  return *data_[i];
+}
+
+task<bot_data> open_bot_data(storage::collections& cols, std::chrono::seconds dialog_timeout) {
+  bot_data d;
+  d.fsm = co_await cols.open<std::pair<std::int64_t, std::int64_t>, detail::fsm_record>("fsm", {.ttl_s = dialog_timeout.count()});
+  d.user_data = co_await cols.open<std::pair<std::string, std::int64_t>, json::raw_json>("user_data");
+  d.chat_data = co_await cols.open<std::pair<std::string, std::int64_t>, json::raw_json>("chat_data");
+  d.buttons = co_await cols.open<std::string, std::string>("buttons", {.ttl_s = button_store_ttl.count()});
+  d.jobs = co_await cols.open<std::string, job_record>("jobs");
+  co_return d;
 }
 const tg::user& bot_base::me() const {
   if (!me_) throw cbot::error("me() is known after the bot has started");
@@ -107,6 +123,14 @@ storage::database& context::db() {
   if (!s_->db) throw cbot::error("no storage configured");
   return *s_->db;
 }
+storage::database& context::db(std::string_view role) {
+  if (!s_->storage) throw cbot::error("no storage configured");
+  return s_->storage->db(role);
+}
+bot_data& context::own_data() {
+  if (!s_->data) throw cbot::error("no storage configured");
+  return *s_->data;
+}
 
 bot_base& context::bot() {
   if (!s_->owner) throw cbot::error("c.bot() is available in a bot started with bot::run()");
@@ -190,23 +214,23 @@ task<void> context::answer(std::string toast, bool alert) {
   co_await api().answer_callback_query(std::move(p));
 }
 
-task<void> store_buttons(storage::database& db, const tg::keyboard& kb) {
-  for (auto& s : kb.stores()) co_await db.set(s.key, s.record, button_store_ttl);
+task<void> store_buttons(bot_data& data, const tg::keyboard& kb) {
+  for (auto& s : kb.stores()) (void)co_await data.buttons->put(s.key, s.record);
   kb.mark_stored();
 }
 
 task<tg::sent_message> context::reply(std::string text, tg::keyboard kb) {
-  if (!kb.stores().empty()) co_await store_buttons(db(), kb);
+  if (!kb.stores().empty()) co_await store_buttons(own_data(), kb);
   co_return co_await reply(std::move(text), markup(kb.build()));
 }
 
 task<tg::sent_message> context::quote(std::string text, tg::keyboard kb) {
-  if (!kb.stores().empty()) co_await store_buttons(db(), kb);
+  if (!kb.stores().empty()) co_await store_buttons(own_data(), kb);
   co_return co_await quote(std::move(text), markup(kb.build()));
 }
 
 task<void> context::edit(std::string text, tg::keyboard kb) {
-  if (!kb.stores().empty()) co_await store_buttons(db(), kb);
+  if (!kb.stores().empty()) co_await store_buttons(own_data(), kb);
   co_await edit(std::move(text), std::optional(kb.build()));
 }
 
@@ -229,35 +253,27 @@ task<std::size_t> context::choose(std::string question, std::vector<std::string>
   co_return (co_await ask<choice>(std::move(question), std::move(opts))).i;
 }
 
-std::string context::fsm_key() const { return std::format("fsm:{}:{}", chat_id(), user().id); }
-
 // ---- fsm ----
 
 task<void> fsm::load() {
   if (c_->fsm_) co_return;
-  auto key = c_->fsm_key();
-  auto raw = co_await c_->db().kv().get(key, {.shard_hint = c_->chat_id()});
-  context::fsm_record r;
-  if (raw) {
-    auto v = json::parse<context::fsm_record>(*raw);
-    if (!v) throw storage_error(std::format("fsm record '{}': {}", key, v.error()));
-    r = std::move(*v);
-  }
-  c_->fsm_ = std::move(r);
+  auto r = co_await c_->own_data().fsm->get({c_->chat_id(), c_->user().id});
+  c_->fsm_ = r ? std::move(*r) : detail::fsm_record{};
 }
 
 task<void> fsm::save() {
   auto& r = *c_->fsm_;
+  auto& store = *c_->own_data().fsm;
   if (r.state.empty() && r.data.text.empty()) {
-    co_await c_->db().kv().remove(c_->fsm_key(), {.shard_hint = c_->chat_id()});
+    (void)co_await store.remove({c_->chat_id(), c_->user().id});
     co_return;
   }
-  co_await c_->db().kv().set(c_->fsm_key(), json::serialize(r), c_->s_->dialog_timeout, {.shard_hint = c_->chat_id()});
+  (void)co_await store.put({c_->chat_id(), c_->user().id}, r);
 }
 
 task<void> fsm::clear() {
-  c_->fsm_ = context::fsm_record{};
-  co_await c_->db().kv().remove(c_->fsm_key(), {.shard_hint = c_->chat_id()});
+  c_->fsm_ = detail::fsm_record{};
+  (void)co_await c_->own_data().fsm->remove({c_->chat_id(), c_->user().id});
 }
 
 task<std::string> fsm::current() {

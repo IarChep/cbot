@@ -3,7 +3,7 @@ import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.sql_store;
+import cbot.storage.database;
 import cbot.storage.sql;
 import cbot.storage.records;
 import cbot.storage.roles;
@@ -12,155 +12,148 @@ import cbot.testing;
 
 using namespace std::chrono_literals;
 
-cbot::task<void> check_kv(cbot::storage::kv_store& kv, std::string name) {
+cbot::task<void> check_kv(cbot::storage::database& db, std::string name) {
   using cbot::task;
-  co_await kv.set("ttl:short", "1", 1s);
-  co_await kv.set("ttl:forever", "2");
-  expect(co_await kv.get("ttl:short") == "1", name + " ttl: alive before expiry");
+  co_await db.set("ttl:short", 1, 1s);
+  co_await db.set("ttl:forever", 2);
+  expect(co_await db.get<int>("ttl:short") == 1, name + " ttl: alive before expiry");
   co_await cbot::sleep(1100ms);
-  expect(!(co_await kv.get("ttl:short")), name + " ttl: expired = absent");
-  auto rest = co_await kv.scan("ttl:");
+  expect(!(co_await db.get<int>("ttl:short")), name + " ttl: expired = absent");
+  auto rest = co_await db.scan<int>("ttl:");
   expect(rest.size() == 1 && rest[0].first == "ttl:forever", name + " ttl: scan skips expired");
-  co_await kv.remove("ttl:forever");
+  co_await db.remove("ttl:forever");
 
-  expect(co_await kv.incr("n") == 1, name + " incr: absent = 0");
-  expect(co_await kv.incr("n") == 2, name + " incr: 2");
-  expect(co_await kv.incr("n") == 3, name + " incr: 3");
-  expect(co_await kv.incr("n", -5) == -2, name + " incr: by -5");
-  expect(co_await kv.get("n") == "-2", name + " incr: stored as decimal text");
+  expect(co_await db.incr("n") == 1, name + " incr: absent = 0");
+  expect(co_await db.incr("n") == 2, name + " incr: 2");
+  expect(co_await db.incr("n") == 3, name + " incr: 3");
+  expect(co_await db.incr("n", -5) == -2, name + " incr: by -5");
+  expect(co_await db.get<std::int64_t>("n") == -2, name + " incr: stored as decimal text");
 
   std::vector<task<std::int64_t>> many;
-  for (int i = 0; i < 50; ++i) many.push_back(kv.incr("par"));
+  for (int i = 0; i < 50; ++i)
+    many.push_back([](cbot::storage::database& d) -> task<std::int64_t> { co_return co_await d.incr("par"); }(db));
   co_await cbot::when_all(std::move(many));
-  expect(co_await kv.get("par") == "50", name + " incr: 50 concurrent increments");
+  expect(co_await db.get<std::int64_t>("par") == 50, name + " incr: 50 concurrent increments");
 
-  co_await kv.set("word", "\"abc\"");
+  co_await db.set("word", std::string("abc"));
   bool threw = false;
   try {
-    co_await kv.incr("word");
+    co_await db.incr("word");
   } catch (const cbot::storage_error&) {
     threw = true;
   }
   expect(threw, name + " incr: non-integer value -> storage_error");
-  co_await kv.remove("n");
-  co_await kv.remove("par");
-  co_await kv.remove("word");
-  co_await check_kv_versions(kv, name);
+  for (auto k : {"n", "par", "word"}) co_await db.remove(k);
+  co_await check_kv_versions(db, name);
 }
 
 // Versions and compare_and_set (spec E.1): every write raises the version; a CAS on the version it
 // read wins once; a key deleted and written again never gets back an old version (no ABA).
-cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::string name) {
+cbot::task<void> check_kv_versions(cbot::storage::database& db, std::string name) {
   using cbot::task;
-  using cbot::storage::capability;
-  bool cas = (kv.capabilities() & std::uint32_t(capability::cas)) != 0;
-  expect(cas, name + " capability cas");
-  if (!cas) co_return;
-  expect(!(co_await kv.get_versioned("v")), name + " versioned: absent");
-  expect(co_await kv.compare_and_set("v", 0, "1"), name + " cas: 0 creates an absent key");
-  expect(!(co_await kv.compare_and_set("v", 0, "2")), name + " cas: 0 fails when the key exists");
-  auto a = co_await kv.get_versioned("v");
-  expect(a && a->json == "1" && a->version > 0, name + " versioned: value and version");
-  co_await kv.set("v", "3");
-  auto b = co_await kv.get_versioned("v");
+  expect(!(co_await db.get_versioned<int>("v")), name + " versioned: absent");
+  expect(co_await db.compare_and_set("v", 0, 1), name + " cas: 0 creates an absent key");
+  expect(!(co_await db.compare_and_set("v", 0, 2)), name + " cas: 0 fails when the key exists");
+  auto a = co_await db.get_versioned<int>("v");
+  expect(a && a->value == 1 && a->version > 0, name + " versioned: value and version");
+  co_await db.set("v", 3);
+  auto b = co_await db.get_versioned<int>("v");
   expect(b && b->version > a->version, name + " versioned: set raises the version");
-  expect(!(co_await kv.compare_and_set("v", a->version, "x")), name + " cas: a stale version fails");
-  expect(co_await kv.compare_and_set("v", b->version, "4"), name + " cas: the current version wins");
-  expect(co_await kv.get("v") == "4", name + " cas: the value is written");
-  co_await kv.incr("v");
-  auto c = co_await kv.get_versioned("v");
-  expect(c && c->json == "5" && c->version > b->version, name + " versioned: incr raises the version");
-  auto removed = co_await kv.remove("v");
-  auto again = co_await kv.remove("v");
+  expect(!(co_await db.compare_and_set("v", a->version, 9)), name + " cas: a stale version fails");
+  expect(co_await db.compare_and_set("v", b->version, 4), name + " cas: the current version wins");
+  expect(co_await db.get<int>("v") == 4, name + " cas: the value is written");
+  co_await db.incr("v");
+  auto c = co_await db.get_versioned<int>("v");
+  expect(c && c->value == 5 && c->version > b->version, name + " versioned: incr raises the version");
+  auto removed = co_await db.remove("v");
+  auto again = co_await db.remove("v");
   expect(removed && !again, name + " remove: true once, then false");
-  co_await kv.set("v", "6");
-  auto d = co_await kv.get_versioned("v");
+  co_await db.set("v", 6);
+  auto d = co_await db.get_versioned<int>("v");
   expect(d && d->version > c->version, name + " versioned: a re-created key gets a newer version (no ABA)");
-  expect(!(co_await kv.compare_and_set("v", c->version, "x")), name + " cas: the old version after a re-create fails");
-  co_await kv.compare_and_set("ttl:v", 0, "1", std::chrono::seconds(1));
+  expect(!(co_await db.compare_and_set("v", c->version, 9)), name + " cas: the old version after a re-create fails");
+  co_await db.compare_and_set("ttl:v", 0, 1, std::chrono::seconds(1));
   co_await cbot::sleep(std::chrono::milliseconds(1100));
-  expect(co_await kv.compare_and_set("ttl:v", 0, "2"), name + " cas: an expired key counts as absent");
+  expect(co_await db.compare_and_set("ttl:v", 0, 2), name + " cas: an expired key counts as absent");
 
   // 40 concurrent read-version / CAS / retry loops on one counter: exactly +40
-  co_await kv.set("cnt", "0");
+  co_await db.set("cnt", 0);
   std::vector<task<void>> adders;
   for (int i = 0; i < 40; ++i)
-    adders.push_back([](cbot::storage::kv_store& k) -> task<void> {
+    adders.push_back([](cbot::storage::database& k) -> task<void> {
       for (;;) {
-        auto cur = co_await k.get_versioned("cnt");
-        auto next = std::to_string(std::stoll(cur->json) + 1);
-        if (co_await k.compare_and_set("cnt", cur->version, next)) co_return;
+        auto cur = co_await k.get_versioned<int>("cnt");
+        if (co_await k.compare_and_set("cnt", cur->version, cur->value + 1)) co_return;
       }
-    }(kv));
+    }(db));
   co_await cbot::when_all(std::move(adders));
-  expect(co_await kv.get("cnt") == "40", name + " cas: 40 concurrent increments by CAS");
+  expect(co_await db.get<int>("cnt") == 40, name + " cas: 40 concurrent increments by CAS");
 
-  std::vector<std::pair<std::string, std::string>> items{{"m:a", "1"}, {"m:c", "3"}};
-  co_await kv.set_many(items);
+  co_await db.set("m:a", 1);
+  co_await db.set("m:c", 3);
   std::vector<std::string> keys{"m:a", "m:b", "m:c"};
-  auto got = co_await kv.get_many(keys);
-  expect(got.size() == 3 && got[0] == "1" && !got[1] && got[2] == "3", name + " get_many: in order, gaps empty");
-  for (auto k : {"v", "ttl:v", "cnt", "m:a", "m:c"}) co_await kv.remove(k);
+  auto got = co_await db.get_many<int>(keys);
+  expect(got.size() == 3 && got[0] == 1 && !got[1] && got[2] == 3, name + " get_many: in order, gaps empty");
+  for (auto k : {"v", "ttl:v", "cnt", "m:a", "m:c"}) co_await db.remove(k);
 }
 
-cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name) {
+cbot::task<void> check_tx(cbot::storage::database& db, std::string name) {
   using cbot::task;
   using cbot::storage::sql_value;
-  {  // pipeline: results in order; a failing statement names its index, and nothing after it runs
-    co_await db.query("CREATE TABLE pipe_t(a INTEGER)");
+  using cbot::storage::database;
+  {  // atomic batch: results in order; a failing statement names its index, and nothing after it runs
+    co_await db.exec("CREATE TABLE pipe_t(a INTEGER)");
     std::vector<cbot::storage::sql_statement> ok{{"INSERT INTO pipe_t VALUES(?)", {std::int64_t{1}}},
                                                  {"INSERT INTO pipe_t VALUES(?)", {std::int64_t{2}}},
                                                  {"SELECT count(*) FROM pipe_t", {}}};
-    auto r = co_await db.pipeline(std::move(ok));
-    expect(r.size() == 3 && r[2].rows.at(0).at(0) == sql_value{std::int64_t{2}}, name + " pipeline: results in order");
+    auto r = co_await db.pipeline(cbot::storage::batch_mode::atomic, std::move(ok));
+    expect(r.size() == 3 && r[2] && r[2]->rows.at(0).at(0) == sql_value{std::int64_t{2}}, name + " pipeline: results in order");
     std::vector<cbot::storage::sql_statement> bad{{"INSERT INTO pipe_t VALUES(3)", {}},
                                                   {"INSERT INTO no_such_table VALUES(1)", {}},
                                                   {"INSERT INTO pipe_t VALUES(4)", {}}};
     std::string what;
     try {
-      co_await db.pipeline(std::move(bad));
+      co_await db.pipeline(cbot::storage::batch_mode::atomic, std::move(bad));
     } catch (const cbot::storage_error& e) {
       what = e.what();
     }
-    auto cnt = co_await db.query("SELECT count(*) FROM pipe_t");
-    expect(what.contains("statement 2") && cnt.rows.at(0).at(0) == sql_value{std::int64_t{2}},
-           name + " pipeline: all or nothing, the failing statement named: " + what);
-    co_await db.query("DROP TABLE pipe_t");
+    auto cnt = co_await db.one<std::int64_t>("SELECT count(*) FROM pipe_t");
+    expect(what.contains("statement 2") && cnt == 2, name + " pipeline: all or nothing, the failing statement named: " + what);
+    co_await db.exec("DROP TABLE pipe_t");
   }
-  co_await db.query("CREATE TABLE tx_t(a INTEGER)");
+  co_await db.exec("CREATE TABLE tx_t(a INTEGER)");
+  bool propagated = false;
   try {
-    co_await db.transaction([name](cbot::storage::sql_database& tx) -> task<void> {
-      auto& kv = dynamic_cast<cbot::storage::kv_store&>(tx);
-      co_await kv.set("tx:k", "1");
-      expect(co_await kv.get("tx:k") == "1", name + " tx: kv visible inside");
-      co_await tx.query("INSERT INTO tx_t VALUES(1)");
+    co_await db.tx([name](database& tx) -> task<void> {
+      co_await tx.set("tx:k", 1);
+      auto inside = co_await tx.get<int>("tx:k");
+      expect(inside == 1, name + " tx: kv visible inside");
+      co_await tx.exec("INSERT INTO tx_t VALUES(1)");
       throw std::runtime_error("abort");
     });
-    expect(false, name + " tx: exception propagates");
   } catch (const std::runtime_error&) {
+    propagated = true;
   }
-  expect(!(co_await db.get("tx:k")), name + " tx: kv write rolled back");
-  auto cnt = co_await db.query("SELECT count(*) FROM tx_t");
-  expect(cnt.rows.at(0).at(0) == sql_value{std::int64_t{0}}, name + " tx: sql write rolled back");
+  expect(propagated, name + " tx: exception propagates");
+  expect(!(co_await db.get<int>("tx:k")), name + " tx: kv write rolled back");
+  expect(co_await db.one<std::int64_t>("SELECT count(*) FROM tx_t") == 0, name + " tx: sql write rolled back");
 
-  co_await db.transaction([](cbot::storage::sql_database& tx) -> task<void> {
-    co_await dynamic_cast<cbot::storage::kv_store&>(tx).set("tx:k", "2");
-  });
-  expect(co_await db.get("tx:k") == "2", name + " tx: commit");
+  co_await db.tx([](database& tx) -> task<void> { co_await tx.set("tx:k", 2); });
+  expect(co_await db.get<int>("tx:k") == 2, name + " tx: commit");
 
-  db.busy_timeout = 50ms;
+  db.sql().set_busy_timeout(50ms);  // a pool of 1: the outer database waits for the transaction
   std::string what;
-  co_await db.transaction([&](cbot::storage::sql_database&) -> task<void> {
+  co_await db.tx([&](database&) -> task<void> {
     try {
-      co_await db.get("tx:k");
+      (void)co_await db.get<int>("tx:k");
     } catch (const cbot::storage_error& e) {
       what = e.what();
     }
   });
-  expect(what.contains("tx"), name + " busy: storage_error naming tx: " + what);
-  db.busy_timeout = 30s;
+  expect(what.contains("transaction"), name + " busy: storage_error naming the transaction: " + what);
+  db.sql().set_busy_timeout(cbot::storage::default_busy_timeout);
   co_await db.remove("tx:k");
-  co_await db.query("DROP TABLE tx_t");
+  co_await db.exec("DROP TABLE tx_t");
 }
 
 namespace {

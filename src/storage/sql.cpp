@@ -49,4 +49,6 @@ task<std::vector<sql_result>> run_statements(sql_tx& tx, std::vector<sql_stateme
   co_return out;
 }
 
+task<void> tx_engine::transaction(tx_body body) { co_await body(*tx_); }
+
 }  // namespace cbot::storage

@@ -339,9 +339,9 @@ task<void> router::route(context& ctx) {
   if (!hit && !mhit && (!buttons_.empty() || module_buttons) && ctx.callback() && ctx.callback()->data) {
     auto tag = peek_tag(*ctx.callback()->data);  // one lookup by type id; raw strings fall through
     std::uint16_t id = tag ? tag->id : 0;
-    if (tag && id == 0 && ctx.env().db) {  // data stored on the server (spec D.5)
+    if (tag && id == 0 && ctx.env().data) {  // data stored on the server (spec D.5)
       if (auto key = stored_button_key(*ctx.callback()->data)) {
-        auto record = co_await ctx.db().get<std::string>(*key);
+        auto record = co_await ctx.env().data->buttons->get(*key);
         if (!record) {  // expired
           co_await ctx.answer(ctx.tr("cbot.button_stale"));
           co_return;

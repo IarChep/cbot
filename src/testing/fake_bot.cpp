@@ -7,8 +7,7 @@ import cbot.http.message;
 import cbot.tg.api;
 import cbot.storage;
 import cbot.storage.database;
-import cbot.storage.providers.shard_sql;
-import cbot.storage.open;
+import cbot.storage.collection;
 import cbot.bot.context;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
@@ -30,22 +29,34 @@ namespace {
 // What one shard dispatches with.
 struct shard_state {
   tg::api api;
-  storage::database db;
+  std::unique_ptr<storage::shard_storage> storage;  // the roles default, cache and persistent: "memory"
+  bot_data data;
   jobs_t jobs;
   services env;
   router routes;  // threads > 1: a copy of the user's router
   dispatcher disp;
   event stop;
 
-  shard_state(tg::transport t, storage::database d, i18n* texts, router* user_routes)
+  shard_state(tg::transport t, std::unique_ptr<storage::shard_storage> s, bot_data d, i18n* texts, router* user_routes)
       : api("TEST", std::move(t)),
-        db(std::move(d)),
-        env{.api = api, .db = &db, .texts = texts, .jobs = &jobs},
+        storage(std::move(s)),
+        data(d),
+        env{.api = api, .db = &storage->db(), .storage = storage.get(), .data = &data, .texts = texts, .jobs = &jobs},
         disp(user_routes ? *user_routes : routes, env) {
     api.limits.enabled = false;  // tests send faster than Telegram allows
-    jobs.attach(db);
+    jobs.attach(*data.jobs);
   }
 };
+
+// A shard's state over "memory" (inside shards::run every shard's open shares one store).
+task<std::unique_ptr<shard_state>> open_state(tg::transport t, i18n* texts, router* user_routes, std::chrono::seconds dialog_timeout) {
+  std::map<std::string, std::string> roles{{"default", "memory"}, {"cache", "memory"}, {"persistent", "memory"}};
+  auto s = co_await storage::shard_storage::open(std::move(roles), {});
+  auto d = co_await open_bot_data(s->cols(), dialog_timeout);
+  auto st = std::make_unique<shard_state>(std::move(t), std::move(s), d, texts, user_routes);
+  st->env.dialog_timeout = dialog_timeout;
+  co_return st;
+}
 
 thread_local shard_state* t_state = nullptr;  // the calling shard's (threads > 1)
 
@@ -108,19 +119,21 @@ struct fake_bot::impl {
   std::unique_ptr<shard_state> single;
 
   // threads > 1
-  std::optional<storage::database> memory;  // shard 0's "memory" storage, as in cbot::bot; outlives every shard
-  visible_latch memory_open{1};
   std::vector<shard_state*> states;
   std::vector<event_loop*> loops;
   visible_latch started;
   std::optional<shards> rt;
   std::jthread runner;
   std::exception_ptr failed;
+  std::atomic<bool> open_failed{false};
 
-  explicit impl(std::size_t threads) : n(std::max<std::size_t>(threads, 1)), started(std::ptrdiff_t(n)) {
+  std::chrono::seconds dialog_timeout;
+
+  impl(std::size_t threads, std::chrono::seconds dialog)
+      : n(std::max<std::size_t>(threads, 1)), dialog_timeout(dialog), started(std::ptrdiff_t(n)) {
     if (n == 1) {
       loop.emplace();
-      single = std::make_unique<shard_state>(transport(), loop->run(storage::open_storage("memory")), &texts, &routes);
+      single = loop->run(open_state(transport(), &texts, &routes, dialog_timeout));
       return;
     }
     states.assign(n, nullptr);
@@ -134,6 +147,10 @@ struct fake_bot::impl {
       }
     });
     started.wait();
+    if (open_failed.load()) {  // a shard could not open its state: every shard is stopping
+      runner.join();
+      std::rethrow_exception(failed);
+    }
   }
 
   ~impl() {
@@ -146,19 +163,32 @@ struct fake_bot::impl {
     runner.join();
   }
 
-  task<void> shard_main(std::size_t i) {
-    if (i == 0) {
-      memory.emplace(co_await storage::open_storage("memory"));
-      memory_open.count_down();
-    } else {
-      memory_open.wait();  // test harness: a short block while shard 0 opens SQLite
+  // Counts the shard as started once, also when its opening throws or is stopped (the frame goes).
+  struct start_mark {
+    visible_latch& l;
+    bool done = false;
+    void now() {
+      if (!std::exchange(done, true)) l.count_down();
     }
-    shard_state st(transport(), i == 0 ? *memory : storage::shard_view(*memory), &texts, nullptr);
+    ~start_mark() { now(); }
+  };
+
+  task<void> shard_main(std::size_t i) {
+    start_mark mark{started};
+    std::unique_ptr<shard_state> own;
+    try {
+      own = co_await open_state(transport(), &texts, nullptr, dialog_timeout);
+    } catch (...) {
+      open_failed.store(true);
+      shards::current()->stop();  // the others would wait for updates forever
+      throw;
+    }
+    auto& st = *own;
     st.routes = routes.clone();
     t_state = &st;
     states[i] = &st;
     loops[i] = &event_loop::current();
-    started.count_down();
+    mark.now();
     co_await st.stop.wait();
     co_await close_state(st);
     t_state = nullptr;
@@ -290,14 +320,16 @@ task<std::size_t> count_in_flight() {
 
 }  // namespace
 
-fake_bot::fake_bot(fake_bot_options o) : p_(std::make_unique<impl>(o.threads)) {}
+fake_bot::fake_bot(fake_bot_options o) : p_(std::make_unique<impl>(o.threads, o.dialog_timeout)) {}
 fake_bot::~fake_bot() = default;
 
 std::size_t fake_bot::threads() const noexcept { return p_->n; }
 
 cbot::router& fake_bot::routes() { return p_->routes; }
 cbot::services& fake_bot::env() { return p_->n == 1 ? p_->single->env : p_->states[0]->env; }
-storage::database& fake_bot::db() { return p_->n == 1 ? p_->single->db : p_->states[0]->db; }
+storage::database& fake_bot::db() { return *(p_->n == 1 ? p_->single->env.db : p_->states[0]->env.db); }
+bot_data& fake_bot::data() { return p_->n == 1 ? p_->single->data : p_->states[0]->data; }
+storage::shard_storage& fake_bot::storage() { return *(p_->n == 1 ? p_->single->storage : p_->states[0]->storage); }
 
 void fake_bot::configure(std::function<void(cbot::services&)> f) {
   if (p_->n == 1) {

@@ -50,26 +50,25 @@ struct form {
   int age = 0;
 };
 
-// Counts KV calls of the store under test.
-struct counting_kv final : storage::kv_store {
-  storage::kv_store& inner;
-  int gets = 0, sets = 0;
-  explicit counting_kv(storage::kv_store& k) : inner(k) {}
-  task<std::optional<std::string>> get(std::string k, storage::kv_opts o = {}) override {
+// Counts the calls of the FSM collection under test (a collection over an implementation of its own).
+using fsm_key = std::pair<std::int64_t, std::int64_t>;
+struct counting_fsm final : storage::collection_impl_iface<fsm_key, cbot::detail::fsm_record> {
+  storage::collection<fsm_key, cbot::detail::fsm_record>& inner;
+  std::atomic<int> gets = 0, puts = 0;
+  explicit counting_fsm(storage::collection<fsm_key, cbot::detail::fsm_record>& c) : inner(c) {}
+  task<std::optional<cbot::detail::fsm_record>> get(const fsm_key& k) override {
     ++gets;
-    return inner.get(std::move(k), o);
+    co_return co_await inner.get(k);
   }
-  task<void> set(std::string k, std::string v, std::chrono::seconds ttl = {}, storage::kv_opts o = {}) override {
-    ++sets;
-    return inner.set(std::move(k), std::move(v), ttl, o);
+  task<std::uint64_t> put(const fsm_key& k, const cbot::detail::fsm_record& v) override {
+    ++puts;
+    co_return co_await inner.put(k, v);
   }
-  task<bool> remove(std::string k, storage::kv_opts o = {}) override { return inner.remove(std::move(k), o); }
-  task<std::vector<std::pair<std::string, std::string>>> scan(std::string p, storage::kv_opts o = {}) override {
-    return inner.scan(std::move(p), o);
+  task<bool> create(const fsm_key& k, const cbot::detail::fsm_record& v) override { co_return co_await inner.create(k, v); }
+  task<bool> replace(const fsm_key& k, const cbot::detail::fsm_record& v, std::uint64_t e) override {
+    co_return co_await inner.replace(k, v, e);
   }
-  task<std::int64_t> incr(std::string k, std::int64_t by = 1, storage::kv_opts o = {}) override {
-    return inner.incr(std::move(k), by, o);
-  }
+  task<bool> remove(const fsm_key& k, std::optional<std::uint64_t> e) override { co_return co_await inner.remove(k, e); }
 };
 
 bool sent_text(const std::vector<testing::sent>& out, std::string_view text) {
@@ -252,7 +251,7 @@ int main() {
       got.clear();
       auto key = stored_button_key(data[1]);
       expect(key.has_value(), "the long button refers to a stored record");
-      if (key) bot.run(bot.db().remove(*key));  // the record expired
+      if (key) bot.run(bot.data().buttons->remove(*key));  // the record expired
       out = bot.press(data[1]);
       expect(got.empty() && out.size() == 1 && out[0].json.contains("out of date"), "an expired record: out of date");
     }
@@ -337,10 +336,12 @@ int main() {
 
   // ---- FSM: one read and one write per step, TTL, clear ----
   {
-    testing::fake_bot bot;
-    counting_kv kv(bot.db().kv());
-    storage::database counted(std::shared_ptr<storage::kv_store>(std::shared_ptr<void>(), &kv));
-    bot.configure([&](services& s) { s.db = &counted; });
+    testing::fake_bot bot({.threads = 1});  // the counting wrapper is shard 0's collection
+    auto& real = *bot.data().fsm;
+    auto owned = std::make_unique<counting_fsm>(real);
+    auto* kv = owned.get();
+    storage::collection<fsm_key, cbot::detail::fsm_record> counted("fsm", std::move(owned));
+    bot.configure([&](services& s) { s.data->fsm = &counted; });
     auto& r = bot.routes();
     r.command("start", [](context& c) -> task<> { co_await c.state().set(s::a, form{"Ann"}); });
     r.on_state(s::a, [](context& c) -> task<> {
@@ -354,19 +355,26 @@ int main() {
       co_await c.state().clear();
     });
     bot.text("/start");
-    kv.gets = kv.sets = 0;
+    kv->gets = kv->puts = 0;
     bot.text("30");
-    expect(kv.gets == 1 && kv.sets == 1, std::format("dialog step: 1 get + 1 set (got {} + {})", kv.gets, kv.sets));
+    expect(kv->gets == 1 && kv->puts == 1, std::format("dialog step: 1 get + 1 put (got {} + {})", kv->gets.load(), kv->puts.load()));
     bot.text("again");
     expect(name == "Ann", "data kept across steps");
-    expect(!bot.run(bot.db().kv().get("fsm:1:1", {.shard_hint = 1})), "clear removes the key");
-
-    bot.configure([](services& s) { s.dialog_timeout = 1s; });
+    expect(!bot.run(real.get({1, 1})), "clear removes the record");
+  }
+  {  // the FSM's TTL: dialog_timeout when storage opens
+    testing::fake_bot bot({.dialog_timeout = 1s});
+    auto& r = bot.routes();
+    r.command("start", [](context& c) -> task<> { co_await c.state().set(s::a, form{"Ann"}); });
+    bool stepped = false;
+    r.on_state(s::a, [&](context&) { stepped = true; });
     bot.text("/start");
     bot.run(cbot::sleep(1100ms));
-    name.clear();
     bot.text("again");
-    expect(name.empty(), "state expires after dialog_timeout");
+    expect(!stepped, "state expires after dialog_timeout");
+    bot.text("/start");
+    bot.text("again");
+    expect(stepped, "state kept within dialog_timeout");
   }
   return finish();
 }

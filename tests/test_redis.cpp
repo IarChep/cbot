@@ -5,6 +5,7 @@ import cbot.net.socket;
 import cbot.storage;
 import cbot.storage.providers.redis;
 import cbot.storage.records;
+import cbot.storage.database;
 import cbot.testing;
 import cbot.testing.kv;
 
@@ -144,40 +145,6 @@ int main() {
   srv.password = "s3cret";
   spawn(serve(l, srv));
 
-  auto db = storage::open_redis({.host = "127.0.0.1", .port = l.port(), .password = "s3cret", .db = 2, .prefix = "bot:"});
-  loop.run([&]() -> task<> {
-    // the fake speaks plain commands; writes are Lua scripts (versions): seed the data directly
-    co_await db->command({"SET", "bot:a", "1"});
-    expect(srv.data.contains("bot:a"), "keys carry the prefix");
-    expect(srv.log.size() >= 3 && srv.log[0] == "AUTH" && srv.log[1] == "SELECT", "AUTH and SELECT on connect");
-    expect(co_await db->get("a") == "1", "get");
-    expect(!(co_await db->get("missing")), "get missing");
-    co_await db->command({"SET", "bot:u:2", "{}"});
-    co_await db->command({"SET", "bot:u:1", "{}"});
-    co_await db->command({"SET", "bot:u*x", "{}"});  // glob characters in keys must not leak into MATCH
-    auto u = co_await db->scan("u:");
-    expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", "scan: prefix, sorted, prefix stripped");
-    bool sep = false;
-    try {
-      co_await db->set("a\x1fv", "1");
-    } catch (const storage_error&) {
-      sep = true;
-    }
-    expect(sep, "a key holding 0x1F (the version separator) is rejected");
-
-    bool threw = false;
-    try {
-      co_await db->command({"NOPE"});
-    } catch (const storage_error&) {
-      threw = true;
-    }
-    expect(threw, "error reply -> storage_error");
-
-    srv.drop_next = true;  // server drops the connection mid-command
-    co_await db->command({"SET", "bot:after", "x"});
-    expect(srv.data.contains("bot:after"), "reconnects and retries after a dropped connection");
-  }());
-
   // ---- the redis provider (plan task 11): pipelining, error classes, no retries ----
   auto url = std::format("redis://:s3cret@127.0.0.1:{}/2?prefix=bot:", l.port());
   auto rp = loop.run(storage::redis_provider::open(storage::parse_url(url)));
@@ -217,6 +184,7 @@ int main() {
     std::vector<std::string> after{"SET", "bot:after2", "x"};
     co_await rp.command(std::move(after));
     expect(srv.data.contains("bot:after2"), "redis provider: the next command reconnects");
+    expect(srv.log.size() >= 2 && srv.log[0] == "AUTH" && srv.log[1] == "SELECT", "redis provider: AUTH and SELECT on connect");
   }());
   {
     auto closed = tcp_listener::bind("127.0.0.1", 0).port();  // nobody listens there any more
@@ -231,8 +199,15 @@ int main() {
     expect(code == storage_errc::unavailable, "redis provider: no server -> unavailable");
   }
 
-  auto bad = storage::open_redis({.host = "127.0.0.1", .port = l.port(), .password = "wrong"});
-  expect_throws<storage_error>([&] { loop.run(bad->get("x")); }, "wrong password -> storage_error");
+  {
+    auto bad = loop.run(storage::redis_provider::open(storage::parse_url(std::format("redis://:wrong@127.0.0.1:{}", l.port()))));
+    expect_throws<storage_error>(
+        [&] {
+          std::vector<std::string> ping{"PING"};
+          loop.run(bad.command(std::move(ping)));
+        },
+        "redis provider: a wrong password -> storage_error");
+  }
 
   // The KV contract against a throwaway valkey-server, when installed (writes are Lua scripts).
   if (std::system("valkey-server --version > /dev/null 2>&1") != 0) {
@@ -247,17 +222,22 @@ int main() {
                                          port, dir.string(), dir.string(), dir.string())
                                  .c_str());
   expect(started == 0, "valkey-server starts");
-  auto real = storage::open_redis({.host = "127.0.0.1", .port = port, .prefix = "t:"});
+  auto real = loop.run(storage::redis_provider::open(storage::parse_url(std::format("redis://127.0.0.1:{}", port))));
   for (int i = 0; i < 50; ++i) {  // until it accepts connections
     try {
-      loop.run(real->command({"PING"}));
+      std::vector<std::string> ping{"PING"};
+      loop.run(real.command(std::move(ping)));
       break;
     } catch (const std::exception&) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
   }
   try {
-    loop.run(check_kv(*real, "valkey"));
+    {  // the facade over a redis role: KV in its own key space
+      std::map<std::string, std::string> roles{{"default", std::format("redis://127.0.0.1:{}?prefix=t:", port)}};
+      auto st = loop.run(storage::shard_storage::open(std::move(roles), {}));
+      loop.run(check_kv(st->db(), "valkey"));
+    }
     auto vp = loop.run(storage::redis_provider::open(storage::parse_url(std::format("redis://127.0.0.1:{}?prefix=p:", port))));
     auto sp = loop.run([](storage::redis_provider& p) -> task<storage::redis_space> { co_return co_await p.open_space({"t11"}); }(vp));
     auto anyr = storage::make_any_records<storage::redis_provider>(sp);
@@ -270,6 +250,11 @@ int main() {
       (void)co_await a.put("v", "2", {}, {});  // the version suffix is \x1fv: a key named v must still scan
       auto all = co_await a.scan("", {});
       expect(all.size() == 2 && all[1].first == "v" && all[1].second.value == "2", "valkey: a key named v is scanned");
+      auto g = co_await vp.open_space({"g"});
+      (void)co_await g.put("u:1", "1", {}, {});
+      (void)co_await g.put("u*x", "2", {}, {});  // glob characters in keys must not leak into MATCH
+      auto u = co_await g.scan("u:", {});
+      expect(u.size() == 1 && u[0].first == "u:1", "valkey: scan by prefix, glob characters escaped");
     }());
     loop.run([&]() -> task<void> {  // pub/sub on its own connection
       std::vector<std::string> got;

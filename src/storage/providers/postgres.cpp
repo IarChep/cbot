@@ -12,7 +12,6 @@ import cbot.log;
 import cbot.core;
 import cbot.net.socket;
 import cbot.storage;
-import cbot.storage.sql_store;
 
 namespace cbot::storage {
 
@@ -363,34 +362,6 @@ std::vector<statement_ref> refs_of(const std::vector<std::string>& texts) {
   return out;
 }
 
-// sql_store's connection (until plan task 17): reconnects itself before a statement.
-class postgres_backend final : public sql_backend {
- public:
-  explicit postgres_backend(std::string conninfo) : core_(std::move(conninfo)) {}
-  task<void> connect() { co_await core_.connect(); }
-  task<sql_result> exec(std::string sql, std::vector<sql_value> params) override {
-    if (!core_.connected()) co_await core_.connect();
-    auto text = to_dollar_params(sql);
-    co_return co_await core_.exec(text, params);
-  }
-  task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
-    if (!core_.connected()) co_await core_.connect();
-    std::vector<std::string> texts;
-    std::vector<std::vector<sql_value>> params;
-    for (auto& s : statements) {
-      texts.push_back(to_dollar_params(s.sql));
-      params.push_back(std::move(s.params));
-    }
-    auto refs = refs_of(texts);
-    co_return co_await core_.pipeline(refs, params);
-  }
-  task<void> reset() override { co_await core_.connect(); }
-  legacy_sql_kind dialect() const noexcept override { return legacy_sql_kind::postgres; }
-
- private:
-  detail::pg_core core_;
-};
-
 // A postgres:// URL without the options libpq does not know (pool).
 std::string without_pool(std::string_view conninfo) {
   if (!conninfo.starts_with("postgres://") && !conninfo.starts_with("postgresql://")) return std::string(conninfo);
@@ -458,19 +429,6 @@ task<postgres_provider> postgres_provider::open(const url& u) {
   postgres_provider p;
   p.conninfo = without_pool(u.text);
   co_return p;
-}
-
-task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo, std::size_t pool) {
-  auto info = without_pool(conninfo);
-  std::vector<std::unique_ptr<sql_backend>> conns;
-  for (std::size_t i = 0; i < std::max<std::size_t>(pool, 1); ++i) {
-    auto c = std::make_unique<postgres_backend>(info);
-    co_await c->connect();
-    conns.push_back(std::move(c));
-  }
-  auto s = std::make_shared<sql_store>(std::move(conns));
-  co_await s->init();
-  co_return s;
 }
 
 }  // namespace cbot::storage

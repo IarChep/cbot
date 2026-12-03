@@ -51,12 +51,13 @@ class any_records {
 };
 
 // Owns the space (a space is a small handle: a store pointer and a name).
-template <records_provider P>
-any_records make_any_records(typename P::space s) {
+template <records_space S>
+any_records make_any_records_of(S space, capabilities space_caps) {
   struct impl final : any_records::iface {
-    typename P::space s;
-    explicit impl(typename P::space sp) : s(std::move(sp)) {}
-    capabilities caps() const noexcept override { return P::caps; }
+    S s;
+    capabilities c;
+    impl(S sp, capabilities cs) : s(std::move(sp)), c(cs) {}
+    capabilities caps() const noexcept override { return c; }
     op<std::optional<record>> get(std::string key, record_opts o) override { return s.get(std::move(key), o); }
     op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
       return s.put(std::move(key), std::move(value), ttl, o);
@@ -78,7 +79,11 @@ any_records make_any_records(typename P::space s) {
       return s.scan(std::move(prefix), o);
     }
   };
-  return any_records(std::make_unique<impl>(std::move(s)));
+  return any_records(std::make_unique<impl>(std::move(space), space_caps));
+}
+template <records_provider P>
+any_records make_any_records(typename P::space s) {
+  return make_any_records_of(std::move(s), P::caps);
 }
 
 }  // namespace cbot::storage

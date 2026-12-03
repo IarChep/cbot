@@ -8,13 +8,13 @@ import cbot.tls.config;
 import cbot.tg.api;
 import cbot.tg.updates;
 import cbot.storage.database;
-import cbot.storage.open;
+import cbot.storage.roles;
+import cbot.storage.collection;
 import cbot.config;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
 import cbot.bot.dedup;
 import cbot.storage;
-import cbot.storage.providers.shard_sql;
 import cbot.button;
 
 namespace cbot {
@@ -28,7 +28,6 @@ struct bot::impl {
 
   // While running. A per-shard slot is touched only by its own shard's thread.
   std::size_t n = 1;
-  std::optional<storage::database> memory;  // storage "memory" with threads > 1: shard 0's, kept until every shard stopped
   std::vector<event*> signal;                 // shard j: shard 0 says "go", later "stop"
   std::vector<int> signalled;                 // shard j: signals sent before its event existed
   std::size_t acks = 0;                       // shard 0: shards that reported
@@ -106,17 +105,19 @@ int bot::run() {
     p.signal.assign(p.n, nullptr);
     p.signalled.assign(p.n, 0);
     p.acks = 0;
+    check_role_schemes(storage_roles(cfg), storage::provider_schemes());  // a typo in a URL scheme: before any shard
     api_.assign(p.n, nullptr);
     db_.assign(p.n, nullptr);
+    data_.assign(p.n, nullptr);
     if (hooks_.prepare) hooks_.prepare(p.n);
     shards rt({.threads = p.n,
                .pin = cfg.pin_threads,
                .blocking_threads = std::size_t(cfg.blocking_threads),
                .idle_poll = std::chrono::microseconds(cfg.idle_poll_us)});
     rt.run<void>([this](std::size_t i) { return serve(*p_, i); });
-    p.memory.reset();
     api_.clear();
     db_.clear();
+    data_.clear();
     log::info("stopped");
     return 0;
   } catch (const config_error& e) {
@@ -124,9 +125,9 @@ int bot::run() {
   } catch (...) {
     log::exception(std::current_exception());
   }
-  p_->memory.reset();
   api_.clear();
   db_.clear();
+  data_.clear();
   return 1;
 }
 
@@ -137,7 +138,8 @@ struct bot::shard_parts {
   event signal;  // shard 0 says "go", later "stop" (shards j > 0)
   std::optional<http::client> client;
   std::optional<tg::api> api;
-  std::optional<storage::database> db;
+  std::unique_ptr<storage::shard_storage> storage;  // every role of the config, opened on this shard
+  std::optional<bot_data> data;                     // the library's collections
   std::optional<jobs_t> own_jobs;
   jobs_t* jobs = nullptr;  // this shard's scheduler, once attached
   std::optional<router> copy;
@@ -147,6 +149,13 @@ struct bot::shard_parts {
 };
 
 namespace {
+// The config's "collections" as the storage reads them.
+std::map<std::string, storage::collection_settings> collection_settings_of(const config& c) {
+  std::map<std::string, storage::collection_settings> out;
+  for (auto& [name, col] : c.collections)
+    out[name] = {.role = col.role, .table = col.table, .prefix = col.prefix, .ttl_s = col.ttl_s, .schema = col.schema};
+  return out;
+}
 }  // namespace
 
 task<void> bot::serve(impl& p, std::size_t i) {
@@ -196,24 +205,17 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   api.default_parse_mode = cfg.parse_mode;
   api_[i] = &api;
 
-  auto default_url = storage_roles(cfg).at("default");  // the other roles come with plan task 17
-  if (default_url == "memory" && p.n > 1) {  // one store for all shards: KV partitions, SQL on shard 0
-    if (i == 0) {
-      p.memory.emplace(co_await storage::open_storage(default_url));
-      s.db.emplace(*p.memory);
-    } else {
-      s.db.emplace(storage::shard_view(*p.memory));
-    }
-  } else {
-    s.db.emplace(co_await storage::open_storage(default_url));
-  }
-  auto& db = *s.db;
+  // every role on every shard (memory: one store shared by the shards, its provider's own business)
+  s.storage = co_await storage::shard_storage::open(storage_roles(cfg), collection_settings_of(cfg));
+  auto& db = s.storage->db();
   db_[i] = &db;
+  s.data.emplace(co_await open_bot_data(s.storage->cols(), std::chrono::seconds(cfg.dialog_timeout_s)));
+  data_[i] = &*s.data;
 
   if (i == 0) {
     if (!p.migrations.empty()) co_await db.migrate(p.migrations);
     jobs.set_owner(*this);
-    jobs.attach(db);  // stored jobs are resumed once every shard has its scheduler
+    jobs.attach(*s.data->jobs);  // stored jobs are resumed once every shard has its scheduler
     s.jobs = &jobs;
     me_ = std::make_shared<const tg::user>(co_await api.get_me());
     set_bot_username(me_->username.value_or(""));
@@ -224,7 +226,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
     for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: others clone it
   } else {
     s.own_jobs.emplace(jobs, jobs_t::fork_of);
-    s.own_jobs->attach(db);
+    s.own_jobs->attach(*s.data->jobs);
     s.jobs = &*s.own_jobs;
   }
 
@@ -232,6 +234,8 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   router& routes = s.copy ? *s.copy : *this;
   s.env.emplace(services{.api = api,
                          .db = &db,
+                         .storage = s.storage.get(),
+                         .data = &*s.data,
                          .texts = &texts,
                          .jobs = s.jobs,
                          .owner = this,

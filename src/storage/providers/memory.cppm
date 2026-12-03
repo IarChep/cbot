@@ -53,9 +53,4 @@ struct memory_provider {
   static task<memory_provider> open(const url& u);
 };
 
-// The old kv_store over a memory store (until plan task 17).
-std::unique_ptr<kv_store> make_memory_kv(std::size_t partitions = shard_count());
-// Tests: operations each partition has served.
-std::vector<std::size_t> memory_partition_ops(const kv_store& kv);
-
 }  // namespace cbot::storage

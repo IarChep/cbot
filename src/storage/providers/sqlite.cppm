@@ -2,7 +2,6 @@ export module cbot.storage.providers.sqlite;
 import std;
 import cbot.core;
 import cbot.storage;
-export import cbot.storage.sql_store;
 
 export namespace cbot::storage {
 
@@ -51,9 +50,5 @@ struct sqlite_provider {
   op<connection> connect();
   static task<sqlite_provider> open(const url& u);
 };
-
-// sql_store over SQLite (the KV of today; removed in plan task 17). Opened with WAL,
-// synchronous=NORMAL and busy_timeout = default_busy_timeout; a phase-2 `kv` table is renamed to cbot_kv.
-task<std::shared_ptr<sql_store>> open_sqlite(std::filesystem::path path);
 
 }  // namespace cbot::storage

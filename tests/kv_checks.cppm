@@ -1,10 +1,10 @@
-// The kv_store contract (TTL, incr), shared by every adapter's test.
+// Storage contracts shared by the provider tests.
 export module cbot.testing.kv;
 import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.sql_store;
+import cbot.storage.database;
 import cbot.storage.sql;
 import cbot.storage.records;
 import cbot.storage.roles;
@@ -13,12 +13,13 @@ import cbot.testing;
 // GCC 16 cannot read back a module interface that defines exported coroutines ("Bad file data"),
 // so the bodies live in kv_checks.cpp.
 
-// The kv_store contract: TTL, incr, versions and compare_and_set, get_many/set_many.
-export cbot::task<void> check_kv(cbot::storage::kv_store& kv, std::string name);
-export cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::string name);
+// The KV of the database facade over a role: TTL, incr, versions and compare_and_set, get_many.
+export cbot::task<void> check_kv(cbot::storage::database& db, std::string name);
+export cbot::task<void> check_kv_versions(cbot::storage::database& db, std::string name);
 
-// sql_store: transactions cover KV and SQL; a statement outside an open transaction waits, then fails.
-export cbot::task<void> check_store(cbot::storage::sql_store& db, std::string name);
+// A role whose records are SQL tables, pool 1: an atomic batch, db.tx covers KV and SQL, the outer
+// database inside db.tx waits for a connection, then fails naming the transaction.
+export cbot::task<void> check_tx(cbot::storage::database& db, std::string name);
 
 // The SQL facet contract over the config binding (plan task 6): statements, transactions, both
 // batch modes with their error classes, a stopped transaction, parallel statements on the pool.

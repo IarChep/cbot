@@ -1,5 +1,6 @@
 import std;
 import cbot.error;
+import cbot.json;
 import cbot.core;
 import cbot.tg.api;
 import cbot.bot.router;
@@ -154,7 +155,7 @@ int main() {
   {
     testing::fake_bot b;
     auto& loop = b.loop();
-    auto& kv = b.db().kv();
+    auto& store = *b.data().jobs;
     cbot::jobs_t j;
     job_owner_t owner;
     std::vector<std::string> got;
@@ -169,34 +170,34 @@ int main() {
     expect_throws<cbot::error>([&] { (void)j.after(1s, reminder{1, "x"}); }, "after() before start");
     expect_throws<std::logic_error>([&] { j.on<reminder>([](job_owner_t&, reminder) -> task<> { co_return; }); },
                                     "one handler per type");
-    loop.run(kv.set("job:old", R"({"type":"reminder","payload":{"chat":1,"text":"overdue"},"run_at":1})"));
-    loop.run(kv.set("job:alien", R"({"type":"nobody::knows","payload":{},"run_at":1})"));
-    loop.run(j.start(owner, b.db()));
+    loop.run(store.put("old", cbot::job_record{"reminder", cbot::json::raw_json{R"({"chat":1,"text":"overdue"})"}, 1}));
+    loop.run(store.put("alien", cbot::job_record{"nobody::knows", cbot::json::raw_json{"{}"}, 1}));
+    loop.run(j.start(owner, store));
     loop.run(cbot::sleep(30ms));
     expect(got == std::vector<std::string>{"overdue"}, "a job overdue while stopped runs at start");
-    expect(!loop.run(kv.get("job:old")), "done job removed");
-    expect(loop.run(kv.get("job:alien")).has_value(), "job of an unknown type is kept");
+    expect(!loop.run(store.get("old")), "done job removed");
+    expect(loop.run(store.get("alien")).has_value(), "job of an unknown type is kept");
 
     auto id = loop.run(j.after(1s, reminder{1, "tea"}));
-    expect(id.size() == 16 && loop.run(kv.get("job:" + id)).has_value(), "after() stores job:<16 hex>");
+    expect(id.size() == 16 && loop.run(store.get(id)).has_value(), "after() stores the job under a 16-hex id");
     auto never = loop.run(j.after(1s, reminder{1, "never"}));
     expect(loop.run(j.cancel(never)), "cancel -> true");
     expect(!loop.run(j.cancel(never)), "second cancel -> false");
     loop.run(cbot::sleep(1300ms));
-    expect(got.size() == 2 && got[1] == "tea" && !loop.run(kv.get("job:" + id)), "after(1s) runs once, then removed");
+    expect(got.size() == 2 && got[1] == "tea" && !loop.run(store.get(id)), "after(1s) runs once, then removed");
 
     auto bad = loop.run(j.after(0s, boom{1}));
     loop.run(cbot::sleep(30ms));
-    expect(!loop.run(kv.get("job:" + bad)), "a throwing job is logged and removed");
+    expect(!loop.run(store.get(bad)), "a throwing job is logged and removed");
 
     // a restart: another jobs_t over the same storage picks up what is pending
-    loop.run(kv.set("job:pending", R"({"type":"reminder","payload":{"chat":1,"text":"restart"},"run_at":1})"));
+    loop.run(store.put("pending", cbot::job_record{"reminder", cbot::json::raw_json{R"({"chat":1,"text":"restart"})"}, 1}));
     cbot::jobs_t again;
     again.on<reminder>([&](job_owner_t&, reminder r) -> task<> {
       got.push_back("again:" + r.text);
       co_return;
     });
-    loop.run(again.start(owner, b.db()));
+    loop.run(again.start(owner, store));
     loop.run(cbot::sleep(30ms));
     expect(got.back() == "again:restart", "pending job survives a restart");
   }

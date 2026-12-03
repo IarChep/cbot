@@ -9,7 +9,6 @@ import cbot.storage.records;
 import cbot.storage.sql_records;
 import cbot.storage.database;
 import cbot.storage.providers.postgres;
-import cbot.storage.open;
 import cbot.testing;
 import cbot.storage.roles;
 import cbot.storage.collection;
@@ -18,64 +17,33 @@ import cbot.testing.kv;
 using namespace cbot;
 using storage::sql_value;
 
-struct counter {
-  int n = 0;
-};
-
-cbot::task<void> kv_suite(storage::kv_store& kv) {
-  co_await kv.set("a", "1");
-  expect(co_await kv.get("a") == "1", "kv get");
-  co_await kv.set("a", "2");
-  expect(co_await kv.get("a") == "2", "kv overwrite");
-  expect(co_await kv.remove("a"), "kv remove existing");
-  expect(!(co_await kv.remove("a")), "kv remove missing");
-  co_await kv.set("u:2", "{}");
-  co_await kv.set("u:1", "{}");
-  co_await kv.set("u_x", "{}");  // LIKE wildcards in keys must not match the prefix "u:"
-  auto u = co_await kv.scan("u:");
-  expect(u.size() == 2 && u[0].first == "u:1" && u[1].first == "u:2", "kv scan prefix, sorted");
-  storage::database typed(std::shared_ptr<storage::kv_store>(std::shared_ptr<void>(), &kv));
-  co_await typed.set("c", counter{3});
-  expect((co_await typed.get<counter>("c"))->n == 3, "kv typed");
-}
-
-cbot::task<void> sql_suite(storage::sql_database& db) {
-  co_await db.query("DROP TABLE IF EXISTS t");
-  co_await db.query("CREATE TABLE t(a BIGINT, b TEXT, c DOUBLE PRECISION)");
-  auto ins = co_await db.query("INSERT INTO t VALUES(?, ?, ?)", {std::int64_t{1}, std::string("x ? y"), 2.5});
-  expect(ins.affected == 1, "insert affected");
-  auto r = co_await db.query("SELECT a, b, c FROM t WHERE b = '? literal' OR a = ?", {std::int64_t{1}});
+// SQL through the facade of a postgres role: typed values, `?` inside quotes, NULL, transactions.
+cbot::task<void> sql_suite(storage::database& db) {
+  co_await db.exec("DROP TABLE IF EXISTS t");
+  co_await db.exec("CREATE TABLE t(a BIGINT, b TEXT, c DOUBLE PRECISION)");
+  auto ins = co_await db.exec("INSERT INTO t VALUES(?, ?, ?)", 1, "x ? y", 2.5);
+  expect(ins == 1, "insert affected");
+  std::vector<sql_value> one{std::int64_t{1}};
+  auto r = co_await db.run("SELECT a, b, c FROM t WHERE b = '? literal' OR a = ?", std::move(one));
   expect(r.columns == std::vector<std::string>{"a", "b", "c"}, "columns");
   expect(r.rows.size() == 1 && r.rows[0][0] == sql_value{std::int64_t{1}} && r.rows[0][1] == sql_value{std::string("x ? y")} &&
              r.rows[0][2] == sql_value{2.5},
          "typed row values; ? inside quotes is not a placeholder");
-  co_await db.query("INSERT INTO t VALUES(2, NULL, NULL)");
-  auto n = co_await db.query("SELECT b FROM t WHERE a = 2");
-  expect(std::holds_alternative<std::monostate>(n.rows[0][0]), "NULL");
-
-  try {
-    co_await db.transaction([](storage::sql_database& tx) -> cbot::task<void> {
-      co_await tx.query("INSERT INTO t VALUES(3, 'z', 0)");
-      throw std::runtime_error("abort");
-    });
-  } catch (const std::runtime_error&) {
-  }
-  auto cnt = co_await db.query("SELECT count(*) FROM t");
-  expect(cnt.rows[0][0] == sql_value{std::int64_t{2}}, "rollback");
-
-  co_await db.transaction([](storage::sql_database& tx) -> cbot::task<void> {
-    co_await tx.query("INSERT INTO t VALUES(4, 'w', 1)");
-  });
-  cnt = co_await db.query("SELECT count(*) FROM t");
-  expect(cnt.rows[0][0] == sql_value{std::int64_t{3}}, "commit");
-
+  co_await db.exec("INSERT INTO t VALUES(2, NULL, NULL)");
+  auto n = co_await db.run("SELECT b FROM t WHERE a = 2");
+  expect(std::holds_alternative<std::monostate>(n.rows.at(0).at(0)), "NULL");
   bool threw = false;
   try {
-    co_await db.query("SELEC 1");
+    co_await db.exec("SELEC 1");
   } catch (const storage_error&) {
     threw = true;
   }
   expect(threw, "syntax error -> storage_error");
+  // a LIKE wildcard in a key does not match the prefix
+  co_await db.set("u:1", 1);
+  co_await db.set("u_x", 2);
+  auto u = co_await db.scan<int>("u:");
+  expect(u.size() == 1 && u[0].first == "u:1", "kv scan: '_' in a key is no wildcard");
 }
 
 int run(const std::string& cmd) { return std::system(cmd.c_str()); }
@@ -87,54 +55,6 @@ constexpr bool own_socket_dir = false;
 constexpr std::string_view null_dev = "/dev/null";
 constexpr bool own_socket_dir = true;  // the distro's /run/postgresql belongs to the system server
 #endif
-
-// Native driver (plan 4c, task 7): a pool, pipeline mode, a server restart, a stopped statement.
-cbot::task<void> native_suite(std::string conninfo, std::string dir) {
-  using namespace std::chrono_literals;
-  auto db = co_await storage::open_postgres(conninfo, 4);
-  {  // four connections: four pg_sleep(0.2) at once take ~0.2 s, not 0.8
-    auto t0 = cbot::now();
-    std::vector<task<storage::sql_result>> four;
-    for (int i = 0; i < 4; ++i) four.push_back(db->query("SELECT pg_sleep(0.2)"));
-    co_await cbot::when_all(std::move(four));
-    auto took = cbot::now() - t0;
-    expect(took < 500ms, std::format("pool=4: 4 statements in parallel ({} ms)",
-                                     std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
-  }
-  {  // a pipeline of 100: one result per statement
-    co_await db->query("DROP TABLE IF EXISTS pl");
-    co_await db->query("CREATE TABLE pl(a BIGINT)");
-    std::vector<storage::sql_statement> st;
-    for (int i = 0; i < 100; ++i) st.push_back({"INSERT INTO pl VALUES(?)", {std::int64_t{i}}});
-    auto r = co_await db->pipeline(std::move(st));
-    auto cnt = co_await db->query("SELECT count(*) FROM pl");
-    expect(r.size() == 100 && cnt.rows[0][0] == sql_value{std::int64_t{100}}, "pipeline: 100 statements, 100 results");
-  }
-  {  // Review Focus 2: a statement stopped half-way; the next one on the pool works
-    co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
-      for (int i = 0; i < 4; ++i)
-        sc.spawn([](storage::sql_store& d) -> task<void> { co_await d.query("SELECT pg_sleep(5)"); }(*db));
-      co_await cbot::sleep(100ms);
-      sc.request_stop();
-    }));
-    auto t0 = cbot::now();
-    auto one = co_await db->query("SELECT 1");
-    expect(one.rows.size() == 1 && cbot::now() - t0 < 2s, "a stopped statement: the next one runs at once");
-  }
-  {  // Review Focus 1: the server restarts; a statement fails once, then the connection comes back
-    run(std::format("pg_ctl -D \"{}\" -m fast -w restart > {} 2>&1", dir, null_dev));
-    int failed = 0;
-    for (int i = 0; i < 4; ++i) {  // every connection of the pool saw the restart
-      try {
-        co_await db->query("SELECT 1");
-      } catch (const storage_error&) {
-        ++failed;
-      }
-    }
-    auto ok = co_await db->query("SELECT 2");
-    expect(ok.rows.size() == 1 && failed <= 4, std::format("restart: {} failed, then it works", failed));
-  }
-}
 
 struct pg_row {
   [[=cbot::key]] std::int64_t id = 0;
@@ -236,24 +156,28 @@ int main() {
   {
     cbot::event_loop loop;
     try {
-      auto db = loop.run(storage::open_postgres("host=127.0.0.1 port=54329 user=postgres dbname=postgres"));
-      loop.run(db->query("DROP TABLE IF EXISTS cbot_kv"));  // the cluster is reused between runs
-      db = loop.run(storage::open_postgres("host=127.0.0.1 port=54329 user=postgres dbname=postgres"));
-      loop.run(kv_suite(*db));
-      loop.run(check_kv(*db, "postgres"));
-      loop.run(check_store(*db, "postgres"));
-      expect(db->dialect() == storage::legacy_sql_kind::postgres, "postgres: dialect");
-      loop.run(sql_suite(*db));
-      loop.run(native_suite("host=127.0.0.1 port=54329 user=postgres dbname=postgres", dir));
+      {  // the facade over a postgres role (pool 1): KV in cbot_kv, transactions over KV and SQL
+        std::map<std::string, std::string> roles{{"default", "postgres://postgres@127.0.0.1:54329/postgres"}};
+        auto st = loop.run(storage::shard_storage::open(std::move(roles), {}));
+        loop.run(check_kv(st->db(), "postgres"));
+        loop.run(check_tx(st->db(), "postgres"));
+        loop.run(sql_suite(st->db()));
+      }
       loop.run(provider_suite(dir));
-      // the registry: postgres:// URL with ?pool (not passed on to libpq)
-      auto viaurl = loop.run(storage::open_storage("postgres://postgres@127.0.0.1:54329/postgres?pool=2"));
-      expect(loop.run(viaurl.query<int>("SELECT 7")).at(0) == 7, "open_storage(postgres://...?pool=2)");
+      {  // ?pool=2 is the engine's, not passed on to libpq
+        std::map<std::string, std::string> roles{{"default", "postgres://postgres@127.0.0.1:54329/postgres?pool=2"}};
+        auto st = loop.run(storage::shard_storage::open(std::move(roles), {}));
+        expect(loop.run(st->db().query<int>("SELECT 7")).at(0) == 7, "postgres://...?pool=2");
+      }
     } catch (const std::exception& e) {
       expect(false, std::format("unexpected: {}", e.what()));
     }
-    expect_throws<storage_error>([&] { loop.run(storage::open_postgres("host=127.0.0.1 port=1 user=x connect_timeout=2")); },
-                                 "connection failure -> storage_error");
+    expect_throws<storage_error>(
+        [&] {
+          std::map<std::string, std::string> roles{{"default", "postgres://x@127.0.0.1:1/x?connect_timeout=2"}};
+          (void)loop.run(storage::shard_storage::open(std::move(roles), {}));
+        },
+        "connection failure -> storage_error");
   }
 
   run(std::format("pg_ctl -D \"{}\" -m fast -w stop > {} 2>&1", dir, null_dev));

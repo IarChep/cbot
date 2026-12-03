@@ -1,21 +1,21 @@
 // Probe (storage plugin design): what a storage call costs in the library itself, without I/O.
 // One op = read an existing short key from an in-process map, the same work in every row:
 //   static      provider type known at compile time, coroutine member (1 frame per op + caller's)
-//   virtual     same provider behind a virtual interface (what kv_store does today)
+//   virtual     same provider behind a virtual interface (what the old kv_store did)
 //   virt&&      virtual, key passed by && (no extra move per layer)
 //   fntable     hand-made static table of function pointers (no virtual)
 //   variant     closed set of providers, std::visit per op
 //   ready       static provider whose hit completes without a coroutine frame (await_ready = true)
-//   chain7      static, but 7 nested coroutine frames per op (the depth of sql_store::get today)
-//   kv_store    today's memory store: make_memory_kv(1)->get(key)
-//   database    today's facade: database::get<std::string> (adds JSON parse)
+//   chain7      static, but 7 nested coroutine frames per op (the depth of the old sql_store::get)
+//   database    the facade over a "memory" role: database::get<std::string> (adds JSON parse)
 //   op_ready    prototype op<R> holding a ready value (plan task 1: the shape of storage results)
 //   op_task     prototype op<R> wrapping a task
 //   mem_space   the memory provider's space (plan task 9): a hit without a frame
 //   mem_any     the same through any_records (the config binding)
 //   bench_storage [iterations]   (default 5'000'000; prints ns per op)
 //   bench_storage --probe        op<R> under stop and exceptions; a mark found up the parent chain
-//   bench_storage --pg "<conninfo>" [n]   today's postgres: n incr + n get, us per op
+//   bench_storage --pg "<postgres:// URL>" [n]   the facade over a postgres role: n incr + n get, and
+//                                               n SELECT ? on the engine, us per op
 import std;
 import cbot.core;
 import cbot.storage;
@@ -199,10 +199,10 @@ task<void> run_all(long n, bool pick_other) {
   any_records va = pick_other ? any_records(other_records{}) : any_records(mem_records{});
   std::visit([](auto& p) { p.m[key] = value; }, va);
 
-  auto kv = storage::make_memory_kv(1);
-  co_await kv->set(key, value);
-  storage::database db(std::shared_ptr<storage::kv_store>(storage::make_memory_kv(1)));
-  co_await db.kv().set(key, value);
+  std::map<std::string, std::string> roles{{"default", "memory"}};
+  auto st_mem = co_await storage::shard_storage::open(std::move(roles), {});
+  auto& db = st_mem->db();
+  co_await db.set(key, std::string(value));
 
   std::vector<std::pair<std::string_view, double>> rows;
   auto row = [&](std::string_view name, double ns) { rows.emplace_back(name, ns); };
@@ -215,7 +215,6 @@ task<void> run_all(long n, bool pick_other) {
   row("op_task", co_await measure(n, [&] { return op_get_task(st, key); }));
   row("ready", co_await measure(n, [&] { return st.get_ready(key); }));
   row("chain7", co_await measure(n, [&] { return chain(st, key, 7); }));
-  row("kv_store", co_await measure(n, [&] { return kv->get(key); }));
   // database::get<T> parses JSON: compare as text to keep the checksum
   row("database", co_await measure(n, [&]() -> task<opt_str> {
     auto v = co_await db.get<std::string>(key);
@@ -338,27 +337,29 @@ task<void> probe() {
 
 // ---- --pg ----------------------------------------------------------------------------------
 
-task<void> pg_bench(std::string conninfo, long n) {
-  auto db = co_await storage::open_postgres(conninfo);
-  co_await db->set("bench:k", "\"v\"");
+task<void> pg_bench(std::string url, long n) {
+  std::map<std::string, std::string> roles{{"default", url}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  auto& db = st->db();
+  co_await db.set("bench:k", std::string("v"));
   auto t0 = std::chrono::steady_clock::now();
-  for (long i = 0; i < n; ++i) (void)co_await db->incr("bench:counter");
+  for (long i = 0; i < n; ++i) (void)co_await db.incr("bench:counter");
   auto t1 = std::chrono::steady_clock::now();
-  for (long i = 0; i < n; ++i) (void)co_await db->get("bench:k");
+  for (long i = 0; i < n; ++i) (void)co_await db.get<std::string>("bench:k");
   auto t2 = std::chrono::steady_clock::now();
   auto us = [&](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count() / double(n); };
   std::println("postgres incr {:.1f} us/op, get {:.1f} us/op ({} each)", us(t0, t1), us(t1, t2), n);
-  // the same statement through sql_store (old) and through the provider's engine (new)
+  // the same statement through the facade (config binding) and through the provider's engine
   auto t3 = std::chrono::steady_clock::now();
-  for (long i = 0; i < n; ++i) (void)co_await db->query("SELECT ?", {std::int64_t{i}});
+  for (long i = 0; i < n; ++i) (void)co_await db.run("SELECT ?", {std::int64_t{i}});
   auto t4 = std::chrono::steady_clock::now();
-  auto p = co_await storage::postgres_provider::open(storage::parse_url("postgres://postgres@127.0.0.1:54330/postgres"));
+  auto p = co_await storage::postgres_provider::open(storage::parse_url(url));
   storage::sql_engine<storage::postgres_provider> e(std::move(p), 1);
   (void)co_await e.query("SELECT 1");
   auto t5 = std::chrono::steady_clock::now();
   for (long i = 0; i < n; ++i) (void)co_await e.query("SELECT ?", {std::int64_t{i}});
   auto t6 = std::chrono::steady_clock::now();
-  std::println("postgres SELECT ?: sql_store {:.1f} us/op, engine {:.1f} us/op", us(t3, t4), us(t5, t6));
+  std::println("postgres SELECT ?: facade {:.1f} us/op, engine {:.1f} us/op", us(t3, t4), us(t5, t6));
 }
 
 }  // namespace

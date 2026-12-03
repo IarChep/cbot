@@ -66,11 +66,8 @@ cbot_add(cbot_lib
           src/storage/sql_records.cppm
           src/storage/roles.cppm
           src/storage/collection.cppm
-          src/storage/sql_store.cppm
           src/storage/database.cppm
-          src/storage/open.cppm
           src/storage/providers/memory.cppm
-          src/storage/providers/shard_sql.cppm
           src/storage/providers/redis.cppm
           src/bot/context.cppm
           src/bot/handler.cppm
@@ -113,10 +110,7 @@ cbot_add(cbot_lib
           src/storage/collection.cpp
           src/storage/providers/builtin.cpp
           src/storage/providers/redis.cpp
-          src/storage/sql_store.cpp
           src/storage/providers/memory.cpp
-          src/storage/providers/shard_sql.cpp
-          src/storage/open.cpp
           src/storage/database.cpp
           src/bot/context.cpp
           src/bot/router.cpp

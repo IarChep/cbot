@@ -2,7 +2,6 @@ export module cbot.storage.providers.postgres;
 import std;
 import cbot.core;
 import cbot.storage;
-export import cbot.storage.sql_store;
 
 export namespace cbot::storage {
 
@@ -66,11 +65,6 @@ struct postgres_provider {
   op<connection> connect();
   static task<postgres_provider> open(const url& u);
 };
-
-// sql_store over PostgreSQL (the KV of today; removed in plan task 17). `?` placeholders are
-// rewritten to $1, $2, ... (not inside quotes). conninfo: "host=... port=..." or a postgresql:// URL
-// (its ?pool=N is ours and is not passed on to libpq).
-task<std::shared_ptr<sql_store>> open_postgres(std::string conninfo, std::size_t pool = 1);
 
 // "?" -> "$n" outside '...' and "..." literals (exposed for tests).
 std::string to_dollar_params(std::string_view sql);

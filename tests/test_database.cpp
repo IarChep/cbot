@@ -1,13 +1,16 @@
+// The database facade over roles (storage spec 4.5, 5.1; plan task 17): typed KV in the role's kv
+// collection, SQL, transactions over KV and SQL, migrations; shard_storage: roles by name, one open
+// per distinct URL, an unknown role named with the configured ones.
 import std;
 import cbot.error;
 import cbot.core;
 import cbot.storage;
-import cbot.storage.providers.memory;
+import cbot.storage.sql;
+import cbot.storage.records;
+import cbot.storage.roles;
 import cbot.storage.database;
-import cbot.storage.providers.sqlite;
-import cbot.storage.open;
-import cbot.storage.providers.redis;
 import cbot.testing;
+import cbot.testing.kv;
 
 using namespace cbot;
 using namespace std::chrono_literals;
@@ -39,21 +42,37 @@ bool throws(cbot::event_loop& loop, cbot::task<T> t, std::string_view contains =
 
 int main() {
   cbot::event_loop loop;
-  auto store = loop.run(storage::open_sqlite(":memory:"));
-  database db(store, store);
+  std::map<std::string, std::string> roles{{"default", "sqlite::memory:"}, {"cache", "memory"}, {"persistent", "sqlite::memory:"}};
+  auto st = loop.run(storage::shard_storage::open(roles, {}));
+  auto& db = st->db();
+
+  // --- roles ---
+  expect(&st->db("persistent").role() == &db.role(), "one URL is opened once: two roles share it");
+  std::string unknown;
+  try {
+    (void)st->db("nope");
+  } catch (const storage_error& e) {
+    unknown = e.what();
+  }
+  expect(unknown.contains("'nope'") && unknown.contains("cache, default, persistent"),
+         "an unknown role names the configured ones: " + unknown);
 
   // --- KV ---
   loop.run(db.set("s", stats{3}));
   auto s = loop.run(db.get<stats>("s"));
   expect(s && s->n == 3, "kv: typed roundtrip");
   expect(!loop.run(db.get<stats>("missing")), "kv: missing -> nullopt");
-  loop.run(store->set("bad", "{oops"));
-  expect(throws<storage_error>(loop, db.get<stats>("bad"), "bad"), "kv: broken JSON -> storage_error naming the key");
+  auto* raw = loop.run(db.role().records({"cbot_kv"}));  // the facade's own space
+  (void)loop.run(raw->put("bad", "{oops"));
+  expect(throws<storage_error>(loop, [](database& d) -> task<void> { (void)co_await d.get<stats>("bad"); }(db), "bad"),
+         "kv: broken JSON -> storage_error naming the key");
   loop.run(db.set("p:2", stats{2}));
   loop.run(db.set("p:1", stats{1}));
   auto ps = loop.run(db.scan<stats>("p:"));
   expect(ps.size() == 2 && ps[0].first == "p:1" && ps[1].second.n == 2, "kv: scan sorted and typed");
-  expect(loop.run(db.incr("cnt", 5)) == 5, "kv: incr");
+  expect(loop.run([](database& d) -> task<std::int64_t> { co_return co_await d.incr("cnt", 5); }(db)) == 5, "kv: incr");
+  loop.run(check_kv(db, "sqlite"));
+  loop.run(check_kv(st->db("cache"), "memory"));
 
   // --- SQL ---
   loop.run(db.exec("CREATE TABLE users(id INTEGER, name TEXT, age INTEGER, note TEXT)"));
@@ -71,7 +90,8 @@ int main() {
   expect(throws<storage_error>(loop, db.query<int>("SELECT name FROM users"), "name"), "wrong type -> storage_error");
   expect_throws<std::invalid_argument>([&] { (void)db.insert("users; drop", user_row{}); }, "insert: bad table name");
 
-  // --- tx ---
+  // --- tx: KV and SQL together; the outer database waits, then fails ---
+  loop.run(check_tx(db, "sqlite"));
   bool threw = false;
   try {
     loop.run(db.tx([](database& tx) -> cbot::task<void> {
@@ -82,29 +102,30 @@ int main() {
     threw = true;
   }
   expect(threw && loop.run(db.one<std::int64_t>("SELECT count(*) FROM users")) == 1, "tx: rollback, exception propagates");
-
-  // Review Focus 1: the outer database inside tx waits for the transaction, then fails clearly;
-  // the `tx` argument's KV and SQL roll back together
-  store->busy_timeout = 50ms;
-  std::string what;
-  try {
-    loop.run(db.tx([&](database& tx) -> cbot::task<void> {
-      try {
-        co_await db.get<int>("k");
-      } catch (const storage_error& e) {
-        what = e.what();
-      }
-      co_await tx.set("k", 1);
-      expect(co_await tx.get<int>("k") == 1, "tx: kv visible inside");
-      co_await tx.exec("INSERT INTO users(id, name, age) VALUES(3, 'Cy', 7)");
-      throw std::runtime_error("undo both");
-    }));
-  } catch (const std::runtime_error&) {
+  expect(throws<storage_error>(loop, db.tx([](database& tx) -> task<void> { co_await tx.tx([](database&) -> task<void> { co_return; }); }),
+                               "nested"),
+         "tx: a nested transaction is refused");
+  {  // a role with records of its provider's own: KV is not part of its transactions, and says so
+    auto& mem = st->db("cache");
+    expect(mem.has_sql(), "memory: SQL in a temporary SQLite file");
+    std::string why;
+    try {
+      loop.run(mem.tx([](database& tx) -> task<void> { co_await tx.set("k", 1); }));
+    } catch (const storage_error& e) {
+      why = e.what();
+    }
+    expect(why.contains("outside the transaction"), "memory: KV inside db.tx -> storage_error (unsupported): " + why);
   }
-  store->busy_timeout = 30s;
-  expect(what.contains("tx"), "outer db inside tx -> storage_error mentioning tx: " + what);
-  expect(!loop.run(db.get<int>("k")) && loop.run(db.one<std::int64_t>("SELECT count(*) FROM users")) == 1,
-         "tx: kv and sql rolled back together");
+
+  // --- batches: the mode written in the call ---
+  {
+    std::vector<storage::sql_statement> two{{"INSERT INTO users(id, name, age) VALUES(7, 'x', 1)", {}},
+                                            {"INSERT INTO no_such(id) VALUES(1)", {}}};
+    auto r = loop.run(db.pipeline(storage::batch_mode::independent, std::move(two)));
+    expect(r.size() == 2 && r[0] && !r[1] && r[1].error().code() == storage_errc::invalid,
+           "pipeline(independent): one result per statement, a failure does not undo the others");
+    expect(loop.run(db.one<std::int64_t>("SELECT count(*) FROM users WHERE id = 7")) == 1, "pipeline(independent): the first stays");
+  }
 
   // --- migrations ---
   loop.run(db.migrate({"CREATE TABLE a(x)"}));
@@ -115,60 +136,23 @@ int main() {
   expect(loop.run(db.one<std::int64_t>("SELECT version FROM cbot_schema")) == 2, "migrate: version stored");
   expect(throws<storage_error>(loop, db.migrate({}), "version"), "migrate: removed steps -> storage_error");
 
-  // --- KV-only storage ---
-  database mem(storage::make_memory_kv());
-  expect(!mem.has_sql(), "memory: no SQL");
-  expect(throws<storage_error>(loop, mem.query<int>("SELECT 1"), "SQL needs sqlite or postgres"),
-         "memory: SQL -> storage_error");
-  loop.run(mem.set("m", stats{4}));
-  expect(loop.run(mem.get<stats>("m"))->n == 4, "memory: KV works");
-  {  // typed versions and batches
-    auto v = loop.run(mem.get_versioned<stats>("m"));
-    expect(v && v->value.n == 4 && v->version > 0, "get_versioned<T>");
-    expect(loop.run(mem.compare_and_set("m", v->version, stats{5})) && !loop.run(mem.compare_and_set("m", v->version, stats{6})),
-           "compare_and_set<T>: once per version");
-    auto many = loop.run(mem.get_many<stats>({"m", "nope"}));
-    expect(many.size() == 2 && many[0]->n == 5 && !many[1], "get_many<T>");
-  }
-
-  // --- open_storage(url) ---
-  auto opened = loop.run(storage::open_storage("memory"));
-  expect(opened.has_sql(), "open_storage(memory): SQLite :memory: when SQLite is built in");
-  expect(loop.run(opened.incr("x")) == 1, "open_storage(memory): KV works");
+  // --- opening ---
   auto file = std::filesystem::temp_directory_path() / "cbot_open_test.db";
   std::filesystem::remove(file);
   {
-    auto f = loop.run(storage::open_storage("sqlite:" + file.string()));
-    expect(std::filesystem::exists(file), "open_storage(sqlite:<path>) creates the file");
+    std::map<std::string, std::string> one{{"default", "sqlite:" + file.string()}};
+    auto f = loop.run(storage::shard_storage::open(one, {}));
+    expect(std::filesystem::exists(file), "sqlite:<path> creates the file");
   }
   for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
   std::string err;
   try {
-    loop.run(storage::open_storage("nosuchdb://user:secret@h/db"));
+    std::map<std::string, std::string> bad{{"default", "nosuchdb://user:secret@h/db"}};
+    loop.run(storage::shard_storage::open(bad, {}));
   } catch (const config_error& e) {
     err = e.what();
   }
   expect(err.contains("memory") && err.contains("sqlite") && err.contains("nosuchdb") && !err.contains("secret"),
          "unknown scheme -> config_error listing the schemes, without the URL's password: " + err);
-
-  // --- provider contract (spec E.1): URLs, the scheme registry, capabilities ---
-  int opened_custom = 0;
-  storage::register_scheme("mydb", [&](const storage::url& x) -> task<storage::provider> {
-    opened_custom += x.host == "here";
-    co_return storage::provider{.kv = storage::make_memory_kv(1)};
-  });
-  auto custom = loop.run(storage::open_storage("mydb://here"));
-  expect(opened_custom == 1 && !custom.has_sql() && loop.run(custom.incr("k")) == 1, "register_scheme: a custom provider");
-  expect(std::ranges::contains(storage::storage_schemes(), std::string("mydb")) &&
-             std::ranges::contains(storage::storage_schemes(), std::string("redis")),
-         "storage_schemes: built-in and custom");
-  expect_throws<std::logic_error>([] { storage::register_scheme("mydb", {}); }, "register_scheme: a scheme twice");
-  expect((custom.kv().capabilities() & std::uint32_t(storage::capability::ttl)) != 0, "memory KV: capability ttl");
-  auto r = storage::parse_redis_url("redis://:pw@h:7000/2?prefix=b:");
-  expect(r.host == "h" && r.port == 7000 && r.password == "pw" && r.db == 2 && r.prefix == "b:", "parse_redis_url: full");
-  auto r2 = storage::parse_redis_url("redis://h");
-  expect(r2.host == "h" && r2.port == 6379 && r2.password.empty() && r2.db == 0 && r2.prefix.empty(),
-         "parse_redis_url: defaults");
-  expect_throws<config_error>([] { storage::parse_redis_url("redis://h:port"); }, "parse_redis_url: bad port");
   return finish();
 }

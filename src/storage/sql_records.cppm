@@ -240,52 +240,57 @@ class sql_table {
   std::shared_ptr<const table_statements> st_;
 };
 
+// A record space over one SQL table of record statements (key, value text, expires_at, version), on
+// an engine E: sql_engine<P>, or tx_engine for the statements of an open transaction.
+template <class E>
+class sql_space {
+ public:
+  sql_space(E& e, std::shared_ptr<const table_statements> st) noexcept : t_(e, std::move(st)) {}
+
+  op<std::optional<record>> get(std::string key, record_opts) { return do_get(std::move(key)); }
+  op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts) {
+    return t_.put(std::move(key), one(std::move(value)), ttl);
+  }
+  op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts) {
+    return t_.create(std::move(key), one(std::move(value)), ttl);
+  }
+  op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl, record_opts) {
+    return t_.replace(std::move(key), one(std::move(value)), expected, ttl);
+  }
+  op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts) {
+    return t_.remove(std::move(key), expected);
+  }
+  op<std::int64_t> add(std::string key, std::int64_t delta, record_opts) { return t_.add(std::move(key), delta); }
+  op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts) { return do_scan(std::move(prefix)); }
+
+ private:
+  static std::vector<sql_value> one(std::string v) {
+    std::vector<sql_value> out;
+    out.emplace_back(std::move(v));
+    return out;
+  }
+  task<std::optional<record>> do_get(std::string key) {
+    auto r = co_await t_.get(std::move(key));
+    if (!r) co_return std::nullopt;
+    co_return record{std::get<std::string>(r->values[0]), r->version};
+  }
+  task<std::vector<std::pair<std::string, record>>> do_scan(std::string prefix) {
+    auto rows = co_await t_.scan(std::move(prefix));
+    std::vector<std::pair<std::string, record>> out;
+    out.reserve(rows.size());
+    for (auto& [k, r] : rows) out.emplace_back(std::move(k), record{std::get<std::string>(r.values[0]), r.version});
+    co_return out;
+  }
+  sql_table<E> t_;
+};
+
 // Records over SQL: a records_provider for any sql_provider.
 template <sql_provider P>
 class sql_records {
  public:
   static constexpr capabilities caps{.ttl = true, .cas = true, .atomic_batch = true};
 
-  class space {
-   public:
-    space(sql_engine<P>& e, std::shared_ptr<const table_statements> st) noexcept : t_(e, std::move(st)) {}
-
-    op<std::optional<record>> get(std::string key, record_opts) { return do_get(std::move(key)); }
-    op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts) {
-      return t_.put(std::move(key), one(std::move(value)), ttl);
-    }
-    op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts) {
-      return t_.create(std::move(key), one(std::move(value)), ttl);
-    }
-    op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl, record_opts) {
-      return t_.replace(std::move(key), one(std::move(value)), expected, ttl);
-    }
-    op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts) {
-      return t_.remove(std::move(key), expected);
-    }
-    op<std::int64_t> add(std::string key, std::int64_t delta, record_opts) { return t_.add(std::move(key), delta); }
-    op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts) { return do_scan(std::move(prefix)); }
-
-   private:
-    static std::vector<sql_value> one(std::string v) {
-      std::vector<sql_value> out;
-      out.emplace_back(std::move(v));
-      return out;
-    }
-    task<std::optional<record>> do_get(std::string key) {
-      auto r = co_await t_.get(std::move(key));
-      if (!r) co_return std::nullopt;
-      co_return record{std::get<std::string>(r->values[0]), r->version};
-    }
-    task<std::vector<std::pair<std::string, record>>> do_scan(std::string prefix) {
-      auto rows = co_await t_.scan(std::move(prefix));
-      std::vector<std::pair<std::string, record>> out;
-      out.reserve(rows.size());
-      for (auto& [k, r] : rows) out.emplace_back(std::move(k), record{std::get<std::string>(r.values[0]), r.version});
-      co_return out;
-    }
-    sql_table<sql_engine<P>> t_;
-  };
+  using space = sql_space<sql_engine<P>>;
 
   explicit sql_records(sql_engine<P>& e) noexcept : e_(&e) {}
   sql_records(const sql_records&) = delete;

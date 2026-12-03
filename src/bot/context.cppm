@@ -6,6 +6,7 @@ import cbot.core;
 import cbot.tg.api;
 import cbot.storage;
 export import cbot.storage.database;
+export import cbot.storage.collection;
 export import cbot.bot.i18n;
 export import cbot.bot.jobs;
 export import cbot.button;  // typed button data (ask<T>, keyboard::button)
@@ -19,6 +20,12 @@ concept enumeration = std::is_enum_v<E>;
 class context;
 namespace detail {
 struct context_access;
+
+// The FSM record of one (chat, user): a state and a data struct.
+struct fsm_record {
+  std::string state;
+  json::raw_json data;
+};
 
 template <class P>
 struct member_of;
@@ -119,6 +126,20 @@ inline constexpr auto between = [](auto lo, auto hi) {
 };
 inline constexpr auto not_empty = [] { return [](const auto& v) { return !v.empty(); }; };
 
+// The library's own data on one shard (storage spec 5.1): collections, each overridable in the
+// config ("collections": role, table or key prefix, TTL, schema) or replaced by a type of the
+// user's with [[=cbot::collection_impl("fsm")]].
+struct bot_data {
+  storage::collection<std::pair<std::int64_t, std::int64_t>, detail::fsm_record>* fsm = nullptr;  // (chat, user)
+  storage::collection<std::pair<std::string, std::int64_t>, json::raw_json>* user_data = nullptr;  // (type, user)
+  storage::collection<std::pair<std::string, std::int64_t>, json::raw_json>* chat_data = nullptr;  // (type, chat)
+  storage::collection<std::string, std::string>* buttons = nullptr;  // stored button data (spec D.5)
+  job_store* jobs = nullptr;                                         // persistent jobs
+};
+// Opens them on the calling shard: fsm expires after `dialog_timeout` (0: never), buttons after 30
+// days, unless the config's collections say otherwise.
+task<bot_data> open_bot_data(storage::collections& cols, std::chrono::seconds dialog_timeout);
+
 // The part of cbot::bot that handlers reach through c.bot(): the class bot itself lives in module
 // cbot.app, which depends on this one.
 class bot_base {
@@ -128,7 +149,8 @@ class bot_base {
   std::string cancel_command = "cancel";  // ends a dialog (ask) and the FSM state; "" = none
 
   tg::api& api();                // the calling shard's
-  storage::database& db();       // the calling shard's; after start
+  storage::database& db();       // the calling shard's default role; after start
+  bot_data& data();              // the calling shard's library collections; after start
   const tg::user& me() const;    // after start
 
  protected:
@@ -136,17 +158,22 @@ class bot_base {
   ~bot_base() = default;
   std::vector<tg::api*> api_;           // per shard, set while the bot runs
   std::vector<storage::database*> db_;  // per shard
+  std::vector<bot_data*> data_;         // per shard
   std::shared_ptr<const tg::user> me_;
 };
+
 
 // Everything a context reaches; owned by bot / fake_bot.
 struct services {
   tg::api& api;
-  storage::database* db = nullptr;
+  storage::database* db = nullptr;            // the default role's
+  storage::shard_storage* storage = nullptr;  // every role: c.db("cache")
+  bot_data* data = nullptr;                   // fsm, user and chat data, buttons, jobs
   i18n* texts = nullptr;                      // nullptr = built-in texts only
   jobs_t* jobs = nullptr;
   bot_base* owner = nullptr;
-  std::chrono::seconds dialog_timeout{600};   // ask() and FSM states; 0 = forever
+  std::chrono::seconds dialog_timeout{600};   // ask(); 0 = forever. The FSM's TTL is set when storage opens
+                                              // (config dialog_timeout_s, or collections.fsm.ttl_s)
   std::string cancel_command = "cancel";      // ends a running ask(); "" = only other commands do
   void* modules = nullptr;                    // this shard's module instances (cbot::app), for the router
   std::chrono::milliseconds handler_timeout{60'000};  // active time of one handler; 0 = no limit
@@ -157,14 +184,15 @@ using markup = std::variant<std::monostate, tg::inline_keyboard_markup, tg::repl
                             tg::reply_keyboard_remove, tg::force_reply>;
 
 // Writes the records of a keyboard's buttons whose data did not fit (spec D.5) and marks it ready
-// to send; context::reply/quote/edit do it themselves. For keyboards sent another way (jobs, api()).
-task<void> store_buttons(storage::database& db, const tg::keyboard& kb);
+// to send; context::reply/quote/edit do it themselves. For keyboards sent another way (jobs, api()):
+// store_buttons(b.data(), kb).
+task<void> store_buttons(bot_data& data, const tg::keyboard& kb);
 
 // Escapes & < > for parse_mode "HTML": c.reply("<b>" + html(name) + "</b>").
 std::string html(std::string_view text);
 
 // Conversation state per (chat, user): a current state (any enum value) and a data struct, stored
-// as one KV record "fsm:<chat>:<user>" that expires after services::dialog_timeout. The record is
+// as one record of the collection "fsm" that expires after services::dialog_timeout. The record is
 // read at most once per update; every change is one write.
 class fsm {
  public:
@@ -226,6 +254,9 @@ class context {
 
   tg::api& api() noexcept { return s_->api; }
   storage::database& db() pre(s_->db != nullptr);  // the bot (or fake_bot) has storage
+  // A storage role by name ("cache", "persistent", or one of the config's); an unknown one throws
+  // storage_error (invalid) naming the configured roles.
+  storage::database& db(std::string_view role);
   bot_base& bot();             // throws cbot::error outside a running bot
   fsm state() { return fsm(*this); }
   services& env() noexcept { return *s_; }
@@ -293,22 +324,22 @@ class context {
     return std::vformat(k.text, std::make_format_args(args...));
   }
 
-  // Per-user / per-chat data: KV "user:<id>:<qualified T>" / "chat:<id>:<qualified T>".
+  // Per-user / per-chat data: collections "user_data" / "chat_data", key (qualified T, id).
   template <json::serializable T>
   task<T> user_data() {
-    co_return (co_await db().get<T>(data_key<T>("user", user().id), {.shard_hint = user().id})).value_or(T{});
+    co_return data_of<T>(co_await own_data().user_data->get({type_key<T>(), user().id}));
   }
   template <json::serializable T>
   task<void> set_user_data(const T& v) {
-    return db().set(data_key<T>("user", user().id), v, {}, {.shard_hint = user().id});
+    (void)co_await own_data().user_data->put({type_key<T>(), user().id}, json::raw_json{json::serialize(v)});
   }
   template <json::serializable T>
   task<T> chat_data() {
-    co_return (co_await db().get<T>(data_key<T>("chat", chat_id()), {.shard_hint = chat_id()})).value_or(T{});
+    co_return data_of<T>(co_await own_data().chat_data->get({type_key<T>(), chat_id()}));
   }
   template <json::serializable T>
   task<void> set_chat_data(const T& v) {
-    return db().set(data_key<T>("chat", chat_id()), v, {}, {.shard_hint = chat_id()});
+    (void)co_await own_data().chat_data->put({type_key<T>(), chat_id()}, json::raw_json{json::serialize(v)});
   }
 
   // Values passed from middleware to handlers, one per type.
@@ -332,10 +363,6 @@ class context {
  private:
   friend class fsm;
   friend struct detail::context_access;  // router and dispatcher internals
-  struct fsm_record {
-    std::string state;
-    json::raw_json data;
-  };
 
   // Router: parses "/cmd@bot args" once per update.
   void parse_command(std::string_view bot_username);
@@ -343,13 +370,20 @@ class context {
   void replace_update(tg::update u, std::string raw);
   const i18n& texts() const;
   std::string_view language() const noexcept;
-  std::string fsm_key() const;
+  bot_data& own_data();  // throws cbot::error without storage
   template <class T>
-  static std::string data_key(std::string_view scope, std::int64_t id) {
+  static std::string type_key() {
     if constexpr (std::is_class_v<T> || std::is_enum_v<T>)
-      return std::format("{}:{}:{}", scope, id, json::qualified_name<T>());
+      return std::string(json::qualified_name<T>());
     else
-      return std::format("{}:{}:{}", scope, id, typeid(T).name());
+      return typeid(T).name();
+  }
+  template <class T>
+  static T data_of(const std::optional<json::raw_json>& r) {
+    if (!r) return T{};
+    auto v = json::parse<T>(r->text);
+    if (!v) throw storage_error(storage_errc::invalid, std::format("{} data: {}", type_key<T>(), v.error()));
+    return std::move(*v);
   }
 
   template <class T>
@@ -361,7 +395,7 @@ class context {
   update_info info_;
   std::string command_, args_;
   bool answered_ = false;
-  std::optional<fsm_record> fsm_;  // loaded once per update
+  std::optional<detail::fsm_record> fsm_;  // loaded once per update
   std::unordered_map<std::type_index, std::any> data_;
   dialog_hooks* dialog_ = nullptr;
 };

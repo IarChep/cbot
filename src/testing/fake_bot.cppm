@@ -30,6 +30,7 @@ std::size_t test_threads();
 
 struct fake_bot_options {
   std::size_t threads = test_threads();
+  std::chrono::seconds dialog_timeout{600};  // ask(), and the FSM's TTL (fixed when storage opens, as in cbot::bot)
 };
 
 // Router + services over a fake Bot API transport and in-memory storage. One thread: its own event
@@ -48,6 +49,8 @@ class fake_bot {
   // Shard 0's services and storage (the only ones with one thread); configure() changes all.
   cbot::services& env();
   storage::database& db();
+  cbot::bot_data& data();             // the library's collections (fsm, user_data, buttons, jobs, ...)
+  storage::shard_storage& storage();  // every role
   void configure(std::function<void(cbot::services&)> f);
   // Runs f(i, services) on every shard i, in its thread, and waits for all (module sets: made,
   // started and stopped where they live).

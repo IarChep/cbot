@@ -110,7 +110,7 @@ int main() {
     co_await c.set_chat_data(profile{"room", 1});
     expect((co_await c.chat_data<profile>()).nick == "room", "chat_data roundtrip");
   });
-  expect(bot.run(bot.db().get<profile>("user:3:profile", {.shard_hint = 3})).has_value(), "user data key = user:<id>:<qualified T>");
+  expect(bot.run(bot.data().user_data->get({"profile", 3})).has_value(), "user data: collection user_data, key (qualified T, user id)");
 
   // texts
   bot.language("ru");

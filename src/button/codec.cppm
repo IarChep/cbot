@@ -148,21 +148,21 @@ decoded_button<T> decode_button(std::string_view data, alphabet a = button_alpha
 
 // ---- data stored on the server (spec D.5) -------------------------------------------------------
 //
-// A value too long for callback_data goes to the KV store under a random 96-bit key; the button
+// A value too long for callback_data goes to the collection "buttons" under a random 96-bit key; the button
 // carries id 0 and the key. The record is "<id>.<check>.<bounded part hex>.<tail bits>.<tail hex>".
 
 inline constexpr std::chrono::seconds button_store_ttl = std::chrono::days(30);
 
 struct stored_button {
   std::string data;    // callback_data: id 0 + key
-  std::string key;     // KV key "btn:<key hex>"
-  std::string record;  // KV value
+  std::string key;     // key in the collection "buttons": the key in hex
+  std::string record;  // the stored value
 };
 
 namespace button_detail {
 inline constexpr std::uint64_t key_space_bits = 96;
 
-inline std::string key_name(const cbot::detail::big& k) { return "btn:" + k.to_hex(); }
+inline std::string key_name(const cbot::detail::big& k) { return k.to_hex(); }
 
 template <class T>
 consteval bool is_inline_only() {
