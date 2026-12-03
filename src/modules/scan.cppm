@@ -9,6 +9,7 @@ import std;
 export import cbot.modules.rules;
 import cbot.storage;
 import cbot.storage.roles;
+import cbot.storage.collection;
 
 export namespace cbot {
 
@@ -183,6 +184,51 @@ void register_providers() {
     static_assert(cbot::storage::storage_provider_type<typename[:p:]>,
                   "[[=cbot::storage_provider]]: the type is not a provider (static task<P> open(const url&) and a sql or records facet)");
     cbot::storage::register_provider<typename[:p:]>(std::string(detail::provider_scheme_of(p)));
+  }
+}
+
+}  // namespace cbot::modules
+
+// ---- collection implementations found by the scan: [[=cbot::collection_impl("name")]] ----
+
+namespace cbot::modules::detail {
+
+consteval std::string_view impl_name_of(std::meta::info cls) {
+  auto a = std::meta::annotations_of_with_type(cls, ^^cbot::collection_impl_t);
+  return a.empty() ? std::string_view() : std::string_view(std::meta::extract<cbot::collection_impl_t>(a[0]).name);
+}
+consteval void collect_impls(std::meta::info ns, std::vector<std::meta::info>& out) {
+  for (auto m : std::meta::members_of(ns, std::meta::access_context::unchecked())) {
+    if (std::meta::is_namespace(m) && !std::meta::is_namespace_alias(m))
+      collect_impls(m, out);
+    else if (std::meta::is_type(m) && std::meta::is_class_type(m) && !impl_name_of(m).empty())
+      out.push_back(m);
+  }
+}
+template <auto... Roots>
+consteval std::vector<std::meta::info> impls_of() {
+  std::vector<std::meta::info> out;
+  auto take = [&](auto root) {
+    if constexpr (std::same_as<decltype(root), std::meta::info>) {
+      if (root != ^^:: && std::meta::is_namespace(root)) collect_impls(root, out);
+    }
+  };
+  (take(Roots), ...);
+  return out;
+}
+
+}  // namespace cbot::modules::detail
+
+export namespace cbot::modules {
+
+// Registers every collection implementation the scan finds (cbot::app does this at construction).
+template <auto... Roots>
+void register_collection_impls() {
+  template for (constexpr auto c : std::define_static_array(detail::impls_of<Roots...>())) {
+    static_assert(cbot::storage::collection_impl_type<typename[:c:]>,
+                  "[[=cbot::collection_impl]]: needs key_type, value_type, a constructor from storage::role_handle& and "
+                  "get/put/create/replace/remove");
+    cbot::storage::register_collection_impl<typename[:c:]>(std::string(detail::impl_name_of(c)));
   }
 }
 

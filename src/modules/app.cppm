@@ -45,6 +45,7 @@ class app : public bot {
  private:
   void install() {
     modules::register_providers<Roots...>();  // storage providers found by the scan (spec 2)
+    modules::register_collection_impls<Roots...>();  // and users' collection implementations
     use_modules(&modules::tables<Roots...>::rules);  // checked first at every stage of rule selection
     hooks_.prepare = [this](std::size_t n) {
       auto report = modules::check_texts<Roots...>(texts);  // spec I.2: translations against defaults

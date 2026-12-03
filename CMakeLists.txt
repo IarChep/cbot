@@ -65,6 +65,7 @@ cbot_add(cbot_lib
           src/storage/records.cppm
           src/storage/sql_records.cppm
           src/storage/roles.cppm
+          src/storage/collection.cppm
           src/storage/sql_store.cppm
           src/storage/database.cppm
           src/storage/open.cppm
@@ -109,6 +110,7 @@ cbot_add(cbot_lib
           src/storage/sql.cpp
           src/storage/sql_records.cpp
           src/storage/roles.cpp
+          src/storage/collection.cpp
           src/storage/providers/builtin.cpp
           src/storage/providers/redis.cpp
           src/storage/sql_store.cpp
@@ -231,6 +233,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_storage_core CHAOS)
   cbot_test(test_storage CHAOS)
   cbot_test(test_database WHEN sqlite)
+  cbot_test(test_collection WHEN sqlite)
   cbot_test(test_redis)
   cbot_test(test_postgres WHEN postgres LABELS postgres)
   cbot_test(test_mysql WHEN mysql LABELS mysql)

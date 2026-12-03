@@ -243,6 +243,28 @@ struct storage_provider_t {
 };
 consteval storage_provider_t storage_provider(std::string_view scheme) { return {std::define_static_string(scheme)}; }
 
+// Collections (storage spec 5.2): [[=cbot::table("bot_users")]] on a row type, on its fields
+// [[=cbot::column("tg_id")]], [[=cbot::key]] (the primary key column; the collection's key fills
+// it) and [[=cbot::version]] (gets the record's version on reads; not a column of its own).
+struct table_t {
+  const char* name;
+};
+consteval table_t table(std::string_view name) { return {std::define_static_string(name)}; }
+struct column_t {
+  const char* name;
+};
+consteval column_t column(std::string_view name) { return {std::define_static_string(name)}; }
+struct key_t {};
+inline constexpr key_t key{};
+struct version_t {};
+inline constexpr version_t version{};
+// [[=cbot::collection_impl("fsm")]] on a type of the user's: it implements that collection instead
+// of the library (found by cbot::app<^^ns>; constructed from the role, storage::role_handle&).
+struct collection_impl_t {
+  const char* name;
+};
+consteval collection_impl_t collection_impl(std::string_view name) { return {std::define_static_string(name)}; }
+
 }  // namespace cbot
 
 export namespace cbot::storage {
@@ -277,3 +299,143 @@ class sql_database {
 task<std::vector<sql_result>> run_statements(sql_database& db, std::vector<sql_statement> statements);
 
 }  // namespace cbot::storage
+
+// ---- rows: how an aggregate maps to SQL values and back (the database facade and collections) ----
+
+export namespace cbot::storage::rows {
+
+template <class T> inline constexpr bool is_opt = false;
+template <class T> inline constexpr bool is_opt<std::optional<T>> = true;
+
+template <class T>
+concept scalar = std::same_as<T, bool> || std::integral<T> || std::floating_point<T> || std::same_as<T, std::string>;
+
+template <class T>
+concept text_or_scalar =
+    scalar<T> || std::same_as<T, std::string_view> || std::same_as<T, const char*> || std::same_as<T, char*>;
+
+// A field's column: [[=cbot::column("name")]], else its name (`from_` -> "from", as cbot.json).
+consteval std::string_view column_of(std::meta::info member) {
+  auto a = std::meta::annotations_of_with_type(member, ^^cbot::column_t);
+  if (!a.empty()) return std::meta::extract<cbot::column_t>(a[0]).name;
+  auto n = std::meta::identifier_of(member);
+  if (n.ends_with('_')) n.remove_suffix(1);
+  return n;
+}
+consteval bool is_key_field(std::meta::info member) {
+  return !std::meta::annotations_of_with_type(member, ^^cbot::key_t).empty();
+}
+consteval bool is_version_field(std::meta::info member) {
+  return !std::meta::annotations_of_with_type(member, ^^cbot::version_t).empty();
+}
+
+template <class T>
+consteval auto fields_of() {
+  return std::define_static_array(
+      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unprivileged()));
+}
+
+template <class T>
+consteval bool row_fields_ok() {
+  bool ok = true;
+  template for (constexpr auto m : fields_of<T>()) {
+    using F = [:std::meta::type_of(m):];
+    if constexpr (is_opt<F>)
+      ok = ok && scalar<typename F::value_type>;
+    else
+      ok = ok && scalar<F>;
+  }
+  return ok;
+}
+
+}  // namespace cbot::storage::rows
+
+export namespace cbot::storage {
+
+// A value bound to a `?` placeholder.
+template <class T>
+concept sql_param = rows::text_or_scalar<std::decay_t<T>> ||
+                    (rows::is_opt<T> && rows::text_or_scalar<typename T::value_type>);
+
+// What a result row maps to: one scalar (first column), or an aggregate whose fields are scalars or
+// optional scalars, matched to columns by name.
+template <class T>
+concept sql_scalar = rows::scalar<T>;
+template <class T>
+concept sql_row = sql_scalar<T> || (std::is_class_v<T> && std::is_aggregate_v<T> && rows::row_fields_ok<T>());
+
+}  // namespace cbot::storage
+
+export namespace cbot::storage::rows {
+
+template <class A>
+sql_value to_sql(const A& a) {
+  if constexpr (is_opt<A>)
+    return a ? to_sql(*a) : sql_value();
+  else if constexpr (std::same_as<A, bool>)
+    return sql_value(std::int64_t{a ? 1 : 0});
+  else if constexpr (std::integral<A>)
+    return sql_value(std::int64_t(a));
+  else if constexpr (std::floating_point<A>)
+    return sql_value(double(a));
+  else
+    return sql_value(std::string(a));
+}
+
+template <class F>
+F from_sql(const sql_value& v, std::string_view column) {
+  if constexpr (is_opt<F>) {
+    if (std::holds_alternative<std::monostate>(v)) return std::nullopt;
+    return from_sql<typename F::value_type>(v, column);
+  } else {
+    auto bad = [&](std::string_view want) -> storage_error {
+      static constexpr std::string_view kinds[] = {"NULL", "integer", "real", "text"};
+      return storage_error(std::format("column '{}': expected {}, got {}", column, want, kinds[v.index()]));
+    };
+    if constexpr (std::same_as<F, std::string>) {
+      if (auto* s = std::get_if<std::string>(&v)) return *s;
+      throw bad("text");
+    } else if constexpr (std::floating_point<F>) {
+      if (auto* d = std::get_if<double>(&v)) return F(*d);
+      if (auto* i = std::get_if<std::int64_t>(&v)) return F(*i);
+      throw bad("a number");
+    } else {
+      auto* i = std::get_if<std::int64_t>(&v);
+      if (!i) throw bad(std::same_as<F, bool> ? "0/1" : "integer");
+      if constexpr (std::same_as<F, bool>) {
+        return *i != 0;
+      } else {
+        if (!std::in_range<F>(*i)) throw storage_error(std::format("column '{}': {} is out of range", column, *i));
+        return F(*i);
+      }
+    }
+  }
+}
+
+template <class R>
+R row_to(const sql_result& r, std::size_t i) {
+  const auto& row = r.rows[i];
+  if constexpr (scalar<R>) {
+    if (row.empty()) throw storage_error("query returned no columns");
+    return from_sql<R>(row[0], r.columns.empty() ? "1" : r.columns[0]);
+  } else {
+    R out{};
+    template for (constexpr auto m : fields_of<R>()) {
+      constexpr std::string_view name = column_of(m);
+      auto it = std::ranges::find(r.columns, name);
+      if (it != r.columns.end()) {
+        out.[:m:] = from_sql<std::remove_cvref_t<decltype(out.[:m:])>>(row[std::size_t(it - r.columns.begin())], name);
+      } else if constexpr (!std::meta::has_default_member_initializer(m)) {
+        throw storage_error(std::format("column '{}': missing from the result", name));
+      }
+    }
+    return out;
+  }
+}
+
+bool valid_table_name(std::string_view t) {
+  return !t.empty() && std::ranges::all_of(t, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.'; });
+}
+
+}  // namespace cbot::storage::rows
+

@@ -1,0 +1,139 @@
+// Collections (storage spec 5): typed K -> T over a role — columns in SQL for a row type, JSON in
+// records otherwise; table and role from the type's annotations and the config; a user's own
+// implementation of a collection, found by a scan.
+import std;
+import cbot.error;
+import cbot.core;
+import cbot.storage;
+import cbot.storage.roles;
+import cbot.storage.collection;
+import cbot.modules.scan;
+import cbot.testing;
+
+using namespace cbot;
+namespace st = cbot::storage;
+
+struct [[=cbot::table("people")]] person {
+  [[=cbot::key]] std::int64_t id = 0;
+  std::string name;
+  std::optional<std::string> note;
+  std::int32_t points = 0;
+  [[=cbot::column("is_admin")]] bool admin = false;
+  [[=cbot::version]] std::uint64_t version = 0;
+};
+struct prefs {  // not a row (a vector): JSON in records
+  std::string lang;
+  std::vector<int> pinned;
+};
+
+namespace t15 {
+struct [[=cbot::collection_impl("fsm2")]] my_fsm {
+  using key_type = std::int64_t;
+  using value_type = std::string;
+  inline static int calls = 0;
+  explicit my_fsm(st::role_handle&) {}
+  task<std::optional<std::string>> get(const std::int64_t&) {
+    ++calls;
+    co_return "mine";
+  }
+  task<std::uint64_t> put(const std::int64_t&, const std::string&) {
+    ++calls;
+    co_return 1;
+  }
+  task<bool> create(const std::int64_t&, const std::string&) { co_return true; }
+  task<bool> replace(const std::int64_t&, const std::string&, std::uint64_t) { co_return true; }
+  task<bool> remove(const std::int64_t&, std::optional<std::uint64_t>) { co_return true; }
+};
+}  // namespace t15
+
+task<std::int64_t> count(st::role_handle& r, std::string sql) {
+  auto res = co_await r.sql()->query(std::move(sql));
+  co_return std::get<std::int64_t>(res.rows.at(0).at(0));
+}
+
+task<void> suite() {
+  auto sq = co_await st::open_role("sqlite::memory:");
+  auto mem = co_await st::open_role("memory");
+  std::map<std::string, st::role_handle*> roles{{"default", &sq}, {"cache", &mem}};
+  std::map<std::string, st::collection_settings> settings{{"renamed", {.table = "bot_people"}}, {"cached", {.role = "cache"}}};
+  st::collections cols(roles, settings);
+
+  // a row type in SQL: one column per field
+  auto& people = *co_await cols.open<std::int64_t, person>("people");
+  auto v1 = co_await people.put(1, person{.id = 1, .name = "Ann", .points = 5, .admin = true});
+  auto ann = co_await people.get(1);
+  expect(ann && ann->id == 1 && ann->name == "Ann" && !ann->note && ann->points == 5 && ann->admin && ann->version == v1,
+         "columns: every field back, the version in its field");
+  expect(co_await count(sq, "SELECT count(*) FROM people WHERE id = 1 AND name = 'Ann' AND note IS NULL AND is_admin = 1") == 1,
+         "columns: table from [[=cbot::table]], a column renamed by [[=cbot::column]], NULL for an empty optional");
+  expect(!(co_await people.replace(1, person{.id = 1, .name = "x"}, v1 - 1)), "columns: replace with a stale version fails");
+  expect(co_await people.replace(1, person{.id = 1, .name = "Bea", .note = "n"}, v1), "columns: replace with the current version");
+  expect(!(co_await people.create(1, person{.id = 1})), "columns: create on an existing key fails");
+  expect((co_await people.get(1))->note == "n", "columns: an optional with a value");
+  expect(co_await people.remove(1), "columns: remove answers true");
+  expect(!(co_await people.get(1)), "columns: a removed row is gone");
+
+  // the config renames the table
+  auto& renamed = *co_await cols.open<std::int64_t, person>("renamed");
+  (void)co_await renamed.put(7, person{.id = 7, .name = "R"});
+  expect(co_await count(sq, "SELECT count(*) FROM bot_people") == 1, "config: collections.<name>.table wins over the annotation");
+
+  // not a row: JSON in records, in SQL and in memory
+  auto& p = *co_await cols.open<std::string, prefs>("prefs");
+  (void)co_await p.put("u1", prefs{"ru", {1, 2}});
+  auto got = co_await p.get("u1");
+  expect(got && got->lang == "ru" && got->pinned == std::vector<int>{1, 2}, "json: a round trip in SQL records");
+  expect(co_await count(sq, "SELECT count(*) FROM cbot_prefs") == 1, "json: table cbot_<name> by default");
+  auto& cached = *co_await cols.open<std::string, prefs>("cached");
+  (void)co_await cached.put("u1", prefs{"en", {}});
+  auto in_cache = co_await cached.get("u1");
+  auto in_sql = co_await p.get("u1");
+  expect(in_cache->lang == "en" && in_sql->lang == "ru", "config: a collection in another role");
+
+  // keys: a pair, separated by 0x1F; a part holding 0x1F is invalid
+  auto& pairs = *co_await cols.open<std::pair<std::int64_t, std::int64_t>, std::string>("pairs");
+  (void)co_await pairs.put({1, 2}, "a");
+  (void)co_await pairs.put({1, 3}, "b");
+  auto p12 = co_await pairs.get({1, 2});
+  auto p13 = co_await pairs.get({1, 3});
+  expect(*p12 == "a" && *p13 == "b", "keys: a pair");
+  auto& spairs = *co_await cols.open<std::pair<std::string, std::string>, int>("spairs");
+  storage_errc code = storage_errc::other;
+  try {
+    (void)co_await spairs.put({"a\x1f" "b", "c"}, 1);
+  } catch (const storage_error& e) {
+    code = e.code();
+  }
+  expect(code == storage_errc::invalid, "keys: a part holding 0x1F is invalid");
+
+  // scan and add
+  auto& words = *co_await cols.open<std::string, std::string>("words");
+  for (auto k : {"a:1", "a:2", "b"}) (void)co_await words.put(k, k);
+  auto a = co_await words.scan("a:");
+  expect(a.size() == 2 && a[0].first == "a:1" && a[1].second == "a:2", "scan: by prefix, decoded");
+  auto& counters = *co_await cols.open<std::string, std::int64_t>("counters");
+  auto a1 = co_await counters.add("x", 2);
+  auto a2 = co_await counters.add("x", 3);
+  auto a3 = co_await counters.get("x");
+  expect(a1 == 2 && a2 == 5 && a3 == 5, "add: an integer collection");
+
+  // a user's implementation replaces the built-in one
+  cbot::modules::register_collection_impls<^^t15>();
+  auto& mine = *co_await cols.open<std::int64_t, std::string>("fsm2");
+  auto m5 = co_await mine.get(5);
+  expect(*m5 == "mine" && t15::my_fsm::calls == 1, "collection_impl: the user's implementation is used");
+  bool mismatch = false;
+  try {
+    (void)co_await cols.open<std::string, std::string>("fsm2");
+  } catch (const config_error&) {
+    mismatch = true;
+  }
+  expect(mismatch, "collection_impl: another key or value type is a config error");
+  expect(co_await cols.open<std::int64_t, person>("people") == &people, "collections: opened once per name");
+}
+
+int main() {
+  event_loop loop;
+  loop.run(suite());
+  return finish();
+}
