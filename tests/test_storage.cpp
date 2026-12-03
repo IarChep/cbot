@@ -202,11 +202,12 @@ cbot::task<void> memory_sql_suite(std::size_t i) {
   t0 = std::chrono::steady_clock::now();
   after = rows_since(t0, (co_await g_db0->one<std::int64_t>("SELECT count(*) FROM t")).value_or(-1), fast);
   expect(after == 1 && fast, std::format("memory SQL: stopped during BEGIN, the connection is free after ({} rows)", after));
-  expect(co_await g_db0->incr("k") == 1 && co_await on_shard(2, []() -> cbot::task<std::int64_t> {
-           auto db = storage::shard_view(*g_db0);
-           co_return co_await db.incr("k");
-         }) == 2,
-         "memory SQL: KV is the shared memory store");
+  auto here = co_await g_db0->incr("k");
+  auto there = co_await on_shard(2, []() -> cbot::task<std::int64_t> {
+    auto db = storage::shard_view(*g_db0);
+    co_return co_await db.incr("k");
+  });
+  expect(here == 1 && there == 2, "memory SQL: KV is the shared memory store");
 }
 
 void memory_sql_tests() {

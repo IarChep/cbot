@@ -32,7 +32,10 @@ int main(int argc, char** argv) {
   }
   if (argc > 1 && std::string_view(argv[1]) == "violate_on_shard") {  // no shard 5 of 2
     shards s({.threads = 2});
-    return s.run<int>([](std::size_t i) -> task<int> { co_return i == 0 ? co_await on_shard(5, [] { return 1; }) : 0; });
+    return s.run<int>([](std::size_t i) -> task<int> {
+      if (i != 0) co_return 0;
+      co_return co_await on_shard(5, [] { return 1; });
+    });
   }
   if (argc > 1 && std::string_view(argv[1]) == "violate_foreign") {
     shards s({.threads = 2});

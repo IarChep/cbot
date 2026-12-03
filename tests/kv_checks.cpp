@@ -68,7 +68,9 @@ cbot::task<void> check_kv_versions(cbot::storage::kv_store& kv, std::string name
   co_await kv.incr("v");
   auto c = co_await kv.get_versioned("v");
   expect(c && c->json == "5" && c->version > b->version, name + " versioned: incr raises the version");
-  expect(co_await kv.remove("v") && !(co_await kv.remove("v")), name + " remove: true once, then false");
+  auto removed = co_await kv.remove("v");
+  auto again = co_await kv.remove("v");
+  expect(removed && !again, name + " remove: true once, then false");
   co_await kv.set("v", "6");
   auto d = co_await kv.get_versioned("v");
   expect(d && d->version > c->version, name + " versioned: a re-created key gets a newer version (no ABA)");
@@ -195,7 +197,8 @@ cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name) {
   } catch (const std::runtime_error&) {
     threw = true;
   }
-  expect(threw && co_await count_rows(db) == 2, name + " sql: commit kept, a failing body rolled back");
+  auto rows_after_tx = co_await count_rows(db);
+  expect(threw && rows_after_tx == 2, name + " sql: commit kept, a failing body rolled back");
 
   // a stopped transaction is rolled back and the pool is usable again
   co_await stopped_as_optional(scope::run([&](scope& sc) -> task<void> {
@@ -221,7 +224,8 @@ cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name) {
   } catch (const storage_error& e) {
     what = e.what(), code = e.code();
   }
-  expect(what.contains("statement 2") && code == storage_errc::constraint && co_await count_rows(db) == 2,
+  auto rows_after_atomic = co_await count_rows(db);
+  expect(what.contains("statement 2") && code == storage_errc::constraint && rows_after_atomic == 2,
          name + " sql: atomic batch is all or nothing: " + what);
 
   // independent batch: the failing one does not undo the others
@@ -230,8 +234,9 @@ cbot::task<void> check_sql(cbot::storage::any_sql& db, std::string name) {
   batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{1}, std::string("dup")}});
   batch.push_back({"INSERT INTO cbot_check_sql(id, name) VALUES(?, ?)", {std::int64_t{21}, std::string("y")}});
   auto ind = co_await db.pipeline_independent(std::move(batch));
+  auto rows_after_independent = co_await count_rows(db);
   expect(ind.size() == 3 && ind[0] && !ind[1] && ind[1].error().code() == storage_errc::constraint && ind[2] &&
-             co_await count_rows(db) == 4,
+             rows_after_independent == 4,
          name + " sql: independent batch, one result each");
 
   // a syntax error is class invalid
@@ -276,7 +281,10 @@ cbot::task<void> check_records(cbot::storage::any_records& r, std::string name) 
   expect(co_await r.remove("b"), name + " records: remove without a version");
 
   // add
-  expect(co_await r.add("n", 1) == 1 && co_await r.add("n", 1) == 2 && co_await r.add("n", -5) == -3,
+  auto n1 = co_await r.add("n", 1);
+  auto n2 = co_await r.add("n", 1);
+  auto n3 = co_await r.add("n", -5);
+  expect(n1 == 1 && n2 == 2 && n3 == -3,
          name + " records: add, absent = 0");
   expect((co_await r.get("n"))->value == "-3", name + " records: add stores decimal text");
   storage_errc code = storage_errc::other;

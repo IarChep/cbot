@@ -200,7 +200,9 @@ task<int> foreign_suite(std::size_t i, foreign_report& r) {
     auto s = co_await on_shard(2, []() { return foreign(std::make_shared<resource>(5)); });
     auto c = s.copy();
     auto addr = [](resource& x) { return reinterpret_cast<std::uintptr_t>(&x); };
-    r.copy_same = c.home() == 2 && co_await s.with(addr) == co_await c.with(addr);
+    auto a1 = co_await s.with(addr);
+    auto a2 = co_await c.with(addr);
+    r.copy_same = c.home() == 2 && a1 == a2;
   }
   co_return 1;
 }
