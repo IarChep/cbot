@@ -46,6 +46,18 @@ struct postgres_provider {
       .supports_pipeline = true,
       .order_bytes = " COLLATE \"C\"",
       .lock_suffix = " FOR UPDATE",
+      .columns_query =
+          "SELECT c.column_name, c.data_type, CASE WHEN c.is_nullable = 'YES' THEN 1 ELSE 0 END, "
+          "CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc "
+          "JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name "
+          "AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name "
+          "WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema "
+          "AND tc.table_name = c.table_name AND k.column_name = c.column_name) THEN 1 ELSE 0 END "
+          "FROM information_schema.columns c WHERE c.table_schema = current_schema() AND c.table_name = ? "
+          "ORDER BY c.ordinal_position",
+      .alter_column = "ALTER TABLE {t} ALTER COLUMN {c} TYPE {type} USING {c}::{type}, ALTER COLUMN {c} {null}",
+      .set_not_null = "SET NOT NULL",
+      .drop_not_null = "DROP NOT NULL",
   };
   using connection = postgres_connection;
 

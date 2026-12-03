@@ -40,6 +40,8 @@ struct sqlite_provider {
       .text_type = "TEXT",
       .key_text_type = "TEXT",
       .prefix_match = "substr({col}, 1, length({arg})) = {arg}",
+      .columns_query = "SELECT name, type, CASE WHEN \"notnull\" = 0 THEN 1 ELSE 0 END, CASE WHEN pk > 0 THEN 1 ELSE 0 END "
+                       "FROM pragma_table_info(?) ORDER BY cid",
   };
   using connection = sqlite_connection;
 

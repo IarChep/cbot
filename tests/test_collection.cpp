@@ -7,8 +7,10 @@ import cbot.core;
 import cbot.storage;
 import cbot.storage.roles;
 import cbot.storage.collection;
+import cbot.storage.sql_records;
 import cbot.modules.scan;
 import cbot.testing;
+import cbot.testing.kv;
 
 using namespace cbot;
 namespace st = cbot::storage;
@@ -45,6 +47,15 @@ struct [[=cbot::collection_impl("fsm2")]] my_fsm {
   task<bool> remove(const std::int64_t&, std::optional<std::uint64_t>) { co_return true; }
 };
 }  // namespace t15
+
+// A SQL engine whose dialect cannot list columns (a user's plugin without columns_query).
+struct blind_engine {
+  int calls = 0;
+  task<st::sql_result> query(std::string, std::vector<st::sql_value> = {}) {
+    ++calls;
+    co_return st::sql_result{};
+  }
+};
 
 task<std::int64_t> count(st::role_handle& r, std::string sql) {
   auto res = co_await r.sql()->query(std::move(sql));
@@ -130,6 +141,29 @@ task<void> suite() {
   }
   expect(mismatch, "collection_impl: another key or value type is a config error");
   expect(co_await cols.open<std::int64_t, person>("people") == &people, "collections: opened once per name");
+
+  // schema from types (plan task 16)
+  co_await check_schema(sq, "sqlite");
+  auto ddl = st::schema_sql<person>(sq.sql()->dialect(), "people_ddl");
+  expect(ddl.starts_with("CREATE TABLE IF NOT EXISTS \"people_ddl\"(\"id\" INTEGER PRIMARY KEY") &&
+             ddl.contains("\"note\" TEXT,") && ddl.contains("\"is_admin\" INTEGER NOT NULL"),
+         "schema_sql: sqlite DDL " + ddl);
+  co_await sq.sql()->query(std::move(ddl));
+  auto made = co_await count(sq, "SELECT COUNT(*) FROM pragma_table_info('people_ddl')");
+  expect(made == 7, std::format("schema_sql: sqlite runs it ({} columns)", made));
+  {  // a dialect without columns_query: create only creates, validate is a config error
+    st::sql_dialect blind;
+    auto stm = st::build_record_statements(blind, "cbot_blind");
+    blind_engine e;
+    co_await st::apply_schema(e, blind, stm, st::schema_mode::create, "collections.b");
+    bool refused = false;
+    try {
+      co_await st::apply_schema(e, blind, stm, st::schema_mode::validate, "collections.b");
+    } catch (const config_error&) {
+      refused = true;
+    }
+    expect(e.calls == 1 && refused, "schema: a dialect that cannot list columns creates, and refuses validate");
+  }
 }
 
 int main() {

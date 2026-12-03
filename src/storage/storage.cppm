@@ -175,6 +175,19 @@ struct sql_dialect {
   bool supports_pipeline = false;
   std::string_view order_bytes = "";  // ORDER BY a text column in byte order (Postgres: COLLATE "C")
   std::string_view lock_suffix = "";  // SELECT ... that locks the row until the transaction ends
+  // The columns of the table named by the one parameter: (name, type, nullable 0/1, primary key 0/1).
+  std::string_view columns_query = "";
+  // Changes a column's type and nullability: {t}, {c}, {type}, {null} (set_not_null or drop_not_null).
+  // Empty: the database cannot (SQLite) — the table is rebuilt.
+  std::string_view alter_column = "";
+  std::string_view set_not_null = "NOT NULL", drop_not_null = "NULL";
+};
+
+// How a table is checked against its type when it is opened (storage spec 6).
+enum class schema_mode {
+  create,    // create a missing table, add missing columns; anything else fails the start with SQL
+  validate,  // compare only: every difference fails the start, nothing is written
+  off,       // the user owns the schema
 };
 
 // A statement and a stable id (0: run once) under which a connection may keep it prepared.
@@ -195,6 +208,7 @@ struct record_opts {
 struct space_spec {
   std::string name;
   bool ttl = false;  // writes may expire
+  schema_mode schema = schema_mode::create;  // a table (SQL)
 };
 
 // One connection of a SQL provider. The library's pool calls it one statement at a time.

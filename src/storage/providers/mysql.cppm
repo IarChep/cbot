@@ -54,6 +54,11 @@ struct mysql_provider {
       .begin = "START TRANSACTION",
       .supports_pipeline = false,
       .lock_suffix = " FOR UPDATE",
+      .columns_query =
+          "SELECT column_name, data_type, CASE WHEN is_nullable = 'YES' THEN 1 ELSE 0 END, "
+          "CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END FROM information_schema.columns "
+          "WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position",
+      .alter_column = "ALTER TABLE {t} MODIFY {c} {type} {null}",
   };
   using connection = mysql_connection;
 

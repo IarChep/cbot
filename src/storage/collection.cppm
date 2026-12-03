@@ -182,6 +182,19 @@ table_statements statements(const sql_dialect& d, const std::string& name, const
 
 }  // namespace row_map
 
+// The DDL of a row type's table, for one's own migration tool. The key column takes the type of the
+// [[=cbot::key]] field (text without one).
+template <class T>
+  requires row_type<T>
+std::string schema_sql(const sql_dialect& d, std::string_view table) {
+  if constexpr (row_map::has_key<T>) {
+    using K = [:std::meta::type_of(row_map::key_member(^^T)):];
+    return row_map::statements<K, T>(d, std::string(table), std::string(table)).create_table;
+  } else {
+    return row_map::statements<std::string, T>(d, std::string(table), std::string(table)).create_table;
+  }
+}
+
 template <class T>
 struct versioned_value {
   T value;
@@ -404,6 +417,8 @@ class collections {
       throw config_error(std::format("collections.{}: no storage role \"{}\"", name, role_name));
     auto& role = *r->second;
     std::chrono::milliseconds ttl{s.ttl_s.value_or(0) * 1000};
+    auto what = "collections." + name;
+    auto mode = s.schema ? schema_mode_of(*s.schema, what) : schema_mode::create;
     std::unique_ptr<collection<K, T>> c;
     if (auto impl = coll::find_impl(name)) {
       if (impl->key != std::type_index(typeid(K)) || impl->value != std::type_index(typeid(T)))
@@ -415,14 +430,14 @@ class collections {
       if constexpr (row_type<T>) {
         auto& sql = *role.sql();
         auto st = std::make_shared<const table_statements>(row_map::statements<K, T>(sql.dialect(), name, s.table));
-        co_await sql.query(st->create_table);
+        co_await apply_schema(sql, sql.dialect(), *st, mode, what);
         if (ttl.count() > 0 && shard_id() == 0) tasks_.spawn(purge_loop(sql, st));
         c = std::make_unique<collection<K, T>>(name, &sql, std::move(st), ttl);
       }
     } else {
       static_assert(json::serializable<T> || row_type<T>, "collection<K, T>: T must be a row type or JSON-serializable");
       auto space = role.sql() ? (s.table ? *s.table : "cbot_" + name) : s.prefix.value_or(name);
-      auto* rec = co_await role.records({space});
+      auto* rec = co_await role.records({.name = space, .schema = mode});
       c = std::make_unique<collection<K, T>>(name, rec, ttl);
     }
     auto* out = c.get();

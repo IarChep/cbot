@@ -16,6 +16,7 @@ struct column_def {
   std::string name;
   std::string type;  // the dialect's type name
   bool nullable = false;
+  bool key = false;  // the primary key
 };
 
 // A table's statements, built once when it is opened.
@@ -30,6 +31,7 @@ struct table_statements {
   int scan_prefix_args = 1;  // how often scan binds the prefix
   int create_now_args = 1;   // how often create binds `now`
   std::uint32_t id = 0;      // the first statement id; statement k is id + k
+  std::vector<column_def> columns;  // every column the statements use, the key first
 };
 // Throws storage_error (invalid) for a table or column name that is not [A-Za-z0-9_]+.
 table_statements build_table_statements(const sql_dialect& d, std::string_view table, std::string_view key_column,
@@ -37,6 +39,54 @@ table_statements build_table_statements(const sql_dialect& d, std::string_view t
 // A records table: (key TEXT, value TEXT, expires_at, version).
 table_statements build_record_statements(const sql_dialect& d, std::string_view table);
 std::int64_t unix_ms_now() noexcept;
+
+// ---- schema from types (spec 6) ----
+
+// A column as the database reports it (sql_dialect::columns_query).
+struct found_column {
+  std::string name, type;
+  bool nullable = false, key = false;
+};
+// What opening a table does: statements to run, or why the start fails (with the SQL to migrate).
+struct schema_plan {
+  std::vector<std::string> run;
+  std::string error;
+};
+// `found` is empty when the table is missing. Columns of the table that the statements do not use are
+// not an error. `what` names the owner in errors ("collections.users").
+schema_plan plan_schema(const sql_dialect& d, const table_statements& st, std::span<const found_column> found,
+                        schema_mode mode, std::string_view what);
+std::vector<found_column> found_columns(const sql_result& r);
+schema_mode schema_mode_of(std::string_view s, std::string_view what);  // "create" | "validate" | "off"
+
+// Checks a table against its statements and creates or extends it (by `mode`); throws config_error.
+// Several shards may open the same table at once: a failed change is re-planned once.
+template <class E>
+task<void> apply_schema(E& e, const sql_dialect& d, const table_statements& st, schema_mode mode, std::string what) {
+  if (mode == schema_mode::off) co_return;
+  if (d.columns_query.empty()) {  // a dialect that cannot list columns: create only
+    if (mode == schema_mode::validate)
+      throw config_error(std::format("{}.schema \"validate\": the provider's dialect cannot list columns (columns_query)", what));
+    co_await e.query(std::string(st.create_table));
+    co_return;
+  }
+  for (int attempt = 0;; ++attempt) {
+    std::vector<sql_value> table;  // named: a braced temporary in a looping coroutine is an ICE in GCC 16
+    table.emplace_back(st.table);
+    auto r = co_await e.query(std::string(d.columns_query), std::move(table));
+    auto found = found_columns(r);
+    auto plan = plan_schema(d, st, found, mode, what);
+    if (!plan.error.empty()) throw config_error(std::move(plan.error));
+    std::exception_ptr failed;
+    try {
+      for (auto& s : plan.run) co_await e.query(std::move(s));
+    } catch (const storage_error&) {
+      failed = std::current_exception();
+    }
+    if (!failed) co_return;
+    if (attempt > 0) std::rethrow_exception(failed);  // not another shard's change: a real failure
+  }
+}
 // `value` is decimal integer text, as add() keeps it.
 bool integer_text(std::string_view value) noexcept;
 
@@ -249,7 +299,7 @@ class sql_records {
     auto it = spaces_.find(s.name);
     if (it == spaces_.end()) {
       auto st = std::make_shared<const table_statements>(build_record_statements(P::dialect, s.name));
-      co_await e_->query(st->create_table);
+      co_await apply_schema(*e_, P::dialect, *st, s.schema, std::format("records table {}", s.name));
       it = spaces_.emplace(s.name, std::move(st)).first;
       if (shard_id() == 0) tasks_.spawn(purge_loop(*e_, it->second));  // several shards share one database
     }

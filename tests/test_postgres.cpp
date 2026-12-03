@@ -11,6 +11,8 @@ import cbot.storage.database;
 import cbot.storage.providers.postgres;
 import cbot.storage.open;
 import cbot.testing;
+import cbot.storage.roles;
+import cbot.storage.collection;
 import cbot.testing.kv;
 
 using namespace cbot;
@@ -134,6 +136,12 @@ cbot::task<void> native_suite(std::string conninfo, std::string dir) {
   }
 }
 
+struct pg_row {
+  [[=cbot::key]] std::int64_t id = 0;
+  std::string name;
+  std::optional<double> score;
+};
+
 // The postgres provider on the SQL engine (plan task 7).
 cbot::task<void> provider_suite(std::string dir) {
   using namespace std::chrono_literals;
@@ -146,6 +154,18 @@ cbot::task<void> provider_suite(std::string dir) {
   auto rsp = co_await recs.open_space({"cbot_t10"});
   auto anyr = storage::make_any_records<storage::sql_records<storage::postgres_provider>>(rsp);
   co_await check_records(anyr, "postgres records");
+  {  // schema from types (plan task 16)
+    auto role = co_await storage::open_role("postgres://postgres@127.0.0.1:54329/postgres");
+    co_await check_schema(role, "postgres");
+    auto ddl = storage::schema_sql<pg_row>(storage::postgres_provider::dialect, "cbot_ddl");
+    expect(ddl == "CREATE TABLE IF NOT EXISTS \"cbot_ddl\"(\"id\" BIGINT PRIMARY KEY, \"name\" TEXT NOT NULL, \"score\" DOUBLE "
+                  "PRECISION, \"expires_at\" BIGINT, \"version\" BIGINT NOT NULL)",
+           "schema_sql: postgres DDL " + ddl);
+    co_await any.query("DROP TABLE IF EXISTS cbot_ddl");
+    co_await any.query(std::move(ddl));
+    auto cols = co_await any.query("SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'cbot_ddl'");
+    expect(cols.rows.size() == 1 && cols.rows[0][0] == sql_value{std::int64_t{5}}, "schema_sql: postgres runs it");
+  }
   {  // a pool of 4: four statements at once
     auto t0 = cbot::now();
     co_await scope::run([&](scope& sc) -> task<void> {

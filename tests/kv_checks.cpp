@@ -6,6 +6,8 @@ import cbot.storage;
 import cbot.storage.sql_store;
 import cbot.storage.sql;
 import cbot.storage.records;
+import cbot.storage.roles;
+import cbot.storage.collection;
 import cbot.testing;
 
 using namespace std::chrono_literals;
@@ -366,3 +368,145 @@ cbot::task<void> check_errors(cbot::storage::any_sql& db, std::size_t pool_size,
   co_await db.query("DROP TABLE cbot_check_err");
 }
 
+namespace schema_types {
+struct v1 {
+  [[=cbot::key]] std::int64_t id = 0;
+  std::string name;
+};
+struct v2 {  // two fields more
+  [[=cbot::key]] std::int64_t id = 0;
+  std::string name;
+  std::int32_t level = 0;
+  std::optional<std::string> note;
+};
+struct name_real {  // name: text -> a number
+  [[=cbot::key]] std::int64_t id = 0;
+  double name = 0;
+};
+struct level_text {  // level: integer -> text, a change every database can convert
+  [[=cbot::key]] std::int64_t id = 0;
+  std::string name;
+  std::string level;
+  std::optional<std::string> note;
+};
+struct two_wrong {  // name may be NULL; level: text (after the migration) -> a number
+  [[=cbot::key]] std::int64_t id = 0;
+  std::optional<std::string> name;
+  double level = 0;
+};
+}  // namespace schema_types
+
+namespace {
+// Opens collection `cname` of type T on the table cbot_sch with a schema mode; the config_error text, or "".
+template <class T>
+cbot::task<std::string> open_error(cbot::storage::role_handle& role, std::string cname, std::string table, std::string mode) {
+  namespace st = cbot::storage;
+  std::map<std::string, st::role_handle*> roles{{"default", &role}};
+  std::map<std::string, st::collection_settings> settings;
+  settings[cname] = st::collection_settings{.table = std::move(table), .schema = std::move(mode)};
+  st::collections cols(std::move(roles), std::move(settings));
+  std::string text;
+  try {
+    (void)co_await cols.open<std::int64_t, T>(cname);
+  } catch (const cbot::config_error& e) {
+    text = e.what();
+  }
+  co_return text;
+}
+template <class T>
+cbot::task<void> open_into(cbot::storage::role_handle& role, std::string cname, std::string table, std::string& out) {
+  out = co_await open_error<T>(role, std::move(cname), std::move(table), "create");
+}
+}  // namespace
+
+cbot::task<void> check_schema(cbot::storage::role_handle& role, std::string name) {
+  namespace st = cbot::storage;
+  using namespace schema_types;
+  auto& sql = *role.sql();
+  for (auto t : {"cbot_sch", "cbot_sch_none", "cbot_sch_off", "cbot_sch_new", "cbot_sch_race"}) co_await sql.query(std::format("DROP TABLE IF EXISTS {}", t));
+
+  // a missing table is created, a row written
+  auto created = co_await open_error<v1>(role, "s1", "cbot_sch", "create");
+  expect(created.empty(), name + " schema: a missing table is created " + created);
+  {
+    std::map<std::string, st::role_handle*> roles{{"default", &role}};
+    std::map<std::string, st::collection_settings> settings{{"s1", {.table = "cbot_sch"}}};
+    st::collections cols(std::move(roles), std::move(settings));
+    auto& c = *co_await cols.open<std::int64_t, v1>("s1");
+    (void)co_await c.put(1, v1{.id = 1, .name = "a"});
+  }
+
+  // two fields more: columns added, the row kept
+  {
+    std::map<std::string, st::role_handle*> roles{{"default", &role}};
+    std::map<std::string, st::collection_settings> settings{{"s2", {.table = "cbot_sch"}}};
+    st::collections cols(std::move(roles), std::move(settings));
+    auto& c = *co_await cols.open<std::int64_t, v2>("s2");
+    auto row = co_await c.get(1);
+    expect(row && row->name == "a" && row->level == 0 && !row->note, name + " schema: new columns added, the row kept");
+    (void)co_await c.put(2, v2{.id = 2, .name = "b", .level = 3, .note = "n"});
+    auto row2 = co_await c.get(2);
+    expect(row2 && row2->level == 3 && row2->note == "n", name + " schema: the new columns hold values");
+  }
+
+  // a changed type under create: the start fails with SQL, the table is as it was
+  auto changed = co_await open_error<name_real>(role, "s3", "cbot_sch", "create");
+  expect(changed.contains("cbot_sch.name: expected") && changed.contains("ALTER TABLE"),
+         name + " schema: a changed type fails with the SQL to migrate: " + changed);
+  auto unchanged = co_await open_error<v2>(role, "s4", "cbot_sch", "validate");
+  expect(unchanged.empty(), name + " schema: the failed start changed nothing " + unchanged);
+
+  // the SQL the error offers migrates the table: validate passes after it, the rows are kept
+  auto offer = co_await open_error<level_text>(role, "s9", "cbot_sch", "create");
+  std::vector<std::string> steps;
+  if (auto at = offer.find("then start again:"); at != offer.npos)
+    for (auto line : std::views::split(std::string_view(offer).substr(at), '\n') | std::views::drop(1)) {
+      std::string_view s(line.begin(), line.end());
+      while (s.starts_with(' ')) s.remove_prefix(1);
+      if (s.ends_with(';')) s.remove_suffix(1);
+      if (!s.empty() && s != "BEGIN" && s != "COMMIT") steps.emplace_back(s);  // one statement per pool call
+    }
+  expect(!steps.empty(), name + " schema: the error offers SQL: " + offer);
+  for (auto& s : steps) co_await sql.query(std::move(s));
+  auto migrated = co_await open_error<level_text>(role, "s10", "cbot_sch", "validate");
+  expect(migrated.empty(), name + " schema: after the offered SQL the table matches " + migrated);
+  {
+    std::map<std::string, st::role_handle*> roles{{"default", &role}};
+    std::map<std::string, st::collection_settings> settings{{"s11", {.table = "cbot_sch"}}};
+    st::collections cols(std::move(roles), std::move(settings));
+    auto& c = *co_await cols.open<std::int64_t, level_text>("s11");
+    auto row = co_await c.get(2);
+    expect(row && row->name == "b" && row->level == "3" && row->note == "n", name + " schema: the offered SQL kept the rows");
+  }
+
+  // validate lists every difference and writes nothing
+  auto both = co_await open_error<two_wrong>(role, "s5", "cbot_sch", "validate");
+  expect(both.contains("cbot_sch.name: expected") && both.contains("cbot_sch.level: expected"),
+         name + " schema: validate lists both differences: " + both);
+
+  // a column of the user's is not an error
+  co_await sql.query(std::format("ALTER TABLE cbot_sch ADD COLUMN extra {}", sql.dialect().int_type));
+  auto extra = co_await open_error<v1>(role, "s6", "cbot_sch", "validate");
+  expect(extra.empty(), name + " schema: an extra column is not an error " + extra);
+
+  // validate on a missing table; off creates nothing
+  auto none = co_await open_error<v1>(role, "s7", "cbot_sch_none", "validate");
+  expect(none.contains("missing") && none.contains("CREATE TABLE"), name + " schema: validate, a missing table: " + none);
+  auto off = co_await open_error<v1>(role, "s8", "cbot_sch_off", "off");
+  auto cols = co_await sql.query(std::string(sql.dialect().columns_query), {st::sql_value(std::string("cbot_sch_off"))});
+  expect(off.empty() && cols.rows.empty(), name + " schema: off creates nothing");
+
+  // shards open one new table at once (Postgres races on its catalog: 23505): every open succeeds,
+  // first creating the table, then adding columns
+  std::array<std::string, 4> made, grown;
+  co_await cbot::scope::run([&](cbot::scope& sc) -> cbot::task<void> {
+    for (std::size_t i = 0; i < made.size(); ++i) sc.spawn(open_into<v1>(role, std::format("r{}", i), "cbot_sch_race", made[i]));
+    co_return;
+  });
+  co_await cbot::scope::run([&](cbot::scope& sc) -> cbot::task<void> {
+    for (std::size_t i = 0; i < grown.size(); ++i) sc.spawn(open_into<v2>(role, std::format("g{}", i), "cbot_sch_race", grown[i]));
+    co_return;
+  });
+  expect(std::ranges::all_of(made, &std::string::empty) && std::ranges::all_of(grown, &std::string::empty),
+         name + " schema: concurrent opens all succeed: " + made[0] + made[1] + made[2] + made[3] + grown[0] + grown[1] + grown[2] + grown[3]);
+}

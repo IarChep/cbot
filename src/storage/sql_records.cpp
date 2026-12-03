@@ -53,6 +53,10 @@ table_statements build_table_statements(const sql_dialect& d, std::string_view t
   auto same = [](const std::string& s) { return s; };
   table_statements s;
   s.table = std::string(table);
+  s.columns.push_back({std::string(key_column), std::string(key_type), false, true});
+  for (auto& c : values) s.columns.push_back(c);
+  s.columns.push_back({"expires_at", std::string(d.int_type), true, false});
+  s.columns.push_back({"version", std::string(d.int_type), false, false});
   s.returning = d.returning;
   s.duplicate_key = d.upsert == sql_dialect::upsert_style::on_duplicate_key;
   s.values = values.size();
@@ -119,6 +123,134 @@ table_statements build_table_statements(const sql_dialect& d, std::string_view t
 table_statements build_record_statements(const sql_dialect& d, std::string_view table) {
   std::array<column_def, 1> value{column_def{"value", std::string(d.text_type), false}};
   return build_table_statements(d, table, "key", d.key_text_type, value);
+}
+
+namespace {
+
+// A type as compared: upper case, without a length or a character set ("VARCHAR(255) CHARACTER SET
+// ..." and MySQL's data_type "varchar" are the same; Postgres reports "bigint" for BIGINT).
+std::string type_key(std::string_view t) {
+  std::string out;
+  for (char c : t) out += char(std::toupper(static_cast<unsigned char>(c)));
+  for (std::string_view cut : {"(", " CHARACTER SET", " COLLATE"})
+    if (auto p = out.find(cut); p != out.npos) out.resize(p);
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+bool same_name(std::string_view a, std::string_view b) {
+  return std::ranges::equal(a, b, [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); });
+}
+std::string shape(std::string_view type, bool nullable, bool key) {
+  return std::format("{}{}", type, key ? " PRIMARY KEY" : nullable ? " NULL" : " NOT NULL");
+}
+std::string fill(std::string s, std::initializer_list<std::pair<std::string_view, std::string_view>> args) {
+  for (auto [k, v] : args) s = replace_all(std::move(s), k, v);
+  return s;
+}
+std::int64_t cell_int(const sql_value& v) {
+  if (auto* i = std::get_if<std::int64_t>(&v)) return *i;
+  if (auto* s = std::get_if<std::string>(&v)) return std::atoll(s->c_str());
+  if (auto* d = std::get_if<double>(&v)) return std::int64_t(*d);
+  return 0;
+}
+std::string cell_text(const sql_value& v) {
+  if (auto* s = std::get_if<std::string>(&v)) return *s;
+  if (auto* i = std::get_if<std::int64_t>(&v)) return std::to_string(*i);
+  return {};
+}
+
+}  // namespace
+
+std::vector<found_column> found_columns(const sql_result& r) {
+  std::vector<found_column> out;
+  for (auto& row : r.rows) {
+    if (row.size() < 4) throw storage_error(storage_errc::invalid, "storage: the dialect's columns_query must return 4 columns");
+    out.push_back({cell_text(row[0]), cell_text(row[1]), cell_int(row[2]) != 0, cell_int(row[3]) != 0});
+  }
+  return out;
+}
+
+schema_mode schema_mode_of(std::string_view s, std::string_view what) {
+  if (s == "create") return schema_mode::create;
+  if (s == "validate") return schema_mode::validate;
+  if (s == "off") return schema_mode::off;
+  throw config_error(std::format("{}.schema \"{}\" (expected create, validate or off)", what, s));
+}
+
+schema_plan plan_schema(const sql_dialect& d, const table_statements& st, std::span<const found_column> found,
+                        schema_mode mode, std::string_view what) {
+  schema_plan plan;
+  if (mode == schema_mode::off) return plan;
+  auto q = [&](std::string_view id) { return std::format("{0}{1}{0}", d.quote, id); };
+  const auto t = q(st.table);
+  // What the existing rows get in a new NOT NULL column. A parenthesized constant: MySQL 8 takes a
+  // TEXT default only as an expression; SQLite 3.54, Postgres and MariaDB take it as well.
+  auto zero = [&](const column_def& c) -> std::string {
+    return type_key(c.type) == type_key(d.int_type) || type_key(c.type) == type_key(d.real_type) ? "0" : "''";
+  };
+  if (found.empty()) {
+    if (mode == schema_mode::create)
+      plan.run.push_back(st.create_table);
+    else
+      plan.error = std::format("{}: table {} is missing; create it with:\n  {}", what, st.table, st.create_table);
+    return plan;
+  }
+  std::vector<std::string> wrong, add;
+  std::vector<const column_def*> changed;
+  for (auto& c : st.columns) {
+    auto f = std::ranges::find_if(found, [&](const found_column& x) { return same_name(x.name, c.name); });
+    if (f == found.end()) {
+      if (mode == schema_mode::validate || c.key) {
+        wrong.push_back(std::format("{}.{}: missing (expected {})", st.table, c.name, shape(c.type, c.nullable, c.key)));
+        if (c.key) changed.push_back(&c);
+        continue;
+      }
+      auto def = c.nullable ? std::string() : std::format(" NOT NULL DEFAULT ({})", zero(c));
+      add.push_back(std::format("ALTER TABLE {} ADD COLUMN {} {}{}", t, q(c.name), c.type, def));
+      continue;
+    }
+    // A key column is NOT NULL by being the key (SQLite reports INTEGER PRIMARY KEY as nullable).
+    bool same = type_key(f->type) == type_key(c.type) && f->key == c.key && (c.key || f->nullable == c.nullable);
+    if (!same) {
+      wrong.push_back(std::format("{}.{}: expected {}, found {}", st.table, c.name, shape(c.type, c.nullable, c.key),
+                                  shape(f->type, f->nullable, f->key)));
+      changed.push_back(&c);
+    }
+  }
+  if (wrong.empty()) {
+    plan.run = std::move(add);
+    return plan;
+  }
+  std::string text = std::format("{}: the table does not match the type:", what);
+  for (auto& w : wrong) text += "\n  " + w;
+  if (mode == schema_mode::create) {  // the library never changes a column itself: the SQL to do it
+    text += "\nmigrate with db.migrate (or by hand), then start again:";
+    bool key_changed = std::ranges::any_of(changed, [](const column_def* c) { return c->key; });
+    if (!d.alter_column.empty() && !key_changed) {
+      for (auto* c : changed) {
+        bool exists = std::ranges::any_of(found, [&](const found_column& x) { return same_name(x.name, c->name); });
+        if (!exists) continue;
+        text += "\n  " + fill(std::string(d.alter_column), {{"{t}", t}, {"{c}", q(c->name)}, {"{type}", c->type},
+                                                             {"{null}", c->nullable ? d.drop_not_null : d.set_not_null}}) + ";";
+      }
+      for (auto& a : add) text += "\n  " + a + ";";
+    } else {  // rebuild under a new name, then rename it: renaming the old table first would move the
+              // references of triggers, views and foreign keys to it (SQLite's documented procedure)
+      std::string into, from;
+      for (auto& c : st.columns) {
+        bool exists = std::ranges::any_of(found, [&](const found_column& x) { return same_name(x.name, c.name); });
+        if (!exists && c.nullable) continue;
+        into += (into.empty() ? "" : ", ") + q(c.name);
+        from += (from.empty() ? "" : ", ") + (exists ? q(c.name) : zero(c));
+      }
+      auto fresh = q(st.table + "_new");
+      auto create = replace_all(std::string(st.create_table), std::format("EXISTS {}(", t), std::format("EXISTS {}(", fresh));
+      text += std::format("\n  BEGIN;\n  {};\n  INSERT INTO {}({}) SELECT {} FROM {};\n  DROP TABLE {};\n  ALTER TABLE {} RENAME TO {};\n  COMMIT;",
+                          create, fresh, into, from, t, t, fresh, t);
+    }
+  }
+  plan.error = std::move(text);
+  return plan;
 }
 
 }  // namespace cbot::storage
