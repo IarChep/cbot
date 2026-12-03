@@ -66,6 +66,7 @@ class app : public bot {
       sets_[i] = std::make_unique<shard_modules>(modules::shard_env{.shard = i,
                                                                     .api = &s.api,
                                                                     .db = s.db,
+                                                                    .storage = s.storage,
                                                                     .bot = this,
                                                                     .modules_json = settings().modules.text,
                                                                     .provided = &provided_});

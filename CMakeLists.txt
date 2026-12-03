@@ -69,6 +69,7 @@ cbot_add(cbot_lib
           src/storage/database.cppm
           src/storage/providers/memory.cppm
           src/storage/providers/redis.cppm
+          src/storage/providers/builtin.cppm
           src/bot/context.cppm
           src/bot/handler.cppm
           src/bot/router.cppm

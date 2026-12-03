@@ -41,6 +41,10 @@ class role_handle {
   P* as() noexcept {
     return h_->type() == std::type_index(typeid(P)) ? static_cast<P*>(h_->provider()) : nullptr;
   }
+  // What the role holds for provider type P (its engine, its records over SQL); nullptr if it is
+  // another provider. For the static binding (storage::role<"name", P>).
+  template <class P>
+  auto* holder_as() noexcept;
 
  private:
   std::string scheme_;
@@ -99,6 +103,14 @@ task<std::unique_ptr<role_handle::holder>> open_holder(url u, std::size_t pool) 
 }
 
 using holder_factory = task<std::unique_ptr<role_handle::holder>> (*)(url, std::size_t);
+}  // namespace detail
+
+template <class P>
+auto* role_handle::holder_as() noexcept {
+  return h_->type() == std::type_index(typeid(P)) ? static_cast<detail::provider_holder<P>*>(h_.get()) : nullptr;
+}
+
+namespace detail {
 // The same type under the same scheme again does nothing; another type throws std::logic_error.
 void register_factory(std::string scheme, std::type_index type, holder_factory f);
 

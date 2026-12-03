@@ -34,7 +34,7 @@ class harness {
     sets_.resize(bot_.threads());
     bot_.routes().use_modules(&modules::tables<Roots...>::rules);
     bot_.on_each_shard([this, json = o.modules_json](std::size_t i, services& s) -> task<void> {
-      sets_[i] = std::make_unique<set_type>(modules::shard_env{.shard = i, .api = &s.api, .db = s.db, .modules_json = json});
+      sets_[i] = std::make_unique<set_type>(modules::shard_env{.shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .modules_json = json});
       s.modules = sets_[i].get();
       return sets_[i]->start();
     });

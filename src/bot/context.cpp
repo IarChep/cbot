@@ -127,6 +127,10 @@ storage::database& context::db(std::string_view role) {
   if (!s_->storage) throw cbot::error("no storage configured");
   return s_->storage->db(role);
 }
+storage::shard_storage& context::storage_of() {
+  if (!s_->storage) throw cbot::error("no storage configured");
+  return *s_->storage;
+}
 bot_data& context::own_data() {
   if (!s_->data) throw cbot::error("no storage configured");
   return *s_->data;

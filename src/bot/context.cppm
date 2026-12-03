@@ -7,6 +7,8 @@ import cbot.tg.api;
 import cbot.storage;
 export import cbot.storage.database;
 export import cbot.storage.collection;
+import cbot.storage.roles;
+import cbot.storage.providers.builtin;
 export import cbot.bot.i18n;
 export import cbot.bot.jobs;
 export import cbot.button;  // typed button data (ask<T>, keyboard::button)
@@ -257,6 +259,20 @@ class context {
   // A storage role by name ("cache", "persistent", or one of the config's); an unknown one throws
   // storage_error (invalid) naming the configured roles.
   storage::database& db(std::string_view role);
+  // The role bound to provider type P in code: every call a direct call into P (spec 4.5). The
+  // role's URL must name P (config_error otherwise).
+  template <fixed_name N, class P>
+  storage::static_database<P>& db() {
+    return storage_of().template bound<P>(N.view());
+  }
+  // Runs f(db) once with the role's facade of its actual provider type: f is instantiated for every
+  // built-in provider (storage::builtin_providers), the type is chosen once, and every call inside
+  // is direct; a provider outside that set (a user's) gets the config facade (storage::database&).
+  // f(auto& db) -> task<void>.
+  template <class F>
+  task<void> with_db(std::string_view role, F f) {
+    co_await with_db_in(role, f, storage::builtin_providers{});
+  }
   bot_base& bot();             // throws cbot::error outside a running bot
   fsm state() { return fsm(*this); }
   services& env() noexcept { return *s_; }
@@ -371,6 +387,22 @@ class context {
   const i18n& texts() const;
   std::string_view language() const noexcept;
   bot_data& own_data();  // throws cbot::error without storage
+  storage::shard_storage& storage_of();  // throws cbot::error without storage
+  template <class F, class... P>
+  task<void> with_db_in(std::string_view role, F& f, storage::type_list<P...>) {
+    co_await with_db_step<F, P...>(role, storage_of().role(role), f);
+  }
+  template <class F>
+  task<void> with_db_step(std::string_view role, storage::role_handle&, F& f) {
+    co_await f(db(role));  // a provider outside the closed set: the config binding
+  }
+  template <class F, class P, class... R>
+  task<void> with_db_step(std::string_view role, storage::role_handle& h, F& f) {
+    if (h.as<P>())
+      co_await f(storage_of().template bound<P>(role));
+    else
+      co_await with_db_step<F, R...>(role, h, f);
+  }
   template <class T>
   static std::string type_key() {
     if constexpr (std::is_class_v<T> || std::is_enum_v<T>)

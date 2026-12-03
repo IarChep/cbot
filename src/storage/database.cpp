@@ -15,7 +15,7 @@ namespace cbot::storage {
 // ---- database ----
 
 database::database(database& outer, sql_tx& tx)
-    : role_(outer.role_), sql_(outer.sql_), tx_(&tx), kv_(nullptr), kv_table_(outer.kv_table_) {
+    : role_(outer.role_), sql_(outer.sql_), tx_(&tx), kv_(nullptr), kv_space_(outer.kv_space_), kv_table_(outer.kv_table_) {
   if (!kv_table_) return;  // the role's KV is not SQL: refused inside (no_kv)
   tx_engine_ = std::make_unique<tx_engine>(tx);
   tx_kv_ = std::make_unique<any_records>(make_any_records_of(sql_space<tx_engine>(*tx_engine_, kv_table_), outer.kv_->caps()));
@@ -28,8 +28,6 @@ void database::no_kv() {
                       "write it outside the transaction");
 }
 
-task<void> database::drop(op<std::uint64_t> o) { (void)co_await std::move(o); }
-
 any_sql& database::sql() {
   if (!sql_) throw storage_error(storage_errc::unsupported, std::format("storage {}: no SQL", role_->scheme()));
   return *sql_;
@@ -38,11 +36,6 @@ any_sql& database::sql() {
 task<sql_result> database::run(std::string sql, std::vector<sql_value> params) {
   if (tx_) co_return co_await tx_->query(std::move(sql), std::move(params));
   co_return co_await this->sql().query(std::move(sql), std::move(params));
-}
-
-task<std::int64_t> database::exec_params(std::string sql, std::vector<sql_value> params) {
-  auto r = co_await run(std::move(sql), std::move(params));
-  co_return r.affected;
 }
 
 task<void> database::tx(std::move_only_function<task<void>(database&)> body) {
@@ -117,7 +110,7 @@ task<std::unique_ptr<shard_storage>> shard_storage::open(std::map<std::string, s
     auto* kv = co_await r->records(std::move(spec));
     std::shared_ptr<const table_statements> st;
     if (r->records_over_sql()) st = std::make_shared<const table_statements>(build_record_statements(r->sql()->dialect(), space));
-    s->dbs_.emplace(name, std::make_unique<database>(*r, *kv, std::move(st)));
+    s->dbs_.emplace(name, std::make_unique<database>(*r, *kv, space, std::move(st)));
   }
   std::map<std::string, role_handle*> by_name(s->roles_.begin(), s->roles_.end());
   s->cols_ = std::make_unique<collections>(std::move(by_name), std::move(settings));

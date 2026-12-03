@@ -1,7 +1,8 @@
 // The modules of one shard (spec C.5, C.8, B.7): made in that shard's thread, in dependency order,
 // from their constructors' parameters, which are read by reflection:
 //   another module of the app   -> that module on the same shard
-//   tg::api&, bot_base&, storage::database& -> the shard's
+//   tg::api&, bot_base&, storage::database& -> the shard's (database: the default role)
+//   storage::role<"cache">&, storage::role<"cache", P>& -> that role of the shard (P: bound in code)
 //   const M::config&            -> config.json "modules": {"<name>": {...}} (defaults when absent)
 //   anything else, T&           -> what b.provide<T>(factory) made on this shard
 // A cycle between modules is a compile error. "enabled": false in a module's section leaves it out;
@@ -44,6 +45,7 @@ struct shard_env {
   std::size_t shard = 0;
   tg::api* api = nullptr;
   storage::database* db = nullptr;
+  storage::shard_storage* storage = nullptr;  // every role (storage::role<"name">&)
   bot_base* bot = nullptr;
   std::string modules_json = {};  // config "modules": {...}, raw
   const providers* provided = nullptr;
@@ -227,6 +229,17 @@ class shard_set {
     } else if constexpr (std::same_as<T, storage::database>) {
       if (!env_.db) throw config_error(std::format("module '{}' needs storage, and the bot has none", owner));
       return *env_.db;
+    } else if constexpr (storage::is_role<T>) {
+      if (!env_.storage) throw config_error(std::format("module '{}' needs storage role \"{}\", and the bot has no storage", owner, T::name));
+      auto& made = provided_[std::type_index(typeid(T))];  // one per shard, shared by the modules that ask
+      if (!made) {
+        try {
+          made = std::make_shared<T>(*env_.storage);
+        } catch (const std::exception& e) {
+          throw config_error(std::format("module '{}': {}", owner, e.what()));
+        }
+      }
+      return *static_cast<T*>(made.get());
     } else if constexpr (std::same_as<T, bot_base>) {
       if (!env_.bot) throw config_error(std::format("module '{}' needs the bot, and there is none here", owner));
       return *env_.bot;

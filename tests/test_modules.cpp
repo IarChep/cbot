@@ -5,6 +5,7 @@ import cbot;
 import cbot.test.modfix;
 import cbot.testing.bot;
 import cbot.testing.harness;
+import cbot.storage.providers.builtin;
 
 using namespace cbot;
 
@@ -146,6 +147,42 @@ struct [[=cbot::module("b")]] b {
   [[=cbot::on::state(st::s)]] void in(context&) {}
 };
 }  // namespace twice_state
+
+// ---- storage plan task 18: roles as constructor parameters, the static binding ----
+namespace rl {
+struct seen {
+  std::size_t shard;
+  void* config_db;  // storage::database of role "cache"
+  void* static_db;  // storage::static_database<memory_provider> of role "cache"
+};
+std::mutex g_m;
+std::vector<seen> g_seen, g_twin;
+struct [[=cbot::module("cacher")]] cacher {
+  storage::role<"cache">& any;
+  storage::role<"cache", storage::memory_provider>& mem;
+  cacher(storage::role<"cache">& a, storage::role<"cache", storage::memory_provider>& m) : any(a), mem(m) {
+    std::lock_guard l(g_m);
+    g_seen.push_back({shard_id(), &a.db(), &m.db()});
+  }
+};
+struct [[=cbot::module("twin")]] twin {  // asks for the same role: the same object on its shard
+  storage::role<"cache", storage::memory_provider>& mem;
+  explicit twin(storage::role<"cache", storage::memory_provider>& m) : mem(m) {
+    std::lock_guard l(g_m);
+    g_twin.push_back({shard_id(), nullptr, &m.db()});
+  }
+};
+}  // namespace rl
+namespace rl_unknown {
+struct [[=cbot::module("lost")]] lost {
+  explicit lost(storage::role<"nope">&) {}
+};
+}  // namespace rl_unknown
+namespace rl_wrong {
+struct [[=cbot::module("wrong")]] wrong {
+  explicit wrong(storage::role<"cache", storage::redis_provider>&) {}
+};
+}  // namespace rl_wrong
 
 namespace cyc {
 struct b_mod;
@@ -435,6 +472,56 @@ void bench() {
 
 }  // namespace
 
+template <auto Root>
+std::string start_error() {
+  try {
+    testing::harness<Root> h({.threads = 1});
+  } catch (const config_error& e) {
+    return e.what();
+  }
+  return "";
+}
+
+void roles() {
+  {
+    testing::harness<^^rl> t({.threads = 4});
+    std::set<std::size_t> shards;
+    std::set<void*> configs, statics;
+    for (auto& s : rl::g_seen) shards.insert(s.shard), configs.insert(s.config_db), statics.insert(s.static_db);
+    expect(rl::g_seen.size() == 4 && shards.size() == 4 && configs.size() == 4 && statics.size() == 4,
+           std::format("role<\"cache\">& and role<\"cache\", memory_provider>&: an object per shard ({} modules)", rl::g_seen.size()));
+    bool same = rl::g_twin.size() == 4;
+    for (auto& w : rl::g_twin)
+      same = same && std::ranges::any_of(rl::g_seen, [&](auto& s) { return s.shard == w.shard && s.static_db == w.static_db; });
+    expect(same, "two modules asking for one role on a shard get the same object");
+
+    t.bot().routes().command("put", [](context& c) -> task<> {
+      co_await c.db<"cache", storage::memory_provider>().set("k", 5);
+      auto v = co_await c.db("cache").get<int>("k");  // the same records through the config binding
+      co_await c.reply(std::format("got {}", v.value_or(-1)));
+    });
+    t.user(1).send("/put");
+    expect(t.replied("got 5"), "c.db<\"cache\", memory_provider>(): the role's records, a direct call");
+    t.bot().routes().command("with", [](context& c) -> task<> {
+      std::string kind;
+      co_await c.with_db("cache", [&](auto& db) -> task<void> {
+        kind = std::same_as<std::remove_cvref_t<decltype(db)>, storage::static_database<storage::memory_provider>> ? "memory" : "other";
+        co_await db.set("w", 1);
+      });
+      auto w = co_await c.db("cache").get<int>("w");
+      co_await c.reply(std::format("with {} {}", kind, w.value_or(-1)));
+    });
+    t.user(2).send("/with");
+    expect(t.replied("with memory 1"), "with_db: the block runs once with the role's provider type");
+  }
+  auto unknown = start_error<^^rl_unknown>();
+  expect(unknown.contains("lost") && unknown.contains("'nope'") && unknown.contains("configured"),
+         "role<\"nope\">&: a start error naming the module: " + unknown);
+  auto wrong = start_error<^^rl_wrong>();
+  expect(wrong.contains("wrong") && wrong.contains("cache") && wrong.contains("redis_provider"),
+         "role<\"cache\", redis_provider>& with a memory URL: a start error: " + wrong);
+}
+
 int main() {
   expect(true, "tasks 8-9: the rules and the scan are static_asserts");
   cbot::app<^^fx> a(std::string("0:test"));  // builds; run() is not called
@@ -443,5 +530,6 @@ int main() {
   dispatch();
   texts();
   bench();
+  roles();
   return finish();
 }

@@ -7,7 +7,9 @@
 //   variant     closed set of providers, std::visit per op
 //   ready       static provider whose hit completes without a coroutine frame (await_ready = true)
 //   chain7      static, but 7 nested coroutine frames per op (the depth of the old sql_store::get)
-//   database    the facade over a "memory" role: database::get<std::string> (adds JSON parse)
+//   db_any      the facade over a "memory" role from the config: database::get<std::string> (adds JSON parse)
+//   db_static   the same role bound in code: static_database<memory_provider>::get<std::string>
+//   coll_any    a collection<std::string, std::string> over the same role (JSON in records)
 //   op_ready    prototype op<R> holding a ready value (plan task 1: the shape of storage results)
 //   op_task     prototype op<R> wrapping a task
 //   mem_space   the memory provider's space (plan task 9): a hit without a frame
@@ -154,6 +156,24 @@ struct value_of {
 const std::string key = "user:123456";  // SSO: no allocation for the key copy
 const std::string value = "\"Ann\"";
 
+// A typed get (JSON parsed: "Ann") as an awaitable of opt_str carrying `value`, frame-free when ready:
+// the checksum stays the raw rows'.
+template <class O>
+struct parsed {
+  O o;
+  bool await_ready() const noexcept { return o.await_ready(); }
+  template <class P>
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    return o.await_suspend(h);
+  }
+  opt_str await_resume() {
+    auto r = o.await_resume();
+    return r && *r == "Ann" ? opt_str(value) : opt_str{};
+  }
+};
+template <class O>
+parsed(O) -> parsed<O>;
+
 template <class F>
 task<double> measure(long n, F op) {
   std::size_t sum = 0;
@@ -202,7 +222,7 @@ task<void> run_all(long n, bool pick_other) {
   std::map<std::string, std::string> roles{{"default", "memory"}};
   auto st_mem = co_await storage::shard_storage::open(std::move(roles), {});
   auto& db = st_mem->db();
-  co_await db.set(key, std::string(value));
+  co_await db.set(key, std::string("Ann"));
 
   std::vector<std::pair<std::string_view, double>> rows;
   auto row = [&](std::string_view name, double ns) { rows.emplace_back(name, ns); };
@@ -215,11 +235,13 @@ task<void> run_all(long n, bool pick_other) {
   row("op_task", co_await measure(n, [&] { return op_get_task(st, key); }));
   row("ready", co_await measure(n, [&] { return st.get_ready(key); }));
   row("chain7", co_await measure(n, [&] { return chain(st, key, 7); }));
-  // database::get<T> parses JSON: compare as text to keep the checksum
-  row("database", co_await measure(n, [&]() -> task<opt_str> {
-    auto v = co_await db.get<std::string>(key);
-    co_return v ? opt_str(value) : opt_str{};
-  }));
+  // typed gets parse JSON; `parsed` maps the value back to the checksum without a frame
+  auto& sdb = st_mem->bound<storage::memory_provider>("default");
+  auto& coll = *co_await st_mem->cols().open<std::string, std::string>("bench");
+  (void)co_await coll.put(key, std::string("Ann"));
+  row("db_any", co_await measure(n, [&] { return parsed(db.get<std::string>(key)); }));
+  row("db_static", co_await measure(n, [&] { return parsed(sdb.get<std::string>(key)); }));
+  row("coll_any", co_await measure(n, [&] { return parsed(coll.get(key)); }));
   // the memory provider of plan task 9: a hit answered without a frame, directly and through any_records
   auto mp = co_await storage::memory_provider::open(storage::parse_url("memory"));
   auto msp = co_await mp.open_space({"bench"});

@@ -24,27 +24,23 @@ struct kv_opts {
   std::optional<std::int64_t> shard_hint;
 };
 
-// Arguments are copied into the request before the first suspension, so temporaries are fine.
-class database {
+// The KV and SQL calls of a facade, over what the facade D gives: kv() (a record space: any_records,
+// or a provider's space for the static binding) and run(sql, params) (one statement). Arguments are
+// copied into the request before the first suspension, so temporaries are fine.
+template <class D>
+class db_api {
  public:
-  // The facade of `role`, whose KV is the record space `kv`; `kv_table` holds that space's statements
-  // when it is a table of the role's SQL (a transaction then holds KV too), else it is null.
-  database(role_handle& role, any_records& kv, std::shared_ptr<const table_statements> kv_table) noexcept
-      : role_(&role), sql_(role.sql()), kv_(&kv), kv_table_(std::move(kv_table)) {}
-  database(const database&) = delete;
-  database& operator=(const database&) = delete;
-
   // --- KV: values are JSON (cbot.json); a hit in memory is answered without a coroutine frame ---
   template <json::serializable T>
   op<std::optional<T>> get(std::string key, kv_opts o = {}) {
-    auto r = kv().get(key, {o.shard_hint});
+    auto r = self().kv().get(key, record_opts{o.shard_hint});
     if (r.await_ready()) return parse<T>(r.await_resume(), key);
     return get_slow<T>(std::move(r), std::move(key));
   }
   // ttl 0: forever
   template <json::serializable T>
   op<void> set(std::string key, const T& value, std::chrono::seconds ttl = {}, kv_opts o = {}) {
-    auto r = kv().put(std::move(key), json::serialize(value), ttl, {o.shard_hint});
+    auto r = self().kv().put(std::move(key), json::serialize(value), ttl, record_opts{o.shard_hint});
     if (r.await_ready()) {
       (void)r.await_resume();
       return {};
@@ -52,16 +48,18 @@ class database {
     return drop(std::move(r));
   }
   // false if it did not exist
-  op<bool> remove(std::string key, kv_opts o = {}) { return kv().remove(std::move(key), {}, {o.shard_hint}); }
+  op<bool> remove(std::string key, kv_opts o = {}) {
+    return self().kv().remove(std::move(key), std::nullopt, record_opts{o.shard_hint});
+  }
   // Atomic add; an absent key counts as 0; the value is kept as decimal text. A value that is not an
   // integer throws storage_error (invalid).
   op<std::int64_t> incr(std::string key, std::int64_t by = 1, kv_opts o = {}) {
-    return kv().add(std::move(key), by, {o.shard_hint});
+    return self().kv().add(std::move(key), by, record_opts{o.shard_hint});
   }
   // A value with the version to pass to compare_and_set.
   template <json::serializable T>
   task<std::optional<versioned_value<T>>> get_versioned(std::string key, kv_opts o = {}) {
-    auto r = co_await kv().get(key, {o.shard_hint});
+    auto r = co_await self().kv().get(key, record_opts{o.shard_hint});
     if (!r) co_return std::nullopt;
     co_return versioned_value<T>{value_of<T>(r->value, key), r->version};
   }
@@ -69,8 +67,8 @@ class database {
   template <json::serializable T>
   op<bool> compare_and_set(std::string key, std::uint64_t expected, const T& value, std::chrono::seconds ttl = {},
                            kv_opts o = {}) {
-    if (expected == 0) return kv().create(std::move(key), json::serialize(value), ttl, {o.shard_hint});
-    return kv().replace(std::move(key), json::serialize(value), expected, ttl, {o.shard_hint});
+    if (expected == 0) return self().kv().create(std::move(key), json::serialize(value), ttl, record_opts{o.shard_hint});
+    return self().kv().replace(std::move(key), json::serialize(value), expected, ttl, record_opts{o.shard_hint});
   }
   template <json::serializable T>
   task<std::vector<std::optional<T>>> get_many(std::vector<std::string> keys, kv_opts o = {}) {
@@ -78,7 +76,7 @@ class database {
     out.reserve(keys.size());
     record_opts ro{o.shard_hint};  // named: a braced temporary in a looping coroutine is an ICE in GCC 16
     for (auto& k : keys) {
-      auto r = co_await kv().get(k, ro);
+      auto r = co_await self().kv().get(k, ro);
       out.push_back(r ? std::optional<T>(value_of<T>(r->value, k)) : std::nullopt);
     }
     co_return out;
@@ -86,7 +84,7 @@ class database {
   // Keys starting with `prefix`, sorted, expired ones skipped.
   template <json::serializable T>
   task<std::vector<std::pair<std::string, T>>> scan(std::string prefix, kv_opts o = {}) {
-    auto raw = co_await kv().scan(std::move(prefix), {o.shard_hint});
+    auto raw = co_await self().kv().scan(std::move(prefix), record_opts{o.shard_hint});
     std::vector<std::pair<std::string, T>> out;
     out.reserve(raw.size());
     for (auto& [k, r] : raw) {
@@ -109,7 +107,7 @@ class database {
   // Rows changed.
   template <sql_param... A>
   task<std::int64_t> exec(std::string sql, const A&... args) {
-    return exec_params(std::move(sql), std::vector<sql_value>{rows::to_sql(args)...});
+    return affected(std::move(sql), std::vector<sql_value>{rows::to_sql(args)...});
   }
   // INSERT INTO table(<field names>) VALUES(?, ...) from an aggregate's fields.
   template <class Row>
@@ -125,8 +123,85 @@ class database {
       marks += '?';
       params.push_back(rows::to_sql(row.[:m:]));
     }
-    return exec_params(std::format("INSERT INTO {}({}) VALUES({})", table, cols, marks), std::move(params));
+    return affected(std::format("INSERT INTO {}({}) VALUES({})", table, cols, marks), std::move(params));
   }
+
+ private:
+  D& self() noexcept { return static_cast<D&>(*this); }
+  template <class T>
+  static T value_of(const std::string& text, std::string_view key) {
+    auto v = json::parse<T>(text);
+    if (!v) throw storage_error(storage_errc::invalid, std::format("kv '{}': {}", key, v.error()));
+    return std::move(*v);
+  }
+  template <class T>
+  static std::optional<T> parse(std::optional<record> r, std::string_view key) {
+    if (!r) return std::nullopt;
+    return value_of<T>(r->value, key);
+  }
+  template <class T>
+  static task<std::optional<T>> get_slow(op<std::optional<record>> o, std::string key) {
+    co_return parse<T>(co_await std::move(o), key);
+  }
+  template <class R>
+  static task<void> drop(op<R> o) {
+    (void)co_await std::move(o);
+  }
+  template <class R>
+  task<std::vector<R>> query_rows(std::string sql, std::vector<sql_value> params) {
+    auto r = co_await self().run(std::move(sql), std::move(params));
+    std::vector<R> out;
+    out.reserve(r.rows.size());
+    for (std::size_t i = 0; i < r.rows.size(); ++i) out.push_back(rows::row_to<R>(r, i));
+    co_return out;
+  }
+  template <class R>
+  task<std::optional<R>> first_row(std::string sql, std::vector<sql_value> params) {
+    auto r = co_await self().run(std::move(sql), std::move(params));
+    if (r.rows.empty()) co_return std::nullopt;
+    co_return rows::row_to<R>(r, 0);
+  }
+  template <class = void>
+  task<std::int64_t> affected(std::string sql, std::vector<sql_value> params) {
+    auto r = co_await self().run(std::move(sql), std::move(params));
+    co_return r.affected;
+  }
+};
+
+template <class P>
+class static_database;
+
+namespace detail {
+struct no_engine {};
+// Chosen lazily: naming P::space or sql_engine<P> for a provider without it is an error.
+template <class P, bool = records_provider<P>>
+struct space_of {
+  using type = sql_space<sql_engine<P>>;  // records over the provider's SQL
+};
+template <class P>
+struct space_of<P, true> {
+  using type = typename P::space;
+};
+template <class P, bool = sql_provider<P>>
+struct engine_of {
+  using type = no_engine;
+};
+template <class P>
+struct engine_of<P, true> {
+  using type = sql_engine<P>;
+};
+}  // namespace detail
+
+// The facade of a role from the config (c.db(), c.db("cache")): one indirect call per operation.
+class database : public db_api<database> {
+ public:
+  // The facade of `role`, whose KV is the record space `kv` named `kv_space`; `kv_table` holds that
+  // space's statements when it is a table of the role's SQL (a transaction then holds KV too).
+  database(role_handle& role, any_records& kv, std::string kv_space, std::shared_ptr<const table_statements> kv_table) noexcept
+      : role_(&role), sql_(role.sql()), kv_(&kv), kv_space_(std::move(kv_space)), kv_table_(std::move(kv_table)) {}
+  database(const database&) = delete;
+  database& operator=(const database&) = delete;
+
   // One statement, as the database returns it.
   task<sql_result> run(std::string sql, std::vector<sql_value> params = {});
 
@@ -150,55 +225,88 @@ class database {
   any_sql& sql();
   role_handle& role() noexcept { return *role_; }
 
- private:
-  database(database& outer, sql_tx& tx);  // the facade of a transaction (tx)
-
   inline any_records& kv() {
     if (!kv_) [[unlikely]]
       no_kv();
     return *kv_;
   }
+
+ private:
+  template <class P>
+  friend class static_database;
+  database(database& outer, sql_tx& tx);  // the facade of a transaction (tx)
   [[noreturn]] static void no_kv();
-  template <class T>
-  static T value_of(const std::string& text, std::string_view key) {
-    auto v = json::parse<T>(text);
-    if (!v) throw storage_error(storage_errc::invalid, std::format("kv '{}': {}", key, v.error()));
-    return std::move(*v);
-  }
-  template <class T>
-  static std::optional<T> parse(std::optional<record> r, std::string_view key) {
-    if (!r) return std::nullopt;
-    return value_of<T>(r->value, key);
-  }
-  template <class T>
-  static task<std::optional<T>> get_slow(op<std::optional<record>> o, std::string key) {
-    co_return parse<T>(co_await std::move(o), key);
-  }
-  static task<void> drop(op<std::uint64_t> o);
-  template <class R>
-  task<std::vector<R>> query_rows(std::string sql, std::vector<sql_value> params) {
-    auto r = co_await run(std::move(sql), std::move(params));
-    std::vector<R> out;
-    out.reserve(r.rows.size());
-    for (std::size_t i = 0; i < r.rows.size(); ++i) out.push_back(rows::row_to<R>(r, i));
-    co_return out;
-  }
-  template <class R>
-  task<std::optional<R>> first_row(std::string sql, std::vector<sql_value> params) {
-    auto r = co_await run(std::move(sql), std::move(params));
-    if (r.rows.empty()) co_return std::nullopt;
-    co_return rows::row_to<R>(r, 0);
-  }
-  task<std::int64_t> exec_params(std::string sql, std::vector<sql_value> params);
 
   role_handle* role_;
   any_sql* sql_;
   sql_tx* tx_ = nullptr;  // inside tx: every statement goes here
   any_records* kv_;       // null inside a transaction of a role whose KV is not SQL
+  std::string kv_space_;
   std::shared_ptr<const table_statements> kv_table_;
   // a transaction's own: the engine over its statements and the KV over that
   std::unique_ptr<tx_engine> tx_engine_;
   std::unique_ptr<any_records> tx_kv_;
+};
+
+// The facade of a role bound to provider type P in code (spec 4.5): the same calls, every one a
+// direct call into P (its record space, or records over its SQL engine), no indirect call. tx,
+// pipeline and migrate are the config facade's (a transaction's statements go through sql_tx anyway).
+template <class P>
+class static_database : public db_api<static_database<P>> {
+  using space_type = typename detail::space_of<P>::type;
+  static constexpr bool has_engine = sql_provider<P>;
+  using engine_type = typename detail::engine_of<P>::type;
+
+ public:
+  // Throws config_error when `role` is another provider (its URL's scheme), or P opens record spaces
+  // asynchronously (then use the config binding).
+  static_database(std::string_view name, database& dyn) : dyn_(&dyn) {
+    auto* h = dyn.role().template holder_as<P>();
+    if (!h)
+      throw config_error(std::format("storage role \"{}\" ({}:) is bound to {} in code: its URL names another provider",
+                                     name, dyn.role().scheme(), std::meta::display_string_of(^^P)));
+    p_ = &h->p;
+    if constexpr (has_engine) engine_ = &h->sql_side.engine;
+    if constexpr (records_provider<P>) {
+      auto o = p_->open_space(space_spec{.name = dyn.kv_space_, .ttl = true});
+      if (!o.await_ready())
+        throw config_error(std::format("storage role \"{}\": {} opens record spaces asynchronously; bind it from the config",
+                                       name, std::meta::display_string_of(^^P)));
+      space_.emplace(o.await_resume());
+    } else {
+      space_.emplace(*engine_, dyn.kv_table_);
+    }
+  }
+  static_database(const static_database&) = delete;
+  static_database& operator=(const static_database&) = delete;
+
+  inline space_type& kv() noexcept { return *space_; }
+  // One statement on P's engine; storage_error (unsupported) for a provider without SQL.
+  task<sql_result> run(std::string sql, std::vector<sql_value> params = {}) {
+    if constexpr (has_engine)
+      return engine_->query(std::move(sql), std::move(params));
+    else
+      throw storage_error(storage_errc::unsupported, std::format("{}: no SQL", std::meta::display_string_of(^^P)));
+  }
+  task<void> tx(std::move_only_function<task<void>(database&)> body) { return dyn_->tx(std::move(body)); }
+  task<independent_results> pipeline(batch_mode mode, std::vector<sql_statement> statements) {
+    return dyn_->pipeline(mode, std::move(statements));
+  }
+  task<void> migrate(std::vector<std::string> steps) { return dyn_->migrate(std::move(steps)); }
+
+  P& provider() noexcept { return *p_; }
+  engine_type& sql() noexcept
+    requires has_engine
+  {
+    return *engine_;
+  }
+  database& dynamic() noexcept { return *dyn_; }
+
+ private:
+  database* dyn_;
+  P* p_ = nullptr;
+  engine_type* engine_ = nullptr;
+  std::optional<space_type> space_;
 };
 
 // One shard's storage: its roles (each distinct URL opened once), the collections over them and a
@@ -215,6 +323,15 @@ class shard_storage {
   database& db(std::string_view role = "default");
   role_handle& role(std::string_view role);
   collections& cols() noexcept { return *cols_; }
+  // The role bound to provider type P in code, made once per (role, P); config_error if the role's
+  // URL names another provider.
+  template <class P>
+  static_database<P>& bound(std::string_view role) {
+    auto key = std::pair(std::string(role), std::type_index(typeid(P)));
+    auto it = bound_.find(key);
+    if (it == bound_.end()) it = bound_.emplace(key, std::make_shared<static_database<P>>(role, db(role))).first;
+    return *static_cast<static_database<P>*>(it->second.get());
+  }
 
  private:
   shard_storage() = default;
@@ -224,6 +341,39 @@ class shard_storage {
   std::map<std::string, role_handle*, std::less<>> roles_;
   std::unique_ptr<collections> cols_;
   std::map<std::string, std::unique_ptr<database>, std::less<>> dbs_;
+  std::map<std::pair<std::string, std::type_index>, std::shared_ptr<void>> bound_;  // static_database<P>
 };
+
+// A role as a constructor parameter of a module or a service (spec 4.5), one object per shard:
+// storage::role<"cache">& — bound from the config (database); storage::role<"cache", P>& — bound to
+// provider type P in code (static_database<P>: direct calls; the role's URL must name P).
+template <fixed_name N, class P = void>
+class role {
+ public:
+  static constexpr std::string_view name = N.view();
+  explicit role(shard_storage& s) : db_(&s.bound<P>(name)) {}
+  static_database<P>& db() noexcept { return *db_; }
+  static_database<P>* operator->() noexcept { return db_; }
+  P& provider() noexcept { return db_->provider(); }
+
+ private:
+  static_database<P>* db_;
+};
+template <fixed_name N>
+class role<N, void> {
+ public:
+  static constexpr std::string_view name = N.view();
+  explicit role(shard_storage& s) : db_(&s.db(name)) {}
+  database& db() noexcept { return *db_; }
+  database* operator->() noexcept { return db_; }
+
+ private:
+  database* db_;
+};
+
+template <class T>
+inline constexpr bool is_role = false;
+template <fixed_name N, class P>
+inline constexpr bool is_role<role<N, P>> = true;
 
 }  // namespace cbot::storage
