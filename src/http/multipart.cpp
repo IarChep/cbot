@@ -63,7 +63,7 @@ std::generator<std::span<const char>> chunks(const multipart_body& body) {
       co_yield std::span<const char>(*s);
     } else {
       // shortcut: reads the file on the calling (loop) thread in 64 KiB pieces — fast from page
-      // cache; move to run_blocking if uploads from slow disks ever stall the loop
+      // cache; move to offload if uploads from slow disks ever stall the loop
       auto& path = std::get<std::filesystem::path>(p.data);
       std::ifstream f(path, std::ios::binary);
       if (!f) throw std::runtime_error(std::format("cannot open '{}'", path.string()));

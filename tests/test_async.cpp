@@ -57,24 +57,24 @@ int main() {
     expect(order == std::vector<int>{2, 1}, "sleep_orders_wakeups");
   }
 
-  // run_blocking_threads
+  // offload: threads
   {
     auto loop_id = std::this_thread::get_id();
     auto body = [&]() -> task<void> {
-      auto [pool_id, v] = co_await run_blocking([] { return std::pair{std::this_thread::get_id(), 7}; });
-      expect(pool_id != loop_id, "run_blocking runs on pool thread");
-      expect(std::this_thread::get_id() == loop_id, "run_blocking resumes on loop thread");
-      expect(v == 7, "run_blocking result");
+      auto [pool_id, v] = co_await offload([] { return std::pair{std::this_thread::get_id(), 7}; });
+      expect(pool_id != loop_id, "offload runs on pool thread");
+      expect(std::this_thread::get_id() == loop_id, "offload resumes on loop thread");
+      expect(v == 7, "offload result");
     };
     loop.run(body());
   }
 
-  // run_blocking_throws
+  // offload: throws
   {
     auto body = []() -> task<void> {
-      co_await run_blocking([] { throw cbot::storage_error("db down"); });
+      co_await offload([] { throw cbot::storage_error("db down"); });
     };
-    expect_throws<cbot::storage_error>([&] { loop.run(body()); }, "run_blocking_throws");
+    expect_throws<cbot::storage_error>([&] { loop.run(body()); }, "offload: an exception reaches the awaiter");
   }
 
   // async_mutex_serializes
@@ -180,7 +180,7 @@ int main() {
     };
     auto quiet = []() -> task<void> { co_await sleep(30ms); };
     auto t0 = clock::now();
-    auto [a, b, c] = loop.run(all(slow(1), slow(2), quiet()));
+    auto [a, b, c] = loop.run(when_all(slow(1), slow(2), quiet()));
     expect(clock::now() - t0 < 55ms, "all: concurrent");
     expect(a == 1 && b == 2 && std::is_same_v<decltype(c), std::monostate>, "all: tuple result");
 
@@ -190,16 +190,16 @@ int main() {
       throw std::runtime_error("boom");
     };
     auto late = [&]() -> task<void> { return stop_seen(sleep(20ms), second_unwound); };
-    expect_throws<std::runtime_error>([&] { loop.run(all(boom(), late())); }, "all: rethrows");
+    expect_throws<std::runtime_error>([&] { loop.run(when_all(boom(), late())); }, "when_all: rethrows");
     expect(second_unwound, "all: cancels the rest and waits for them before rethrowing");
 
     std::vector<task<int>> v;
     for (int i = 0; i < 3; ++i) v.push_back(slow(i));
-    expect(loop.run(all(std::move(v))) == std::vector<int>{0, 1, 2}, "all(vector<task<T>>)");
+    expect(loop.run(when_all(std::move(v))) == std::vector<int>{0, 1, 2}, "when_all(vector<task<T>>)");
     std::vector<task<void>> vv;
     vv.push_back(quiet());
     vv.push_back(quiet());
-    loop.run(all(std::move(vv)));
+    loop.run(when_all(std::move(vv)));
   }
 
   // async_mutex::scoped: second coroutine enters only after the first guard is destroyed

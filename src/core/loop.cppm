@@ -458,12 +458,6 @@ auto stopped_as_optional(A a) {
 template <class F>
 task<std::invoke_result_t<F>> offload(F f);
 
-// Phase-3 name of offload, kept for the public API.
-template <class F>
-task<std::invoke_result_t<F>> run_blocking(F f) {
-  return offload(std::move(f));
-}
-
 }  // namespace cbot
 
 // ---------------------------------------------------------------------------------------------

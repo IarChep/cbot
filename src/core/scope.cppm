@@ -323,14 +323,4 @@ auto timeout(std::chrono::milliseconds d, A a) {
   return timeout(d, detail::as_task(std::move(a)));
 }
 
-// Phase-3 name of when_all, kept for the public API.
-template <class... T>
-auto all(task<T>... ts) {
-  return when_all(std::move(ts)...);
-}
-template <class T>
-auto all(std::vector<task<T>> ts) {
-  return when_all(std::move(ts));
-}
-
 }  // namespace cbot

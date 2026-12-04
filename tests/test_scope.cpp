@@ -61,7 +61,7 @@ bool within(std::chrono::milliseconds limit, F f) {
 // Reads its own frame from a pool job (as sql_store::run does with its parameters).
 task<void> offload_reading_frame(std::atomic<bool>& done) {
   std::string local(64, 'x');
-  co_await run_blocking([&] {
+  co_await offload([&] {
     std::this_thread::sleep_for(100ms);
     if (local.size() == 64) done = true;
   });

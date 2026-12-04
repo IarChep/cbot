@@ -117,7 +117,7 @@ task<io> wait_fd(std::intptr_t fd, io want, std::chrono::milliseconds timeout) {
 }
 
 task<std::vector<endpoint>> resolve(std::string host, std::uint16_t port) {
-  co_return co_await run_blocking([host = std::move(host), port] {
+  co_return co_await offload([host = std::move(host), port] {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;

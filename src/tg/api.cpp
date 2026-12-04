@@ -174,7 +174,7 @@ task<void> sent_message::remove() {
 
 task<void> api::download(std::string file_id, std::filesystem::path to) {
   auto data = co_await download(std::move(file_id));
-  co_await run_blocking([&] {
+  co_await offload([&] {
     std::ofstream out(to, std::ios::binary);
     out.write(data.data(), std::streamsize(data.size()));
     if (!out) throw std::runtime_error(std::format("cannot write '{}'", to.string()));
