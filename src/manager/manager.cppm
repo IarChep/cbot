@@ -93,12 +93,24 @@ class manager final : public detail::manager_base {
     co_return created;
   }
 
-  // One turn: a copy of the entity -> f(copy) -> the storage -> the cache. f is void(T&). An absent
-  // entity: storage_error (not_found). With a [[=cbot::version]] field the write is a compare-and-set:
-  // a change made past this manager means a re-read and f again, up to 3 times, then
-  // storage_error (conflict) — so f may run more than once: keep side effects out of it.
+  // One turn: a copy of the entity -> f(copy) -> the storage -> the cache. f is void(T&), or
+  // task<void>(T&) for I/O (no dialog: ask() inside throws std::logic_error), cut at the entity's
+  // turn_timeout (timeout_error). An absent entity: storage_error (not_found). With a
+  // [[=cbot::version]] field the write is a compare-and-set: a change made past this manager means a
+  // re-read and f again, up to 3 times, then storage_error (conflict) — so f may run more than once:
+  // keep side effects out of it. A stop during f rolls the turn back; once f is done, the write and
+  // the cache change finish even if the caller is stopped (a commit). Not inside another update or
+  // db.tx (std::logic_error): two turns waiting for each other would never end.
   template <class F>
   task<void> update(key_type k, F f) {
+    using R = std::invoke_result_t<F&, T&>;
+    static_assert(std::is_void_v<R> || std::same_as<R, task<void>>,
+                  "manager::update: the function is void(T&) or task<void>(T&)");
+    if (co_await detail::inside_transaction())
+      throw std::logic_error(std::format("manager '{}': a manager's update cannot start inside another update or a transaction "
+                                         "(two turns would wait for each other): update one entity after the other",
+                                         policy.name));
+    co_await detail::mark_transaction();  // ask() and another update below this frame throw
     turn_hold hold(*this, k);
     co_await lock_turn(hold);
     entry* e = co_await load(k);
@@ -109,9 +121,12 @@ class manager final : public detail::manager_base {
         if (!e->version_known) e = co_await refresh(k);
       }
       T copy = e->value;
-      f(copy);
+      if constexpr (std::is_void_v<R>)
+        f(copy);
+      else
+        co_await timeout(policy.turn_timeout, f(copy));
       if constexpr (policy.versioned) {
-        bool written = co_await write_replace(k, copy, e->db_version);
+        bool written = co_await detail::unstoppable(write_replace(k, copy, e->db_version));
         if (written) {
           e->value = std::move(copy);
           e->version_known = false;  // replace does not say the new version: the next update reads it
@@ -123,7 +138,7 @@ class manager final : public detail::manager_base {
           throw storage_error(storage_errc::conflict,
                               std::format("manager '{}': entity {} changed past the manager 3 times in a row", policy.name, k));
       } else {
-        auto version = co_await write_put(k, copy);
+        auto version = co_await detail::unstoppable(write_put(k, copy));
         e->value = std::move(copy);
         e->db_version = version;
         e->version_known = true;
@@ -191,11 +206,55 @@ class manager final : public detail::manager_base {
 
   static const key_type& key_of(const T& v) noexcept { return v.[:manager_detail::key_member(^^T):]; }
 
+  // One read of a key in flight (single-flight): the callers that miss meanwhile wait for it and get
+  // its result or its error; nothing of it is kept once it ends (the next miss reads again).
+  struct load_state {
+    event done;
+    std::exception_ptr error;
+    bool absent = false;
+    bool finished = false;  // false when the reader was stopped: a waiter reads itself
+  };
+  // The reader's part: always wakes the waiters and leaves the map, a stop included.
+  struct load_hold {
+    manager& self;
+    key_type key;
+    std::shared_ptr<load_state> st;
+    ~load_hold() {
+      self.loads_.erase(key);
+      st->done.set();
+    }
+  };
+
   // The cached entry, or the entity read from storage into the cache; nullptr if absent. An entry
   // that reached the cache while the read was out (a turn's commit) wins over what was read.
   task<entry*> load(key_type k) {
     co_await open();
-    if (auto* e = cache_.peek(k)) co_return e;
+    for (;;) {
+      if (auto* e = cache_.peek(k)) co_return e;
+      auto it = loads_.find(k);
+      if (it == loads_.end()) break;
+      auto st = it->second;  // shared: the reader erases its entry before the waiters run
+      co_await st->done.wait();
+      if (st->error) std::rethrow_exception(st->error);
+      if (st->absent) co_return nullptr;
+    }
+    auto st = std::make_shared<load_state>();
+    loads_.emplace(k, st);
+    load_hold hold{*this, k, st};
+    std::exception_ptr failed;
+    entry* got = nullptr;
+    try {
+      got = co_await read_into_cache(k);
+    } catch (...) {
+      failed = std::current_exception();
+    }
+    st->finished = true;
+    st->absent = !failed && !got;
+    st->error = failed;
+    if (failed) std::rethrow_exception(failed);
+    co_return got;
+  }
+  task<entry*> read_into_cache(key_type k) {
     entry fresh;
     if constexpr (policy.versioned) {
       auto r = co_await col_->get_versioned(k);
@@ -268,6 +327,7 @@ class manager final : public detail::manager_base {
   std::shared_ptr<event> opening_;  // set while the collection opens
   detail::sieve_cache<key_type, entry> cache_;
   std::unordered_map<key_type, turn_state> turns_;
+  std::unordered_map<key_type, std::shared_ptr<load_state>> loads_;
 };
 
 }  // namespace cbot

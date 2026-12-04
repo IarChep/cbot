@@ -8,6 +8,9 @@ import cbot.manager;
 import cbot.storage.collection;
 import cbot.storage.roles;
 import cbot.storage.database;
+import cbot.bot.context;
+import cbot.bot.router;
+import cbot.testing.bot;
 import cbot.testing;
 
 using namespace cbot;
@@ -45,6 +48,10 @@ struct [[=cbot::entity("vusers")]] vuser {
   int points = 0;
   [[=cbot::version]] std::uint64_t version = 0;
 };
+struct [[=cbot::entity("slow"), =cbot::turn_timeout(std::chrono::milliseconds(50))]] slow {
+  [[=cbot::key]] std::int64_t id = 0;
+  int points = 0;
+};
 struct [[=cbot::entity("fusers")]] fuser {
   [[=cbot::key]] std::int64_t id = 0;
   int points = 0;
@@ -59,9 +66,13 @@ struct failing_users {
   static inline std::map<std::int64_t, ents::fuser> data;
   static inline int reads = 0;
   static inline bool fail_put = false;
+  static inline bool fail_get = false;
+  static inline std::chrono::milliseconds delay{0};
   explicit failing_users(storage::role_handle&) {}
   task<std::optional<ents::fuser>> get(const std::int64_t& k) {
     ++reads;
+    if (delay.count() > 0) co_await sleep(delay);
+    if (fail_get) throw storage_error(storage_errc::unavailable, "the database is down");
     auto it = data.find(k);
     co_return it == data.end() ? std::nullopt : std::optional(it->second);
   }
@@ -214,6 +225,185 @@ task<void> local_suite(std::string url) {
          url + ": unknown_outcome -> the cache entry is dropped, the next get reads the storage");
 }
 
+// ---- turns (task 5) ----
+task<std::optional<ents::fuser>> get_fuser(manager<ents::fuser>& f, std::int64_t k) { co_return co_await f.get(k); }
+task<int> get_fuser_failed(manager<ents::fuser>& f, std::int64_t k) {
+  try {
+    (void)co_await f.get(k);
+  } catch (const storage_error&) {
+    co_return 1;
+  }
+  co_return 0;
+}
+
+task<void> turns_suite() {
+  std::map<std::string, std::string> roles{{"default", "memory"}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  manager<ents::user> m(*st);
+  (void)co_await m.insert(ents::user{1, "A", 0});
+  (void)co_await m.insert(ents::user{2, "B", 0});
+  {  // an asynchronous update holds its turn; get does not wait and sees the last committed value
+    std::optional<ents::user> during;
+    co_await scope::run([&](scope& sc) -> task<void> {
+      sc.spawn(m.update(1, [](ents::user& u) -> task<void> {
+        co_await sleep(std::chrono::milliseconds(20));
+        u.points = 7;
+      }));
+      co_await sleep(std::chrono::milliseconds(5));
+      during = co_await m.get(1);
+    });
+    auto after = co_await m.get(1);
+    expect(during && during->points == 0 && after->points == 7, "async update: get during the turn sees the committed value");
+  }
+  {  // one key: FIFO; two keys: in parallel
+    std::vector<int> order;
+    auto t0 = now();
+    co_await scope::run([&](scope& sc) -> task<void> {  // arrivals in a known order (spawns may start in any order)
+      sc.spawn(m.update(1, [&order](ents::user&) -> task<void> {
+        co_await sleep(std::chrono::milliseconds(20));
+        order.push_back(1);
+      }));
+      sc.spawn(m.update(2, [](ents::user&) -> task<void> { co_await sleep(std::chrono::milliseconds(20)); }));
+      co_await sleep(std::chrono::milliseconds(2));
+      sc.spawn(m.update(1, [&order](ents::user&) -> task<void> {
+        order.push_back(2);
+        co_return;
+      }));
+      co_await sleep(std::chrono::milliseconds(2));
+      sc.spawn(m.update(1, [&order](ents::user&) -> task<void> {
+        order.push_back(3);
+        co_return;
+      }));
+    });
+    auto took = now() - t0;
+    expect(order == std::vector<int>{1, 2, 3}, "turns of one key: in the order they came");
+    expect(took < std::chrono::milliseconds(39), std::format("turns of two keys run in parallel ({})", std::chrono::duration_cast<std::chrono::milliseconds>(took)));
+  }
+  {  // turn_timeout: rolled back, the next turn proceeds
+    manager<ents::slow> sm(*st);
+    (void)co_await sm.insert(ents::slow{1, 0});
+    bool timed_out = false;
+    try {
+      co_await sm.update(1, [](ents::slow& x) -> task<void> {
+        x.points = 9;
+        co_await sleep(std::chrono::seconds(1));
+      });
+    } catch (const timeout_error&) {
+      timed_out = true;
+    }
+    auto kept = co_await sm.get(1);
+    co_await sm.update(1, [](ents::slow& x) { x.points = 3; });
+    auto next = co_await sm.get(1);
+    expect(timed_out && kept->points == 0 && next->points == 3, "turn_timeout: timeout_error, rolled back, the key's next turn runs");
+  }
+  {  // no update inside an update or a transaction; get inside is fine
+    std::string inner, in_tx;
+    std::optional<ents::user> seen;
+    co_await m.update(1, [&](ents::user&) -> task<void> {
+      seen = co_await m.get(2);
+      try {
+        co_await m.update(2, [](ents::user& u) { ++u.points; });
+      } catch (const std::logic_error& e) {
+        inner = e.what();
+      }
+    });
+    co_await st->db().tx([&](storage::database&) -> task<void> {
+      try {
+        co_await m.update(2, [](ents::user& u) { ++u.points; });
+      } catch (const std::logic_error& e) {
+        in_tx = e.what();
+      }
+    });
+    expect(seen && inner.contains("cannot start inside another update or a transaction") && in_tx.contains("cannot start inside"),
+           "update inside update / db.tx: std::logic_error; get inside: fine");
+  }
+  {  // a stop during the function: rolled back, the turn freed
+    auto before = co_await m.get(2);
+    co_await scope::run([&](scope& sc) -> task<void> {
+      sc.spawn(m.update(2, [](ents::user& u) -> task<void> {
+        u.points = 1000;
+        co_await sleep(std::chrono::hours(1));
+      }));
+      co_await sleep(std::chrono::milliseconds(5));
+      sc.request_stop();
+    });
+    auto after = co_await m.get(2);
+    auto* col = co_await st->cols().open<std::int64_t, ents::user>("users");
+    auto stored = co_await col->get(2);
+    co_await m.update(2, [](ents::user& u) { u.points = 4; });
+    auto next = co_await m.get(2);
+    expect(after->points == before->points && stored->points == before->points && next->points == 4,
+           "a stopped update: nothing written, the turn freed");
+  }
+  {  // three changes past the manager in a row -> conflict; the cache holds the storage's value
+    manager<ents::vuser> vm(*st);
+    auto* vcol = co_await st->cols().open<std::int64_t, ents::vuser>("vusers");
+    (void)co_await vcol->put(5, ents::vuser{5, "W", 0, 0});
+    (void)co_await vm.get(5);
+    int calls = 0;
+    std::optional<storage_errc> code;
+    try {
+      co_await vm.update(5, [&](ents::vuser& u) -> task<void> {
+        ++calls;
+        (void)co_await vcol->put(5, ents::vuser{5, "W", 100 + calls, 0});
+        u.points = -1;
+      });
+    } catch (const storage_error& e) {
+      code = e.code();
+    }
+    auto cached = co_await vm.get(5);
+    expect(code == storage_errc::conflict && calls == 3 && cached->points == 103, std::format("3 conflicts -> conflict ({} calls)", calls));
+  }
+  {  // single-flight: one read for 10 concurrent misses; a failed read reaches all, and is not kept
+    manager<ents::fuser> fm(*st);
+    failing_users::data.clear();
+    failing_users::data[7] = ents::fuser{7, 70};
+    failing_users::delay = std::chrono::milliseconds(10);
+    auto reads = failing_users::reads;
+    std::vector<task<std::optional<ents::fuser>>> gets;
+    for (int i = 0; i < 10; ++i) gets.push_back(get_fuser(fm, 7));
+    auto got = co_await when_all(std::move(gets));
+    expect(failing_users::reads == reads + 1 && std::ranges::all_of(got, [](auto& g) { return g && g->points == 70; }),
+           std::format("single-flight: {} read(s) for 10 misses", failing_users::reads - reads));
+    failing_users::data[8] = ents::fuser{8, 80};
+    failing_users::fail_get = true;
+    reads = failing_users::reads;
+    int failed = 0;
+    std::vector<task<int>> tries;
+    for (int i = 0; i < 10; ++i) tries.push_back(get_fuser_failed(fm, 8));
+    auto results = co_await when_all(std::move(tries));
+    for (int r : results) failed += r;
+    failing_users::fail_get = false;
+    failing_users::delay = {};
+    auto again = co_await fm.get(8);
+    expect(failed == 10 && failing_users::reads == reads + 2 && again && again->points == 80,
+           "single-flight: a failed read reaches every waiter and is not kept");
+  }
+}
+
+// ask() inside update (storage spec 7.2), through a bot
+void ask_inside_update() {
+  testing::fake_bot bot({.threads = 1});
+  manager<ents::user> m(bot.storage());
+  bot.run(m.insert(ents::user{1, "A", 0}));
+  std::string what;
+  bot.routes().command("rename", [&m](context& c) -> task<> {
+    co_await m.update(1, [&c](ents::user& u) -> task<void> { u.name = co_await c.ask("New name?"); });
+  });
+  bot.routes().on_error([&what](context&, std::exception_ptr e) -> task<> {
+    try {
+      std::rethrow_exception(e);
+    } catch (const std::logic_error& x) {
+      what = x.what();
+    } catch (...) {
+    }
+    co_return;
+  });
+  auto out = bot.text("/rename");
+  expect(what.contains("manager's update") && std::ranges::none_of(out, [](auto& s) { return s.json.contains("New name?"); }),
+         "ask() inside update: std::logic_error, nothing asked: " + what);
+}
+
 int main() {
   entity_tests();
   sieve_tests();
@@ -222,6 +412,8 @@ int main() {
     event_loop loop;
     loop.run(local_suite("memory"));
     loop.run(local_suite("sqlite::memory:"));
+    loop.run(turns_suite());
   }
+  ask_inside_update();
   return finish();
 }

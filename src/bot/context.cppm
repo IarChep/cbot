@@ -521,7 +521,7 @@ task<T> context::ask(std::string question, ask_options<T> opts) {
   asked_ = true;
   // waiting for a person inside db.tx would hold a connection and its locks for minutes (spec 7.2)
   if (co_await detail::inside_transaction())
-    throw std::logic_error("ask() inside a transaction: collect the answers first, then write");
+    throw std::logic_error("ask() inside a transaction or a manager's update: collect the answers first, then write");
   co_await reply(std::move(question), std::move(opts.keyboard));
   for (;;) {
     co_await dialog_->next_update();
