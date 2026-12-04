@@ -184,8 +184,10 @@ schema_plan plan_schema(const sql_dialect& d, const table_statements& st, std::s
   auto q = [&](std::string_view id) { return std::format("{0}{1}{0}", d.quote, id); };
   const auto t = q(st.table);
   // What the existing rows get in a new NOT NULL column. A parenthesized constant: MySQL 8 takes a
-  // TEXT default only as an expression; SQLite 3.54, Postgres and MariaDB take it as well.
+  // TEXT default only as an expression; SQLite 3.54, Postgres and MariaDB take it as well. The
+  // record version starts at 1: 0 means "absent" to compare_and_set (a read-CAS loop would spin).
   auto zero = [&](const column_def& c) -> std::string {
+    if (c.name == "version") return "1";
     return type_key(c.type) == type_key(d.int_type) || type_key(c.type) == type_key(d.real_type) ? "0" : "''";
   };
   if (found.empty()) {

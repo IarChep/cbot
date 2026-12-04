@@ -142,6 +142,19 @@ task<void> suite() {
   expect(co_await cols.open<std::int64_t, person>("people") == &people, "collections: opened once per name");
 
   // schema from types (plan task 16; create / validate / off: the conformance suite, test_storage)
+  {  // a records table from before versions (cbot_kv of phase 3): its rows get version 1, not 0 —
+     // 0 means "absent" to compare_and_set, and a read-CAS loop on such a row would never end
+    auto& d = sq.sql()->dialect();
+    auto rs = st::build_record_statements(d, "cbot_old");
+    std::vector<st::found_column> found{{"key", "TEXT", false, true}, {"value", "TEXT", false, false}, {"expires_at", "INTEGER", true, false}};
+    auto plan = st::plan_schema(d, rs, found, st::schema_mode::create, "test");
+    expect(plan.error.empty() && plan.run.size() == 1 && plan.run[0].contains("\"version\" INTEGER NOT NULL DEFAULT (1)"),
+           "schema: a version column added to old rows starts at 1: " + (plan.run.empty() ? plan.error : plan.run[0]));
+    found[2].type = "BIGINT";
+    plan = st::plan_schema(d, rs, found, st::schema_mode::create, "test");
+    expect(plan.error.contains("SELECT \"key\", \"value\", \"expires_at\", 1 FROM \"cbot_old\""),
+           "schema: the rebuild SQL gives old rows version 1: " + plan.error);
+  }
   auto ddl = st::schema_sql<person>(sq.sql()->dialect(), "people_ddl");
   expect(ddl.starts_with("CREATE TABLE IF NOT EXISTS \"people_ddl\"(\"id\" INTEGER PRIMARY KEY") &&
              ddl.contains("\"note\" TEXT,") && ddl.contains("\"is_admin\" INTEGER NOT NULL"),
