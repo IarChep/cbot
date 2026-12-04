@@ -83,6 +83,7 @@ cbot_add(cbot_lib
           src/testing/fake_bot.cppm
           src/testing/harness.cppm
           src/testing/storage_checks.cppm
+          src/manager/entity.cppm
           src/bot/queue.cppm
           src/bot/dedup.cppm
           src/bot/filters.cppm
@@ -234,6 +235,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_database WHEN sqlite)
   cbot_test(test_collection WHEN sqlite)
   cbot_test(test_migrate_kv WHEN sqlite)
+  cbot_test(test_manager SHARDS CHAOS)
   cbot_test(test_redis)
   cbot_test(test_postgres WHEN postgres LABELS postgres)
   cbot_test(test_mysql WHEN mysql LABELS mysql)
