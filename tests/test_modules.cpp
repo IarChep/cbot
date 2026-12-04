@@ -6,10 +6,23 @@ import cbot.test.modfix;
 import cbot.testing.bot;
 import cbot.testing.harness;
 import cbot.storage.providers.builtin;
+import cbot.storage.roles;
 
 using namespace cbot;
 
 // ---- task 10: injection, per-shard instances, start/stop, module config ----
+namespace mgr {  // a module that takes a manager; the entity is found by the scan (plan 4d task 6)
+struct [[=cbot::entity("mod_points")]] points {
+  [[=cbot::key]] std::int64_t id = 0;
+  int n = 0;
+};
+struct [[=cbot::module("pts")]] pts {
+  cbot::manager<points>& m;
+  explicit pts(cbot::manager<points>& mm) : m(mm) {}
+  [[=cbot::on::command("same")]] std::string same(context& c) { return &m == &c.manager<points>() ? "same manager" : "another manager"; }
+};
+}  // namespace mgr
+
 namespace di {
 std::vector<std::string> g_log;
 struct counter {
@@ -472,6 +485,33 @@ void texts() {
          "start check: placeholders differ from the default text");
 }
 
+void managers() {
+  {
+    testing::harness<^^mgr> t;
+    t.user(3).send("/same");
+    expect(t.replied("same manager"), "a module's cbot::manager<E>& is this shard's c.manager<E>()");
+  }
+  auto file = std::filesystem::temp_directory_path() / std::format("cbot-mgr-{}.db", std::random_device{}());
+  auto wipe = [&] {
+    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
+  };
+  wipe();
+  {
+    testing::harness<^^mgr> t({.storage = "sqlite:" + file.string()});
+    auto n = t.bot().run(t.bot().db().one<std::int64_t>("SELECT count(*) FROM cbot_mod_points"));
+    expect(n == 0, "an entity found by the scan is opened at start: its table is there");
+  }
+  wipe();
+  {
+    cbot::event_loop loop;
+    auto role = loop.run(storage::open_role("sqlite:" + file.string()));
+    (void)loop.run(role.sql()->query("CREATE TABLE cbot_mod_points(id INTEGER PRIMARY KEY, n TEXT NOT NULL, expires_at INTEGER, version INTEGER NOT NULL)"));
+  }
+  expect_throws<config_error>([&] { testing::harness<^^mgr> t({.storage = "sqlite:" + file.string()}); },
+                              "an entity whose table does not match its type: a start error");
+  wipe();
+}
+
 void bench() {
   for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
     testing::harness<^^dm> t({.threads = n});
@@ -565,5 +605,6 @@ int main() {
   texts();
   bench();
   roles();
+  managers();
   return finish();
 }

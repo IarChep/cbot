@@ -31,6 +31,7 @@ struct shard_state {
   tg::api api;
   std::unique_ptr<storage::shard_storage> storage;  // the roles default, cache and persistent: "memory"
   bot_data data;
+  manager_set managers;  // c.manager<T>(); closed after the handlers and jobs
   jobs_t jobs;
   services env;
   router routes;  // threads > 1: a copy of the user's router
@@ -41,7 +42,8 @@ struct shard_state {
       : api("TEST", std::move(t)),
         storage(std::move(s)),
         data(d),
-        env{.api = api, .db = &storage->db(), .storage = storage.get(), .data = &data, .texts = texts, .jobs = &jobs},
+        managers(*storage),
+        env{.api = api, .db = &storage->db(), .managers = &managers, .storage = storage.get(), .data = &data, .texts = texts, .jobs = &jobs},
         disp(user_routes ? *user_routes : routes, env) {
     api.limits.enabled = false;  // tests send faster than Telegram allows
     jobs.attach(*data.jobs);
@@ -91,6 +93,7 @@ class visible_latch {
 task<void> close_state(shard_state& st) {
   co_await st.disp.close(std::chrono::milliseconds(0));
   co_await st.jobs.close();
+  co_await st.managers.close();
 }
 
 task<void> fulfil(task<void> t, std::promise<void>& done) {

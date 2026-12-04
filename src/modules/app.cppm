@@ -63,15 +63,20 @@ class app : public bot {
       sets_.resize(n);  // before the shards start: each then touches only its own slot
     };
     hooks_.start = [this](std::size_t i, services& s) -> task<void> {
-      sets_[i] = std::make_unique<shard_modules>(modules::shard_env{.shard = i,
-                                                                    .api = &s.api,
-                                                                    .db = s.db,
-                                                                    .storage = s.storage,
-                                                                    .bot = this,
-                                                                    .modules_json = settings().modules.text,
-                                                                    .provided = &provided_});
-      s.modules = sets_[i].get();  // the router finds this shard's modules here
-      return sets_[i]->start();
+      auto steps = modules::entity_openers<Roots...>(*s.managers);  // entities first: a schema error stops the start
+      steps.emplace_back([this, i, &s] {
+        sets_[i] = std::make_unique<shard_modules>(modules::shard_env{.shard = i,
+                                                                      .api = &s.api,
+                                                                      .db = s.db,
+                                                                      .storage = s.storage,
+                                                                      .managers = s.managers,
+                                                                      .bot = this,
+                                                                      .modules_json = settings().modules.text,
+                                                                      .provided = &provided_});
+        s.modules = sets_[i].get();  // the router finds this shard's modules here
+        return sets_[i]->start();
+      });
+      return modules::detail::run_steps(std::move(steps));
     };
     hooks_.stop = [this](std::size_t i) -> task<void> { return stop_and_drop(i); };
   }

@@ -42,6 +42,7 @@ class manager final : public detail::manager_base {
 
  public:
   using key_type = entity_key_t<T>;
+  using value_type = T;
   static constexpr entity_policy policy = policy_of<T>;
 
   // Opens nothing: the collection is opened by open() or by the first call.
@@ -328,6 +329,35 @@ class manager final : public detail::manager_base {
   detail::sieve_cache<key_type, entry> cache_;
   std::unordered_map<key_type, turn_state> turns_;
   std::unordered_map<key_type, std::shared_ptr<load_state>> loads_;
+};
+
+template <class M>
+inline constexpr bool is_manager = false;
+template <class T>
+inline constexpr bool is_manager<manager<T>> = true;
+
+// One shard's managers, one per entity type, made on first use (no registration, spec C.8).
+class manager_set {
+ public:
+  explicit manager_set(storage::shard_storage& st);
+  ~manager_set();
+  manager_set(const manager_set&) = delete;
+  manager_set& operator=(const manager_set&) = delete;
+
+  template <entity_type T>
+  manager<T>& get() {
+    auto& slot = made_[std::type_index(typeid(T))];
+    if (!slot) slot = std::make_unique<manager<T>>(*st_);
+    return static_cast<manager<T>&>(*slot);
+  }
+  // Every manager's last work (write-behind: the final flush), before the storage closes.
+  task<void> close();
+  // The calling shard's (the one made last on this thread), nullptr if none.
+  static manager_set* current() noexcept;
+
+ private:
+  storage::shard_storage* st_;
+  std::unordered_map<std::type_index, std::unique_ptr<detail::manager_base>> made_;
 };
 
 }  // namespace cbot

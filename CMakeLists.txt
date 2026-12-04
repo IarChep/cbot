@@ -125,6 +125,7 @@ cbot_add(cbot_lib
           src/bot/dispatcher.cpp
           src/testing/fake_bot.cpp
           src/testing/storage_checks.cpp
+          src/manager/manager.cpp
           src/app/config.cpp
           src/app/bot.cpp
           src/bot/queue.cpp

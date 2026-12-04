@@ -3,6 +3,7 @@
 //   another module of the app   -> that module on the same shard
 //   tg::api&, bot_base&, storage::database& -> the shard's (database: the default role)
 //   storage::role<"cache">&, storage::role<"cache", P>& -> that role of the shard (P: bound in code)
+//   cbot::manager<E>&           -> this shard's manager of entity E (spec F)
 //   const M::config&            -> config.json "modules": {"<name>": {...}} (defaults when absent)
 //   anything else, T&           -> what b.provide<T>(factory) made on this shard
 // A cycle between modules is a compile error. "enabled": false in a module's section leaves it out;
@@ -48,6 +49,7 @@ struct shard_env {
   tg::api* api = nullptr;
   storage::database* db = nullptr;
   storage::shard_storage* storage = nullptr;  // every role (storage::role<"name">&)
+  manager_set* managers = nullptr;            // cbot::manager<E>&
   bot_base* bot = nullptr;
   std::string modules_json = {};  // config "modules": {...}, raw
   const providers* provided = nullptr;
@@ -125,6 +127,18 @@ task<void> run_steps(std::vector<step> steps);
 }  // namespace cbot::modules::detail
 
 export namespace cbot::modules {
+
+// One step per entity under the roots: open its manager on this shard (its collection and schema),
+// so a schema error stops the start instead of the first update. Steps, not a coroutine here: see
+// run_steps.
+template <auto... Roots>
+std::vector<detail::step> entity_openers(manager_set& managers) {
+  std::vector<detail::step> out;
+  template for (constexpr auto e : scan_entities<Roots...>()) {
+    out.emplace_back([&managers] { return managers.template get<typename[:e:]>().open(); });
+  }
+  return out;
+}
 
 // Why the modules cannot be made in some order ("" if they can): a dependency cycle.
 template <auto... Roots>
@@ -242,6 +256,9 @@ class shard_set {
         }
       }
       return *static_cast<T*>(made.get());
+    } else if constexpr (is_manager<T>) {
+      if (!env_.managers) throw config_error(std::format("module '{}' needs a manager, and the bot has no storage", owner));
+      return env_.managers->template get<typename T::value_type>();
     } else if constexpr (std::same_as<T, bot_base>) {
       if (!env_.bot) throw config_error(std::format("module '{}' needs the bot, and there is none here", owner));
       return *env_.bot;

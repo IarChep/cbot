@@ -7,6 +7,7 @@ import cbot.tg.api;
 import cbot.storage;
 export import cbot.storage.database;
 export import cbot.storage.collection;
+export import cbot.manager;  // c.manager<T>()
 import cbot.storage.roles;
 import cbot.storage.providers.builtin;
 export import cbot.bot.i18n;
@@ -177,6 +178,13 @@ class bot_base {
   tg::api& api();                // the calling shard's
   storage::database& db();       // the calling shard's default role; after start
   bot_data& data();              // the calling shard's library collections; after start
+  // The calling shard's manager of entity T (jobs, on_startup); after start.
+  template <entity_type T>
+  cbot::manager<T>& manager() {
+    auto i = shard_id();
+    if (i >= managers_.size() || !managers_[i]) throw cbot::error("b.manager<T>() is there once the bot runs");
+    return managers_[i]->template get<T>();
+  }
   const tg::user& me() const;    // after start
 
  protected:
@@ -185,6 +193,7 @@ class bot_base {
   std::vector<tg::api*> api_;           // per shard, set while the bot runs
   std::vector<storage::database*> db_;  // per shard
   std::vector<bot_data*> data_;         // per shard
+  std::vector<manager_set*> managers_;  // per shard
   std::shared_ptr<const tg::user> me_;
 };
 
@@ -193,6 +202,7 @@ class bot_base {
 struct services {
   tg::api& api;
   storage::database* db = nullptr;            // the default role's
+  manager_set* managers = nullptr;            // c.manager<T>()
   storage::shard_storage* storage = nullptr;  // every role: c.db("cache")
   bot_data* data = nullptr;                   // fsm, user and chat data, buttons, jobs
   i18n* texts = nullptr;                      // nullptr = built-in texts only
@@ -309,6 +319,12 @@ class context {
     co_await with_db_in(role, f, storage::builtin_providers{});
   }
   bot_base& bot();             // throws cbot::error outside a running bot
+  // This shard's manager of entity T (spec F; made on first use).
+  template <entity_type T>
+  cbot::manager<T>& manager() {
+    if (!s_->managers) throw cbot::error("c.manager<T>() needs a running bot (or testing::fake_bot)");
+    return s_->managers->template get<T>();
+  }
   fsm state() { return fsm(*this); }
   services& env() noexcept { return *s_; }
 

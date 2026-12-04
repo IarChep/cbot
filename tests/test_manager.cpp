@@ -404,6 +404,26 @@ void ask_inside_update() {
          "ask() inside update: std::logic_error, nothing asked: " + what);
 }
 
+// ---- the per-shard set, c.manager<T>() (task 6) ----
+void wiring_tests() {
+  testing::fake_bot bot;  // CBOT_TEST_THREADS shards (the _n4 twin: 4)
+  bot.routes().command("pts", [](context& c) -> task<> {
+    auto& users = c.manager<ents::user>();
+    ents::user fresh{c.user().id, "u", 0};
+    (void)co_await users.insert(fresh);
+    co_await users.update(c.user().id, [](ents::user& u) { ++u.points; });
+    auto u = co_await users.get(c.user().id);
+    co_await c.reply(std::format("points {}", u->points));
+  });
+  bool all = true;
+  for (std::int64_t id = 1; id <= 8; ++id) {
+    bot.text("/pts", id, id);
+    auto out = bot.text("/pts", id, id);
+    all = all && !out.empty() && out.back().json.contains("points 2");
+  }
+  expect(all, std::format("c.manager<T>() in handlers, {} shard(s): each user's own entity", bot.threads()));
+}
+
 int main() {
   entity_tests();
   sieve_tests();
@@ -415,5 +435,6 @@ int main() {
     loop.run(turns_suite());
   }
   ask_inside_update();
+  wiring_tests();
   return finish();
 }

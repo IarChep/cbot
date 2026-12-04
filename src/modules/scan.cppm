@@ -10,6 +10,7 @@ export import cbot.modules.rules;
 import cbot.storage;
 import cbot.storage.roles;
 import cbot.storage.collection;
+import cbot.manager.entity;
 
 export namespace cbot {
 
@@ -230,6 +231,42 @@ void register_collection_impls() {
                   "get/put/create/replace/remove");
     cbot::storage::register_collection_impl<typename[:c:]>(std::string(detail::impl_name_of(c)));
   }
+}
+
+}  // namespace cbot::modules
+
+// ---- entities found by the scan: [[=cbot::entity("name")]] (spec C.8: modules, services, entities) ----
+
+namespace cbot::modules::detail {
+
+consteval void collect_entities(std::meta::info ns, std::vector<std::meta::info>& out) {
+  for (auto m : std::meta::members_of(ns, std::meta::access_context::unchecked())) {
+    if (std::meta::is_namespace(m) && !std::meta::is_namespace_alias(m))
+      collect_entities(m, out);
+    else if (std::meta::is_type(m) && std::meta::is_class_type(m) && !std::meta::annotations_of_with_type(m, ^^cbot::entity_t).empty())
+      out.push_back(m);
+  }
+}
+template <auto... Roots>
+consteval std::vector<std::meta::info> entities_of() {
+  std::vector<std::meta::info> out;
+  auto take = [&](auto root) {
+    if constexpr (std::same_as<decltype(root), std::meta::info>) {
+      if (root != ^^:: && std::meta::is_namespace(root)) collect_entities(root, out);
+    }
+  };
+  (take(Roots), ...);
+  return out;
+}
+
+}  // namespace cbot::modules::detail
+
+export namespace cbot::modules {
+
+// The entity types under the roots (their managers are opened at start: a schema error stops it).
+template <auto... Roots>
+consteval std::span<const std::meta::info> scan_entities() {
+  return std::define_static_array(detail::entities_of<Roots...>());
 }
 
 }  // namespace cbot::modules

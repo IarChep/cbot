@@ -20,6 +20,7 @@ export namespace cbot::testing {
 
 struct harness_options {
   std::size_t threads = test_threads();
+  std::string storage = "memory";  // the default and persistent roles (fake_bot_options::storage)
   std::string modules_json = {};  // config.json "modules": {...}
   bool virtual_time = false;      // one thread only: time moves with advance()
 };
@@ -29,14 +30,19 @@ class harness {
  public:
   using set_type = modules::shard_set<Roots...>;
 
-  explicit harness(harness_options o = {}) : bot_(fake_bot_options{.threads = o.threads}) {
+  explicit harness(harness_options o = {}) : bot_(fake_bot_options{.threads = o.threads, .storage = o.storage}) {
     if (o.virtual_time) bot_.loop().use_manual_time();
     sets_.resize(bot_.threads());
     bot_.routes().use_modules(&modules::tables<Roots...>::rules);
     bot_.on_each_shard([this, json = o.modules_json](std::size_t i, services& s) -> task<void> {
-      sets_[i] = std::make_unique<set_type>(modules::shard_env{.shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .modules_json = json});
-      s.modules = sets_[i].get();
-      return sets_[i]->start();
+      auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::app: entities, then modules
+      steps.emplace_back([this, i, &s, json] {
+        sets_[i] = std::make_unique<set_type>(
+            modules::shard_env{.shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .modules_json = json});
+        s.modules = sets_[i].get();
+        return sets_[i]->start();
+      });
+      return modules::detail::run_steps(std::move(steps));
     });
   }
   ~harness() {

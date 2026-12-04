@@ -109,6 +109,7 @@ int bot::run() {
     api_.assign(p.n, nullptr);
     db_.assign(p.n, nullptr);
     data_.assign(p.n, nullptr);
+    managers_.assign(p.n, nullptr);
     if (hooks_.prepare) hooks_.prepare(p.n);
     shards rt({.threads = p.n,
                .pin = cfg.pin_threads,
@@ -118,6 +119,7 @@ int bot::run() {
     api_.clear();
     db_.clear();
     data_.clear();
+    managers_.clear();
     log::info("stopped");
     return 0;
   } catch (const config_error& e) {
@@ -128,6 +130,7 @@ int bot::run() {
   api_.clear();
   db_.clear();
   data_.clear();
+  managers_.clear();
   return 1;
 }
 
@@ -140,6 +143,7 @@ struct bot::shard_parts {
   std::optional<tg::api> api;
   std::unique_ptr<storage::shard_storage> storage;  // every role of the config, opened on this shard
   std::optional<bot_data> data;                     // the library's collections
+  std::optional<manager_set> managers;              // c.manager<T>(): closed after the modules, before the storage
   std::optional<jobs_t> own_jobs;
   jobs_t* jobs = nullptr;  // this shard's scheduler, once attached
   std::optional<router> copy;
@@ -175,6 +179,7 @@ task<void> bot::serve(impl& p, std::size_t i) {
     if (s.disp) co_await detail::unstoppable(s.disp->close(std::chrono::milliseconds(0)));
     if (s.jobs) co_await detail::unstoppable(s.jobs->close());
     if (s.hooked) co_await detail::unstoppable(hooks_.stop(i));
+    if (s.managers) co_await detail::unstoppable(s.managers->close());  // write-behind: the last flush
   }
   p.signal[i] = nullptr;
   if (failure) std::rethrow_exception(failure);
@@ -211,6 +216,8 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   db_[i] = &db;
   s.data.emplace(co_await open_bot_data(s.storage->cols(), std::chrono::seconds(cfg.dialog_timeout_s)));
   data_[i] = &*s.data;
+  s.managers.emplace(*s.storage);
+  managers_[i] = &*s.managers;
 
   if (i == 0) {
     // a role "cache" is meant to be lost; any other in memory is lost by surprise (storage spec 7.1)
@@ -239,6 +246,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   router& routes = s.copy ? *s.copy : *this;
   s.env.emplace(services{.api = api,
                          .db = &db,
+                         .managers = &*s.managers,
                          .storage = s.storage.get(),
                          .data = &*s.data,
                          .texts = &texts,
@@ -270,6 +278,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
       s.hooked = false;
       co_await hooks_.stop(i);
     }
+    co_await s.managers->close();
     p.ack();
     co_return;  // storage closes in serve(), after everything that used it has ended
   }
@@ -319,6 +328,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
     s.hooked = false;
     co_await hooks_.stop(0);
   }
+  co_await s.managers->close();
 }
 
 }  // namespace cbot
