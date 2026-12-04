@@ -86,6 +86,21 @@ struct text_ref {
 };
 }  // namespace detail
 
+// A dialog in progress, as stored (collection "dialogs": (chat, user) -> dialog_mark): written at a
+// handler's first ask(), deleted when the dialog ends by itself. One left over at start was cut off
+// by the bot stopping (storage spec 7.4): ask() does not survive a restart.
+struct dialog_mark {
+  std::string handler;               // "signup" (a command), "shop::quiz" (a module's method), "<lambda>"
+  std::int64_t started_unix_ms = 0;  // the first ask()
+};
+
+// What on_dialog_interrupted gets: a dialog the previous run of the bot left unfinished.
+struct interrupted_dialog {
+  std::int64_t chat = 0, user = 0;
+  std::string handler;  // as in dialog_mark
+  std::chrono::sys_time<std::chrono::milliseconds> started{};
+};
+
 // Thrown into a handler waiting in ask() when the dialog ends without an answer. Not an error:
 // uncaught, it just ends the handler (on_error is not called).
 struct dialog_cancelled : error {
@@ -137,6 +152,7 @@ struct bot_data {
   storage::collection<std::pair<std::string, std::int64_t>, json::raw_json>* chat_data = nullptr;  // (type, chat)
   storage::collection<std::string, std::string>* buttons = nullptr;  // stored button data (spec D.5)
   job_store* jobs = nullptr;                                         // persistent jobs
+  storage::collection<std::pair<std::int64_t, std::int64_t>, dialog_mark>* dialogs = nullptr;  // (chat, user)
 };
 // Opens them on the calling shard: fsm expires after `dialog_timeout` (0: never), buttons after 30
 // days, unless the config's collections say otherwise.
@@ -230,6 +246,9 @@ class fsm {
 class context {
  public:
   context(services& s, tg::update u, std::string raw);
+  // A context without an update, for a chat and a user (the on_dialog_interrupted hook): reply(),
+  // state(), user_data() work; msg() and the update's fields do not.
+  context(services& s, std::int64_t chat, std::int64_t user);
   context(const context&) = delete;
   context& operator=(const context&) = delete;
   ~context();
@@ -253,6 +272,8 @@ class context {
   std::string_view text() const noexcept;     // message text, else caption; "" for a button press
   std::string_view command() const noexcept { return command_; }  // "ping" for "/ping@me a b"
   std::string_view args() const noexcept { return args_; }        // "a b"
+  // The rule the router chose: the command ("signup"), a module's method ("shop::quiz"), else "<lambda>".
+  std::string_view handler_name() const noexcept { return handler_; }
 
   tg::api& api() noexcept { return s_->api; }
   storage::database& db() pre(s_->db != nullptr);  // the bot (or fake_bot) has storage
@@ -430,6 +451,8 @@ class context {
   std::optional<detail::fsm_record> fsm_;  // loaded once per update
   std::unordered_map<std::type_index, std::any> data_;
   dialog_hooks* dialog_ = nullptr;
+  std::string_view handler_ = "<lambda>";  // static text, or a key of the router's command map
+  std::unique_ptr<std::pair<tg::chat, tg::user>> origin_;  // a context without an update: its chat and user
 };
 
 namespace detail {
@@ -439,6 +462,7 @@ struct context_access {
   static void replace_update(context& c, tg::update u, std::string raw) { c.replace_update(std::move(u), std::move(raw)); }
   static void set_dialog(context& c, dialog_hooks* d) { c.dialog_ = d; }
   static void set_answered(context& c, bool a) { c.answered_ = a; }
+  static void set_handler(context& c, std::string_view name) { c.handler_ = name; }
 };
 }  // namespace detail
 
@@ -474,6 +498,9 @@ template <class T>
 task<T> context::ask(std::string question, ask_options<T> opts) {
   if (!has_chat() || !has_user()) throw cbot::error("ask needs a chat and a user");
   if (!dialog_) throw cbot::error("ask needs a running bot (or testing::fake_bot)");
+  // waiting for a person inside db.tx would hold a connection and its locks for minutes (spec 7.2)
+  if (co_await detail::inside_transaction())
+    throw std::logic_error("ask() inside a transaction: collect the answers first, then write");
   co_await reply(std::move(question), std::move(opts.keyboard));
   for (;;) {
     co_await dialog_->next_update();

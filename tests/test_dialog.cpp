@@ -5,6 +5,7 @@ import cbot.json;
 import cbot.tg.api;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
+import cbot.storage.database;
 import cbot.testing.bot;
 import cbot.testing;
 
@@ -38,6 +39,8 @@ void signup(router& r, bool& first_ok) {
     co_await c.reply(std::format("{} {}", name, age));
   });
 }
+
+task<std::string> ask_name(context& c) { co_return co_await c.ask("Name?"); }  // a helper a level down
 
 int main() {
   // ---- the happy path, retries, nothing in flight between steps ----
@@ -226,5 +229,134 @@ int main() {
     auto out = bot.text("/slow");
     expect(out.size() == 1 && out[0].json.contains("went wrong"), "timeout without on_error: a reply");
   }
+#ifdef CBOT_WITH_SQLITE
+  {  // Review Focus 3: ask() inside db.tx fails at once, the transaction rolls back, the handler ends
+    testing::fake_bot bot;
+    std::atomic<int> rejected{0};
+    std::atomic<bool> tx_open{false}, overlapped{false};
+    std::vector<std::string> texts;
+    bot.run(bot.db().exec("CREATE TABLE answers(name TEXT)"));
+    bot.routes().command("txask", [](context& c) -> task<> {
+      co_await c.db().tx([&c](storage::database& db) -> task<> {
+        co_await db.exec("INSERT INTO answers(name) VALUES ('before')");
+        (void)co_await ask_name(c);  // a nested helper: the check walks the whole awaiting chain
+      });
+    });
+    bot.routes().command("hold", [&tx_open](context& c) -> task<> {
+      co_await c.db().tx([&tx_open](storage::database&) -> task<> {
+        tx_open = true;
+        co_await sleep(150ms);
+        tx_open = false;
+      });
+    });
+    bot.routes().command("other", [&tx_open, &overlapped](context& c) -> task<> {
+      co_await sleep(30ms);  // chat 1's transaction is open by now
+      overlapped = tx_open.load();
+      (void)co_await c.ask("Name?");
+    });
+    bot.routes().on_text([&texts](context& c) { texts.push_back(std::string(c.text())); });
+    bot.routes().on_error([&rejected](context&, std::exception_ptr e) -> task<> {
+      try {
+        std::rethrow_exception(e);
+      } catch (const std::logic_error& x) {
+        if (std::string_view(x.what()).contains("ask() inside a transaction")) ++rejected;
+      } catch (...) {
+      }
+      co_return;
+    });
+    auto out = bot.text("/txask");
+    expect(rejected == 1, "ask() inside db.tx (a nested helper) -> std::logic_error at once");
+    expect(std::ranges::none_of(out, [](auto& s) { return s.json.contains("Name?"); }), "the question was not sent");
+    auto rows = bot.run(bot.db().one<std::int64_t>("SELECT count(*) FROM answers"));
+    expect(rows && *rows == 0, "the transaction was rolled back");
+    bot.text("Bob");
+    expect(texts == std::vector<std::string>{"Bob"}, "the handler ended: the next message is not an answer");
+    bot.push_text("/hold", 1, 1);
+    bot.push_text("/other", 2, 2);
+    out = bot.settle();
+    expect(overlapped.load(), "chat 2 asked while chat 1's transaction was open");
+    expect(last_text(out) == "\"Name?\"" && rejected == 1, "ask() in another handler of the shard is not refused");
+  }
+#endif
+  {  // a dialog mark lives from the first ask() to the end of the handler
+    testing::fake_bot bot;
+    bool first_ok = false;
+    signup(bot.routes(), first_ok);
+    auto marks = [&bot] { return bot.run(bot.data().dialogs->scan()); };
+    expect(marks().empty(), "no dialog, no mark");
+    bot.text("/signup", 5, 7);
+    auto m = marks();
+    expect(m.size() == 1 && m[0].first == std::pair<std::int64_t, std::int64_t>(5, 7) && m[0].second.handler == "signup" &&
+               m[0].second.started_unix_ms > 0,
+           "the first ask() writes a mark: (chat, user) -> the command, the start");
+    bot.text("Ann", 5, 7);
+    expect(marks().size() == 1, "one mark per dialog, not per ask()");
+    bot.text("30", 5, 7);
+    expect(marks().empty(), "the dialog finished: its mark is gone");
+    bot.text("/signup", 5, 7);
+    bot.text("/cancel", 5, 7);
+    expect(marks().empty(), "cancelled by a command: no mark");
+    bot.configure([](services& s) { s.handler_timeout = std::chrono::milliseconds(50); });
+    bot.routes().command("slowask", [](context& c) -> task<> {
+      (void)co_await c.ask("Name?");
+      co_await sleep(std::chrono::seconds(10));
+    });
+    bot.text("/slowask", 6, 6);
+    bot.text("Ann", 6, 6);
+    expect(marks().empty(), "a handler stopped by its time limit ended its dialog: no mark");
+  }
+  {  // without a hook the marks go silently; a hook that throws loses its mark all the same
+    testing::fake_bot bot;
+    bot.run(bot.data().dialogs->put({8, 9}, dialog_mark{"x", 1}));
+    auto out = bot.interrupted_dialogs();
+    expect(out.empty() && bot.run(bot.data().dialogs->scan()).empty(), "no hook: the mark is deleted, nothing sent");
+    int calls = 0;
+    bot.routes().on_dialog_interrupted([&calls](interrupted_dialog, context&) -> task<> {
+      ++calls;
+      throw std::runtime_error("hook failed");
+      co_return;
+    });
+    bot.run(bot.data().dialogs->put({8, 9}, dialog_mark{"x", 1}));
+    bot.interrupted_dialogs();
+    expect(calls == 1 && bot.run(bot.data().dialogs->scan()).empty(), "Review Focus 5: the hook threw, the mark is gone");
+  }
+#ifdef CBOT_WITH_SQLITE
+  {  // Review Focus 5: a dialog cut off by the bot stopping is reported once on the next start
+    auto file = std::filesystem::temp_directory_path() / std::format("cbot-dialogs-{}.db", std::random_device{}());
+    auto wipe = [&file] {
+      for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
+    };
+    wipe();
+    auto url = "sqlite:" + file.string();
+    {
+      testing::fake_bot bot({.storage = url});
+      bool first_ok = false;
+      signup(bot.routes(), first_ok);
+      bot.text("/signup", 5, 7);  // parked in ask(); then the bot stops
+    }
+    {
+      testing::fake_bot bot({.storage = url});
+      int calls = 0;
+      std::atomic<std::size_t> on_shard{~std::size_t(0)};
+      interrupted_dialog got;
+      bot.routes().on_dialog_interrupted([&](interrupted_dialog d, context& c) -> task<> {
+        ++calls;
+        on_shard = shard_id();
+        got = d;
+        co_await c.reply("The bot restarted, please start again");
+      });
+      auto out = bot.interrupted_dialogs();
+      expect(calls == 1 && got.chat == 5 && got.user == 7 && got.handler == "signup" && got.started.time_since_epoch().count() > 0,
+             "the hook gets the dialog the stopped bot left");
+      expect(out.size() == 1 && out[0].json.contains("\"chat_id\":5") && last_text(out) == "\"The bot restarted, please start again\"",
+             "the hook's context replies to the dialog's chat");
+      expect(on_shard == shard_of(5, bot.threads()), "the hook runs on the chat's shard");
+      expect(bot.run(bot.data().dialogs->scan()).empty(), "the mark is gone after the hook");
+      bot.interrupted_dialogs();
+      expect(calls == 1, "reported exactly once");
+    }
+    wipe();
+  }
+#endif
   return finish();
 }

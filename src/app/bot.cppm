@@ -15,7 +15,7 @@ export namespace cbot {
 class bot : public router, public bot_base {
  public:
   explicit bot(config cfg);
-  explicit bot(std::string token);  // everything else default: polling, storage "memory"
+  explicit bot(std::string token);  // everything else default: polling, storage "sqlite:cbot.db"
   ~bot();
   bot(const bot&) = delete;
   bot& operator=(const bot&) = delete;

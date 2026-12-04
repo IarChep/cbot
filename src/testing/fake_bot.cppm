@@ -31,6 +31,9 @@ std::size_t test_threads();
 struct fake_bot_options {
   std::size_t threads = test_threads();
   std::chrono::seconds dialog_timeout{600};  // ask(), and the FSM's TTL (fixed when storage opens, as in cbot::bot)
+  // The default and persistent roles ("cache" is "memory"). A file ("sqlite:/tmp/x.db") outlives the
+  // fake_bot: a second one on it sees what the first left, as a restarted bot does.
+  std::string storage = "memory";
 };
 
 // Router + services over a fake Bot API transport and in-memory storage. One thread: its own event
@@ -70,6 +73,9 @@ class fake_bot {
   std::size_t in_flight();  // updates queued or being handled, all shards
   void shutdown();          // every shard's dispatcher: no more updates, parked dialogs cancelled
   std::uint64_t dropped_updates() const noexcept;  // repeated update ids dropped, as cbot::bot does
+  // What cbot::bot does at start: on_dialog_interrupted for every dialog mark in storage (left by a
+  // fake_bot that stopped while a handler waited in ask()); returns what the hooks sent.
+  std::vector<sent> interrupted_dialogs();
 
   // The user's language_code in fed updates.
   void language(std::string code);

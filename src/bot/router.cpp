@@ -59,6 +59,7 @@ router::router(const router& o)
       button_ids_(o.button_ids_),
       button_checks_(o.button_checks_),
       on_error_(o.on_error_),
+      interrupted_(o.interrupted_),
       modules_(o.modules_),
       username_(o.username_) {
   // scopes form a tree (included routers point to their parent): copy each one once
@@ -203,6 +204,7 @@ router& router::include(router sub) {
   button_checks_.merge(sub.button_checks_);
   std::ranges::move(sub.descriptions_, std::back_inserter(descriptions_));
   usages_.merge(sub.usages_);
+  std::ranges::move(sub.interrupted_, std::back_inserter(interrupted_));
   return *this;
 }
 
@@ -290,6 +292,7 @@ task<void> router::dispatch(context& ctx, std::move_only_function<task<void>(con
 task<void> router::route(context& ctx) {
   detail::context_access::parse_command(ctx, username_);
   rule* hit = nullptr;
+  std::string_view hit_name = "<lambda>";  // a command's name; a key of commands_, stable
   rule* typed_hit = nullptr;  // a typed button rule that waits for the catch-all rules (see below)
   const mentry* typed_mhit = nullptr;
   const mentry* mhit = nullptr;  // a module's rule (spec C.6: at each stage the modules come first)
@@ -332,7 +335,7 @@ task<void> router::route(context& ctx) {
     if (!mhit)
       if (auto c = commands_.find(std::string(ctx.command())); c != commands_.end()) {
         auto it = std::ranges::find_if(c->second, [&](auto& r) { return matches(*r, ctx); });
-        if (it != c->second.end()) hit = it->get();
+        if (it != c->second.end()) hit = it->get(), hit_name = c->first;
       }
   }
   bool module_buttons = mr && !mr->buttons.empty();
@@ -382,10 +385,13 @@ task<void> router::route(context& ctx) {
     if (it != others_.end()) hit = it->get();
   }
   if (!hit && !mhit) hit = typed_hit, mhit = typed_mhit;
-  if (mhit)
+  if (mhit) {
+    detail::context_access::set_handler(ctx, mhit->what);
     co_await mhit->call(mods, ctx);
-  else if (hit)
+  } else if (hit) {
+    detail::context_access::set_handler(ctx, hit_name);
     co_await run_rule(*hit, ctx);
+  }
 }
 
 void router::check_module_clashes() const {
@@ -421,6 +427,26 @@ task<void> router::report_failure(context& ctx, std::exception_ptr e) {
   }
   log::exception(e);
   if (ctx.has_chat()) co_await ctx.reply(ctx.tr("cbot.failed"));
+}
+
+task<void> router::report_interrupted(context& ctx, interrupted_dialog d) {
+  for (auto& h : interrupted_) {
+    try {
+      co_await h(d, ctx);
+    } catch (...) {
+      log::exception(std::current_exception());
+    }
+  }
+  void* mods = ctx.env().modules;
+  if (!modules_ || !mods) co_return;
+  for (auto& e : modules_->interrupted) {
+    if (modules_->enabled && !modules_->enabled(mods, e.module)) continue;
+    try {
+      co_await e.call(mods, ctx, d);
+    } catch (...) {
+      log::exception(std::current_exception());
+    }
+  }
 }
 
 task<void> router::report(context& ctx, std::exception_ptr e) {

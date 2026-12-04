@@ -36,6 +36,7 @@ task<bot_data> open_bot_data(storage::collections& cols, std::chrono::seconds di
   d.chat_data = co_await cols.open<std::pair<std::string, std::int64_t>, json::raw_json>("chat_data");
   d.buttons = co_await cols.open<std::string, std::string>("buttons", {.ttl_s = button_store_ttl.count()});
   d.jobs = co_await cols.open<std::string, job_record>("jobs");
+  d.dialogs = co_await cols.open<std::pair<std::int64_t, std::int64_t>, dialog_mark>("dialogs");
   co_return d;
 }
 const tg::user& bot_base::me() const {
@@ -62,6 +63,15 @@ std::string html(std::string_view text) {
 context::context(services& s, tg::update u, std::string raw) : s_(&s), raw_(std::move(raw)) {
   upd_.push_back(std::move(u));
   info_ = inspect(upd_.back());
+}
+
+context::context(services& s, std::int64_t chat, std::int64_t user)
+    : s_(&s), origin_(std::make_unique<std::pair<tg::chat, tg::user>>()) {
+  upd_.emplace_back();
+  origin_->first.id = chat;
+  origin_->second.id = user;
+  info_.chat = &origin_->first;
+  info_.from = &origin_->second;
 }
 
 context::~context() = default;

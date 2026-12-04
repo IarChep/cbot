@@ -32,6 +32,12 @@ class dispatcher {
   // throw cancelled) and waits until every handler task has ended. Call before the services go.
   task<void> close(std::chrono::milliseconds grace);
 
+  // At start, on shard 0 once every shard has its dispatcher: every dialog mark the previous run
+  // left (storage spec 7.4) goes to the shard of its chat, whose router runs on_dialog_interrupted
+  // in that chat's queue; the mark is deleted after the hooks, whatever they did.
+  task<void> report_interrupted_dialogs();
+  void report_interrupted(interrupted_dialog d);  // on this shard
+
  private:
   struct session;
   using key = std::pair<std::int64_t, std::int64_t>;  // (chat, user)
@@ -40,6 +46,8 @@ class dispatcher {
   task<void> run_session(std::shared_ptr<session> s);
   task<void> answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw);
   task<void> cancel(std::shared_ptr<session> s, dialog_cancelled::why why);
+  task<void> interrupted(interrupted_dialog d);
+  task<void> forget_dialog(key k);
 
   router* root_;
   services* s_;

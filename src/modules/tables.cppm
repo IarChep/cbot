@@ -240,6 +240,26 @@ task<void> call(void* s, context& c) {
     if (failed) co_await m.[:method_of_kind(^^M, kind::error):](c, failed);
 }
 
+template <class Set, class M, info F>
+task<void> call_interrupted(void* s, context& c, interrupted_dialog d) {
+  co_await self<Set, M>(s).[:F:](c, std::move(d));
+}
+
+struct hook_info {
+  info module;
+  info method;
+  std::uint32_t index;
+};
+
+consteval std::vector<hook_info> interrupted_hooks_of(std::span<const info> list) {
+  std::vector<hook_info> out;
+  for (std::uint32_t i = 0; i < list.size(); ++i)
+    for (auto f : std::meta::members_of(list[i], std::meta::access_context::unchecked()))
+      if (std::meta::is_function(f) && !std::meta::annotations_of_with_type(f, ^^cbot::on_dialog_interrupted_t).empty())
+        out.push_back({list[i], f, i});
+  return out;
+}
+
 template <class Set, handler_info H>
 consteval module_rules::entry make_entry() {
   using M = [:H.module:];
@@ -412,7 +432,17 @@ struct tables {
 
   static bool enabled(void* s, std::uint32_t i) { return static_cast<set_type*>(s)->enabled(i); }
 
-  static constexpr module_rules rules{commands, buttons, states, others, names, &enabled};
+  static constexpr auto hooks = std::define_static_array(detail::interrupted_hooks_of(list));
+  static constexpr auto interrupted = [] {
+    std::array<module_rules::interrupted_entry, hooks.size()> a{};
+    [[maybe_unused]] std::size_t j = 0;  // unused when no module has a hook
+    template for (constexpr auto h : hooks) {
+      a[j++] = {h.index, &detail::call_interrupted<set_type, typename[:h.module:], h.method>};
+    }
+    return a;
+  }();
+
+  static constexpr module_rules rules{commands, buttons, states, others, names, &enabled, interrupted};
 };
 
 }  // namespace cbot::modules

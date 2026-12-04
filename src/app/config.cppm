@@ -25,8 +25,13 @@ struct config {
   tg::webhook_config webhook = {};
   // Storage roles: one URL (the "default" role), or {"<role>": "<URL or another role>", ...}.
   // URLs: memory | sqlite:<path> | postgres://... | mysql://... | redis://... | a registered scheme.
-  // CBOT_STORAGE sets the default role.
+  // CBOT_STORAGE sets the default role. By default a file next to the bot: data survives a restart
+  // (storage spec 7.1); "memory" loses everything and warns at start.
+#ifdef CBOT_WITH_SQLITE
+  std::variant<std::string, std::map<std::string, std::string>> storage = std::string("sqlite:cbot.db");
+#else
   std::variant<std::string, std::map<std::string, std::string>> storage = std::string("memory");
+#endif
   std::map<std::string, collection_config> collections = {};
   std::string parse_mode = {};              // "", "HTML", "Markdown", "MarkdownV2": default for every send
   int dialog_timeout_s = 600;               // ask() and FSM states; 0 = never expire

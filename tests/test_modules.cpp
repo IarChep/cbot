@@ -68,6 +68,7 @@ struct [[=cbot::module("shop"), =cbot::priority(1)]] shop {
   [[=cbot::on::state(mode::asking)]] task<> asked(context& c);
   [[=cbot::on::text]] std::string any(context&) { return "shop text"; }  // priority 1: before admin's
   [[=cbot::on::middleware]] task<> around(context& c, next n);
+  [[=cbot::on_dialog_interrupted]] task<> lost(context& c, interrupted_dialog d);
 };
 struct grant_args {
   [[=cbot::help("who gets it")]] std::int64_t who;
@@ -102,6 +103,7 @@ task<> shop::around(context& c, next n) {
   g_seen.push_back("out");
   (void)c;
 }
+task<> shop::lost(context& c, interrupted_dialog d) { co_await c.reply("shop lost " + d.handler); }
 task<> admin::failed(context& c, std::exception_ptr e) { co_await c.reply("admin failed: " + describe(e)); }
 task<> admin::nap(context& c) {
   co_await sleep(std::chrono::seconds(5));
@@ -281,6 +283,9 @@ struct [[=cbot::module("priv")]] private_handler {
 struct [[=cbot::module("mw")]] bad_middleware {
   [[=cbot::on::middleware]] task<> f(context& c);
 };
+struct [[=cbot::module("lost")]] bad_interrupted {
+  [[=cbot::on_dialog_interrupted]] task<> lost(context& c);
+};
 struct [[=cbot::module("grd")]] bad_guard {
   [[=cbot::on::text, =cbot::guard<&open_book::book>{}]] task<> f(context& c);
 };
@@ -298,6 +303,8 @@ static_assert(contains(modules::rules_error<bad_command_arg>(), "command argumen
 static_assert(contains(modules::rules_error<mutable_static>(), "cbot::shared<T>"));
 static_assert(contains(modules::rules_error<two_ctors>(), "one constructor"));
 static_assert(contains(modules::rules_error<bad_start>(), "start()"));
+static_assert(contains(modules::rules_error<bad_interrupted>(),
+                       "module 'lost': 'lost': on_dialog_interrupted takes (context&, interrupted_dialog) and returns task<>"));
 static_assert(contains(modules::rules_error<bad_config>(), "config"));
 static_assert(contains(modules::rules_error<private_handler>(), "public"));
 static_assert(contains(modules::rules_error<bad_middleware>(), "(context&, next)"));
@@ -461,6 +468,9 @@ void bench() {
     std::set<dm::shop*> shops;
     for (std::size_t i = 0; i < n; ++i) shops.insert(t.modules(i).get<dm::shop>());
     expect(shops.size() == n, "one instance of a module per shard");
+    t.bot().run(t.bot().data().dialogs->put({9, 9}, dialog_mark{"shop::quiz", 1}));
+    auto lost = t.bot().interrupted_dialogs();
+    expect(lost.size() == 1 && lost[0].json.contains("shop lost shop::quiz"), "harness: a module's on_dialog_interrupted");
   }
   testing::harness<^^dm> t({.threads = 1, .virtual_time = true});
   t.user(5).send("/quiz");

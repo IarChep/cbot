@@ -57,6 +57,12 @@ struct module_rules {
   std::span<const entry> others;    // catch-all rules in rule order
   std::span<const std::string_view> names;  // module names by index
   bool (*enabled)(void* shard_modules, std::uint32_t module) = nullptr;
+  // Methods marked [[=cbot::on_dialog_interrupted]], in module order.
+  struct interrupted_entry {
+    std::uint32_t module = 0;
+    task<void> (*call)(void* shard_modules, context&, interrupted_dialog) = nullptr;
+  };
+  std::span<const interrupted_entry> interrupted = {};
 };
 
 class router;
@@ -177,6 +183,20 @@ class router {
   router& filter(predicate p);
   // `sub`'s rules join here, at this point of the order; its filter and middleware apply to them only.
   router& include(router sub);
+  // A dialog the previous run left unfinished (the bot stopped while a handler waited in ask()):
+  // h(cbot::interrupted_dialog, context&) -> task<>, run once per dialog at start, in a context of
+  // its chat and user, before updates are taken. Every registered hook runs; one that throws is
+  // logged. Without a hook such dialogs are forgotten silently (storage spec 7.4).
+  template <class H>
+  router& on_dialog_interrupted(H h) {
+    static_assert(std::copy_constructible<H>, detail::not_copyable);
+    ++generation_;
+    interrupted_.emplace_back(std::move(h));
+    return *this;
+  }
+  // Runs the hooks above and the modules' for one dialog; failures go to the log, never out.
+  task<void> report_interrupted(context& ctx, interrupted_dialog d);
+
   template <class H>
   router& on_error(H h) {
     static_assert(std::copy_constructible<H>, detail::not_copyable);
@@ -248,6 +268,7 @@ class router {
   std::unordered_map<std::uint16_t, std::string> button_ids_;  // -> type, for clashes
   std::unordered_map<std::uint16_t, std::uint16_t> button_checks_;  // -> schema check
   error_handler on_error_;
+  std::vector<std::copyable_function<task<void>(interrupted_dialog, context&)>> interrupted_;
   const module_rules* modules_ = nullptr;
   std::string username_;
   std::uint64_t generation_ = 0;

@@ -164,7 +164,13 @@ consteval std::string rules_error_of() {
     } else if constexpr (is_function(m)) {
       if (is_constructor(m) && !is_copy_constructor(m) && !is_move_constructor(m) && is_user_declared(m)) ++ctors;
       constexpr auto ons = std::define_static_array(detail::on_of(m));
-      if constexpr (ons.size() == 0) {
+      if constexpr (!annotations_of_with_type(m, ^^cbot::on_dialog_interrupted_t).empty()) {
+        constexpr auto ps = std::define_static_array(parameters_of(m));
+        if (!is_public(m) || is_static_member(m) || ps.size() != 2 || type_of(ps[0]) != ^^cbot::context& ||
+            detail::plain(remove_reference(type_of(ps[1]))) != ^^cbot::interrupted_dialog || return_type_of(m) != ^^cbot::task<void>)
+          err = pre + "'" + std::string(identifier_of(m)) +
+                "': on_dialog_interrupted takes (context&, interrupted_dialog) and returns task<>; a public, non-static method";
+      } else if constexpr (ons.size() == 0) {
         if (has_identifier(m) && (identifier_of(m) == "start" || identifier_of(m) == "stop") &&
             (!parameters_of(m).empty() || return_type_of(m) != ^^cbot::task<void>))
           err = pre + std::string(identifier_of(m)) + "() takes no parameters and returns task<>";

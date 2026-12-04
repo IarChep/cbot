@@ -28,6 +28,7 @@ struct dispatcher::session final : dialog_hooks {
   event resume;   // the next update (or a cancellation) is there
   std::optional<dialog_cancelled::why> cancelled;
   bool done = false;
+  bool marked = false;  // its dialog mark is stored (written at the first ask())
   std::weak_ptr<session> self;
 
   // The limit of active time (spec I.5): a loop timer stops the handler's scope; while it waits in
@@ -68,8 +69,10 @@ struct dispatcher::session final : dialog_hooks {
     arm();
   }
 
+  task<void> mark();
   task<void> next_update() override {
     if (cancelled) throw dialog_cancelled(*cancelled);
+    if (!marked) co_await mark();
     disarm();  // waiting for the user is not the handler's time
     struct rearm {
       session* s;
@@ -92,6 +95,22 @@ struct dispatcher::session final : dialog_hooks {
     if (cancelled) throw dialog_cancelled(*cancelled);
   }
 };
+
+// The first ask() of a handler: the dialog is stored, so a bot that stops before it ends reports it
+// at the next start. A failed write costs only that report, never the dialog: logged.
+task<void> dispatcher::session::mark() {
+  auto* data = ctx.env().data;
+  if (!data || !data->dialogs) co_return;
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+  dialog_mark m{std::string(ctx.handler_name()), ms.count()};
+  auto k = my_key();
+  try {
+    (void)co_await data->dialogs->put(k, m);
+    marked = true;
+  } catch (const std::exception& e) {
+    log::warn("dialog of chat {}: its mark was not stored ({}): a restart will not report it", k.first, e.what());
+  }
+}
 
 namespace {
 thread_local dispatcher* t_dispatcher = nullptr;
@@ -145,6 +164,10 @@ task<void> dispatcher::run_session(std::shared_ptr<session> s) {
   s->disarm();
   s->handler_scope = nullptr;
   if (ran && s->timed_out) co_await root_->report_failure(s->ctx, std::make_exception_ptr(handler_timeout()));
+  // The dialog ended by itself (answered, a command, a timeout, an error, its time limit): its mark
+  // goes. One cut off by the bot stopping keeps it for the next start (storage spec 7.4).
+  bool bot_stopping = s->cancelled == dialog_cancelled::why::shutdown || (!ran && !s->timed_out);
+  if (s->marked && !bot_stopping) co_await detail::unstoppable(forget_dialog(s->my_key()));
   s->done = true;
   s->changed.set();
 }
@@ -203,6 +226,47 @@ task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::update
   s->resume.set();
   co_await s->changed.wait();
   detail::context_access::set_answered(c, s->ctx.answered());  // a press ask() took is already answered
+}
+
+task<void> dispatcher::forget_dialog(key k) {
+  try {
+    (void)co_await s_->data->dialogs->remove(k);
+  } catch (const std::exception& e) {
+    log::warn("dialog of chat {}: its mark was not deleted ({})", k.first, e.what());
+  }
+}
+
+task<void> dispatcher::report_interrupted_dialogs() {
+  if (!s_->data || !s_->data->dialogs) co_return;
+  auto marks = co_await s_->data->dialogs->scan();
+  auto* sh = shards::current();
+  for (auto& [k, m] : marks) {
+    interrupted_dialog d{k.first, k.second, std::move(m.handler),
+                         std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(m.started_unix_ms))};
+    std::size_t to = sh && sh->size() > 1 ? shard_of(d.chat, sh->size()) : 0;
+    if (!sh || to == shard_id()) {
+      report_interrupted(std::move(d));
+      continue;
+    }
+    sh->send(to, [d = std::move(d)]() mutable {
+      if (t_dispatcher) t_dispatcher->report_interrupted(std::move(d));
+    });
+  }
+}
+
+void dispatcher::report_interrupted(interrupted_dialog d) {
+  if (stopped_) return;
+  auto k = d.chat;
+  queue_.push(k, [this, d = std::move(d)]() mutable -> task<void> { co_await interrupted(std::move(d)); });
+}
+
+task<void> dispatcher::interrupted(interrupted_dialog d) {
+  key k(d.chat, d.user);
+  {
+    context c(*s_, d.chat, d.user);
+    co_await root_->report_interrupted(c, std::move(d));
+  }
+  co_await detail::unstoppable(forget_dialog(k));
 }
 
 task<void> dispatcher::cancel(std::shared_ptr<session> s, dialog_cancelled::why why) {

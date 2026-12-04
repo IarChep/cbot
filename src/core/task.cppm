@@ -142,6 +142,7 @@ struct promise_base {
   bool stopped = false;
   bool shielded = false;     // starts even after a stop request (scope::join)
   bool unstoppable = false;  // ...and does not take the awaiting coroutine's stop token
+  bool in_transaction = false;  // a database transaction runs in this frame (ask() refuses to wait below it)
 
   inline std::suspend_always initial_suspend() noexcept { return {}; }
 
@@ -348,6 +349,30 @@ struct stop_hook {
 template <class Self>
 using stop_registration = std::optional<stop_callback<stop_hook<Self>>>;
 
+// Whether the calling coroutine runs inside a frame marked in_transaction, up its awaiting chain
+// (never suspends: the walk happens in await_suspend, which has the caller's handle).
+struct in_transaction_awaiter {
+  bool found = false;
+  inline bool await_ready() const noexcept { return false; }
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> h) noexcept {
+    for (auto* p = base_of(h); p && !found; p = p->parent) found = p->in_transaction;
+    return false;
+  }
+  inline bool await_resume() const noexcept { return found; }
+};
+
+// Marks the calling coroutine's frame as running a transaction (never suspends).
+struct mark_transaction_awaiter {
+  inline bool await_ready() const noexcept { return false; }
+  template <class P>
+  bool await_suspend(std::coroutine_handle<P> h) noexcept {
+    if (auto* p = base_of(h)) p->in_transaction = true;
+    return false;
+  }
+  inline void await_resume() const noexcept {}
+};
+
 struct stop_token_awaiter {
   stop_token tok;
   inline bool await_ready() const noexcept { return false; }
@@ -363,6 +388,13 @@ struct stop_token_awaiter {
 
 // co_await just_stopped(): the calling coroutine completes as stopped (it is never resumed).
 inline detail::just_stopped_awaiter just_stopped() noexcept { return {}; }
+
+// co_await detail::inside_transaction(): whether a caller up the awaiting chain runs a database
+// transaction; co_await detail::mark_transaction(): the calling coroutine does (storage spec 7.2).
+namespace detail {
+inline in_transaction_awaiter inside_transaction() noexcept { return {}; }
+inline mark_transaction_awaiter mark_transaction() noexcept { return {}; }
+}  // namespace detail
 
 // co_await this_stop_token(): the calling coroutine's stop token.
 inline detail::stop_token_awaiter this_stop_token() noexcept { return {}; }

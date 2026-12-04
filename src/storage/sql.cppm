@@ -70,6 +70,7 @@ class sql_engine {
 
   // Committed if `body` returns, rolled back (and rethrown) if it throws, rolled back if stopped.
   task<void> transaction(tx_body body) {
+    co_await detail::mark_transaction();  // ask() below this frame throws (storage spec 7.2)
     auto l = co_await pool_.acquire();
     auto started = cbot::now();
     co_await l.run(exec_fn{P::dialect.begin, 0, {}});

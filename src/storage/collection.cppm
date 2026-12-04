@@ -340,6 +340,22 @@ class collection final : public collection_base {
     }
     co_return out;
   }
+  // Every record, by key; any key type (a composite key is decoded from its stored text).
+  task<std::vector<std::pair<K, T>>> scan() {
+    std::vector<std::pair<K, T>> out;
+    if (records_) {
+      auto rs = co_await records_->scan(std::string());
+      for (auto& [k, r] : rs) out.emplace_back(keys::decode<K>(k), parse_value(r.value, k));
+    } else if (table_) {
+      if constexpr (row_type<T>) {
+        auto rs = co_await table_->scan(std::string());
+        for (auto& [k, r] : rs) out.emplace_back(keys::decode<K>(k), row_map::from<T>(r.values, k, r.version));
+      }
+    } else {
+      throw storage_error(storage_errc::unsupported, std::format("collection '{}': no scan in its implementation", name_));
+    }
+    co_return out;
+  }
 
  private:
   static sql_value sql_key(const K& k) {

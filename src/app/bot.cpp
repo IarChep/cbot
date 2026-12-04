@@ -213,6 +213,10 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   data_[i] = &*s.data;
 
   if (i == 0) {
+    // a role "cache" is meant to be lost; any other in memory is lost by surprise (storage spec 7.1)
+    for (auto& [role, url] : storage_roles(cfg))
+      if (role != "cache" && (url == "memory" || url.starts_with("memory?")))
+        log::warn("storage role '{}' is memory: nothing survives a restart", role);
     if (!p.migrations.empty()) co_await db.migrate(p.migrations);
     jobs.set_owner(*this);
     jobs.attach(*s.data->jobs);  // stored jobs are resumed once every shard has its scheduler
@@ -271,6 +275,7 @@ task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
 
   if (p.n > 1) co_await p.all_acked.wait();  // every shard has its dispatcher and scheduler
   co_await jobs.resume_stored();             // persistent jobs: overdue ones run now, each on its shard
+  co_await disp.report_interrupted_dialogs();  // dialogs the last run left: on_dialog_interrupted, each on its shard
   for (auto& f : p.startup) co_await f(*this);
 
   std::stop_source stop_polling;

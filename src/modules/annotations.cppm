@@ -36,6 +36,11 @@ struct timeout_t {
 };
 consteval timeout_t timeout(std::chrono::milliseconds d) { return {d.count()}; }
 
+// [[=cbot::on_dialog_interrupted]] on a method task<>(context&, interrupted_dialog): run at start
+// for every dialog the previous run left unfinished, as b.on_dialog_interrupted(...) (spec 7.4).
+struct on_dialog_interrupted_t {};
+inline constexpr on_dialog_interrupted_t on_dialog_interrupted{};
+
 }  // namespace cbot
 
 export namespace cbot::on {

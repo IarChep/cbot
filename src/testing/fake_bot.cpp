@@ -48,9 +48,11 @@ struct shard_state {
   }
 };
 
-// A shard's state over "memory" (inside shards::run every shard's open shares one store).
-task<std::unique_ptr<shard_state>> open_state(tg::transport t, i18n* texts, router* user_routes, std::chrono::seconds dialog_timeout) {
-  std::map<std::string, std::string> roles{{"default", "memory"}, {"cache", "memory"}, {"persistent", "memory"}};
+// A shard's state over `url` (default and persistent) and "memory" (cache); inside shards::run every
+// shard's open of "memory" shares one store.
+task<std::unique_ptr<shard_state>> open_state(tg::transport t, i18n* texts, router* user_routes, std::chrono::seconds dialog_timeout,
+                                              std::string url) {
+  std::map<std::string, std::string> roles{{"default", url}, {"cache", "memory"}, {"persistent", url}};
   auto s = co_await storage::shard_storage::open(std::move(roles), {});
   auto d = co_await open_bot_data(s->cols(), dialog_timeout);
   auto st = std::make_unique<shard_state>(std::move(t), std::move(s), d, texts, user_routes);
@@ -122,17 +124,18 @@ struct fake_bot::impl {
   std::vector<shard_state*> states;
   std::vector<event_loop*> loops;
   std::chrono::seconds dialog_timeout;
+  std::string storage;
   visible_latch started;
   std::optional<shards> rt;
   std::jthread runner;
   std::exception_ptr failed;
   std::atomic<bool> open_failed{false};
 
-  impl(std::size_t threads, std::chrono::seconds dialog)
-      : n(std::max<std::size_t>(threads, 1)), dialog_timeout(dialog), started(std::ptrdiff_t(n)) {
+  impl(std::size_t threads, std::chrono::seconds dialog, std::string url)
+      : n(std::max<std::size_t>(threads, 1)), dialog_timeout(dialog), storage(std::move(url)), started(std::ptrdiff_t(n)) {
     if (n == 1) {
       loop.emplace();
-      single = loop->run(open_state(transport(), &texts, &routes, dialog_timeout));
+      single = loop->run(open_state(transport(), &texts, &routes, dialog_timeout, storage));
       return;
     }
     states.assign(n, nullptr);
@@ -176,7 +179,7 @@ struct fake_bot::impl {
     start_mark mark{started};
     std::unique_ptr<shard_state> own;
     try {
-      own = co_await open_state(transport(), &texts, nullptr, dialog_timeout);
+      own = co_await open_state(transport(), &texts, nullptr, dialog_timeout, storage);
     } catch (...) {
       open_failed.store(true);
       shards::current()->stop();  // the others would wait for updates forever
@@ -319,7 +322,7 @@ task<std::size_t> count_in_flight() {
 
 }  // namespace
 
-fake_bot::fake_bot(fake_bot_options o) : p_(std::make_unique<impl>(o.threads, o.dialog_timeout)) {}
+fake_bot::fake_bot(fake_bot_options o) : p_(std::make_unique<impl>(o.threads, o.dialog_timeout, std::move(o.storage))) {}
 fake_bot::~fake_bot() = default;
 
 std::size_t fake_bot::threads() const noexcept { return p_->n; }
@@ -397,6 +400,15 @@ std::vector<sent> fake_bot::settle() {
     run(settle_all());
   }
   return p_->take_log();
+}
+
+std::vector<sent> fake_bot::interrupted_dialogs() {
+  p_->clear_log();
+  if (p_->n == 1)
+    run(p_->single->disp.report_interrupted_dialogs());
+  else
+    run([]() -> task<void> { co_await t_state->disp.report_interrupted_dialogs(); }());
+  return settle();
 }
 
 std::vector<sent> fake_bot::text(std::string text, std::int64_t chat, std::int64_t user) {

@@ -36,8 +36,14 @@ int main() {
   expect(parse_config(R"({"token":"A"})", token).token == "T", "CBOT_TOKEN wins");
   expect(parse_config(R"({"token":"A"})", none).token == "A", "file token without env");
   auto all_defaults = parse_config("{}", token);
-  expect(all_defaults.log_level == "info" && storage_roles(all_defaults).at("default") == "memory" && all_defaults.dialog_timeout_s == 600,
-         "every field optional");
+#ifdef CBOT_WITH_SQLITE
+  constexpr std::string_view default_storage = "sqlite:cbot.db";  // storage spec 7.1: survives a restart
+#else
+  constexpr std::string_view default_storage = "memory";
+#endif
+  expect(all_defaults.log_level == "info" && storage_roles(all_defaults).at("default") == default_storage &&
+             all_defaults.dialog_timeout_s == 600,
+         "every field optional; storage survives a restart by default");
   expect(storage_roles(parse_config(R"({"storage":"sqlite:a.db"})", env_of({{"CBOT_TOKEN", "T"}, {"CBOT_STORAGE", "redis://h"}})))
                  .at("default") == "redis://h",
          "CBOT_STORAGE wins");
