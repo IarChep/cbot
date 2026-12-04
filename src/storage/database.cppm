@@ -24,6 +24,66 @@ struct kv_opts {
   std::optional<std::int64_t> shard_hint;
 };
 
+// The `?` placeholders of `sql`: those outside '...' strings ('' inside one is a quote), "..."
+// identifiers, -- comments (to the end of the line) and /* */ comments.
+constexpr std::size_t count_placeholders(std::string_view sql) noexcept {
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < sql.size(); ++i) {
+    char c = sql[i];
+    if (c == '\'' || c == '"') {
+      auto end = sql.find(c, i + 1);  // '' inside a string: two strings in a row, the count is the same
+      if (end == sql.npos) break;
+      i = end;
+    } else if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
+      auto end = sql.find('\n', i + 2);
+      if (end == sql.npos) break;
+      i = end;
+    } else if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
+      auto end = sql.find("*/", i + 2);
+      if (end == sql.npos) break;
+      i = end + 1;
+    } else if (c == '?') {
+      ++n;
+    }
+  }
+  return n;
+}
+
+namespace detail {
+consteval std::string decimal(std::size_t v) {
+  std::string s;
+  do {
+    s.insert(s.begin(), char('0' + v % 10));
+    v /= 10;
+  } while (v != 0);
+  return s;
+}
+}  // namespace detail
+
+// The text of db.query/one/exec: a string literal whose `?` count must equal the number of
+// arguments A, checked at compile time (spec I.3), as std::format_string checks a format. A
+// mismatch is a compile error saying "SQL has 2 placeholder(s), 1 argument(s) given".
+template <class... A>
+struct sql_text {
+  std::string_view text;
+  template <std::size_t N>
+  consteval sql_text(const char (&s)[N]) : text(s, N - 1) {
+    auto n = count_placeholders(text);
+    if (n != sizeof...(A))
+      throw std::define_static_string("SQL has " + detail::decimal(n) + " placeholder(s), " + detail::decimal(sizeof...(A)) +
+                                      " argument(s) given");
+  }
+};
+
+// SQL made at run time: db.query<R>(dynamic_sql{text}, args...). Its `?` are counted when it runs:
+// storage_error (invalid) on a mismatch.
+struct dynamic_sql {
+  std::string text;
+};
+
+// The run-time check of dynamic_sql.
+void check_placeholders(std::string_view sql, std::size_t args);
+
 // The KV and SQL calls of a facade, over what the facade D gives: kv() (a record space: any_records,
 // or a provider's space for the static binding) and run(sql, params) (one statement). Arguments are
 // copied into the request before the first suspension, so temporaries are fine.
@@ -94,20 +154,33 @@ class db_api {
     co_return out;
   }
 
-  // --- SQL: `?` placeholders ---
+  // --- SQL: `?` placeholders, as many as arguments: checked at compile time for a literal
+  // (sql_text), when it runs for SQL made at run time (dynamic_sql{text}: storage_error, invalid) ---
   template <sql_row R, sql_param... A>
-  task<std::vector<R>> query(std::string sql, const A&... args) {
-    return query_rows<R>(std::move(sql), std::vector<sql_value>{rows::to_sql(args)...});
+  task<std::vector<R>> query(sql_text<std::type_identity_t<A>...> sql, const A&... args) {
+    return query_rows<R>(std::string(sql.text), std::vector<sql_value>{rows::to_sql(args)...});
+  }
+  template <sql_row R, sql_param... A>
+  task<std::vector<R>> query(dynamic_sql sql, const A&... args) {
+    return query_rows<R>(std::move(sql.text), std::vector<sql_value>{rows::to_sql(args)...}, true);
   }
   // First row, or nullopt.
   template <sql_row R, sql_param... A>
-  task<std::optional<R>> one(std::string sql, const A&... args) {
-    return first_row<R>(std::move(sql), std::vector<sql_value>{rows::to_sql(args)...});
+  task<std::optional<R>> one(sql_text<std::type_identity_t<A>...> sql, const A&... args) {
+    return first_row<R>(std::string(sql.text), std::vector<sql_value>{rows::to_sql(args)...});
+  }
+  template <sql_row R, sql_param... A>
+  task<std::optional<R>> one(dynamic_sql sql, const A&... args) {
+    return first_row<R>(std::move(sql.text), std::vector<sql_value>{rows::to_sql(args)...}, true);
   }
   // Rows changed.
   template <sql_param... A>
-  task<std::int64_t> exec(std::string sql, const A&... args) {
-    return affected(std::move(sql), std::vector<sql_value>{rows::to_sql(args)...});
+  task<std::int64_t> exec(sql_text<std::type_identity_t<A>...> sql, const A&... args) {
+    return affected(std::string(sql.text), std::vector<sql_value>{rows::to_sql(args)...});
+  }
+  template <sql_param... A>
+  task<std::int64_t> exec(dynamic_sql sql, const A&... args) {
+    return affected(std::move(sql.text), std::vector<sql_value>{rows::to_sql(args)...}, true);
   }
   // INSERT INTO table(<field names>) VALUES(?, ...) from an aggregate's fields.
   template <class Row>
@@ -163,7 +236,8 @@ class db_api {
     (void)co_await std::move(o);
   }
   template <class R>
-  task<std::vector<R>> query_rows(std::string sql, std::vector<sql_value> params) {
+  task<std::vector<R>> query_rows(std::string sql, std::vector<sql_value> params, bool count = false) {
+    if (count) check_placeholders(sql, params.size());
     auto r = co_await self().run(std::move(sql), std::move(params));
     std::vector<R> out;
     out.reserve(r.rows.size());
@@ -171,13 +245,15 @@ class db_api {
     co_return out;
   }
   template <class R>
-  task<std::optional<R>> first_row(std::string sql, std::vector<sql_value> params) {
+  task<std::optional<R>> first_row(std::string sql, std::vector<sql_value> params, bool count = false) {
+    if (count) check_placeholders(sql, params.size());
     auto r = co_await self().run(std::move(sql), std::move(params));
     if (r.rows.empty()) co_return std::nullopt;
     co_return rows::row_to<R>(r, 0);
   }
   template <class = void>
-  task<std::int64_t> affected(std::string sql, std::vector<sql_value> params) {
+  task<std::int64_t> affected(std::string sql, std::vector<sql_value> params, bool count = false) {
+    if (count) check_placeholders(sql, params.size());
     auto r = co_await self().run(std::move(sql), std::move(params));
     co_return r.affected;
   }

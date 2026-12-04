@@ -12,6 +12,12 @@ import cbot.storage.collection;
 // Out of the interface: GCC 16 cannot read back module interfaces that define non-inline coroutines.
 namespace cbot::storage {
 
+void check_placeholders(std::string_view sql, std::size_t args) {
+  auto n = count_placeholders(sql);
+  if (n != args)
+    throw storage_error(storage_errc::invalid, std::format("SQL has {} placeholder(s), {} argument(s) given: {}", n, args, sql));
+}
+
 // ---- database ----
 
 database::database(database& outer, sql_tx& tx)

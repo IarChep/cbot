@@ -90,6 +90,21 @@ int main() {
   expect(throws<storage_error>(loop, db.query<int>("SELECT name FROM users"), "name"), "wrong type -> storage_error");
   expect_throws<std::invalid_argument>([&] { (void)db.insert("users; drop", user_row{}); }, "insert: bad table name");
 
+  // --- `?` counted at compile time (spec I.3); SQL made at run time: dynamic_sql, counted then ---
+  static_assert(storage::count_placeholders("SELECT ?, ?") == 2);
+  static_assert(storage::count_placeholders("SELECT 'a?b', ? FROM t") == 1, "not inside '...'");
+  static_assert(storage::count_placeholders("SELECT 'it''s?', ?") == 1, "'' inside '...'");
+  static_assert(storage::count_placeholders(R"(SELECT "c?" FROM t WHERE x = ?)") == 1, "not inside \"...\"");
+  static_assert(storage::count_placeholders("SELECT 1 -- ?\n, ?") == 1, "not in -- comments");
+  static_assert(storage::count_placeholders("SELECT /* ? */ ?") == 1, "not in /* */ comments");
+  expect(storage::count_placeholders(std::string("SELECT ? -- ?")) == 1, "the same count at run time");
+  std::string by_name = "SELECT age FROM users WHERE name = ?";
+  expect(loop.run(db.one<int>(storage::dynamic_sql{by_name}, "Ann")) == 31, "dynamic_sql: run-time text");
+  expect(throws<storage_error>(loop, db.one<int>(storage::dynamic_sql{by_name}), "1 placeholder(s), 0 argument(s)"),
+         "dynamic_sql: a wrong count -> storage_error with both numbers");
+  expect(throws<storage_error>(loop, db.exec(storage::dynamic_sql{"UPDATE users SET age = 1"}, 5), "0 placeholder(s), 1"),
+         "dynamic_sql: exec too");
+
   // --- tx: KV and SQL together; the outer database waits, then fails ---
   loop.run(check_tx(db, "sqlite"));
   bool threw = false;

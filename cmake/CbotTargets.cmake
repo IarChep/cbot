@@ -73,6 +73,22 @@ function(cbot_test name)
   endif()
 endfunction()
 
+# cbot_compile_fail(<name> EXPECT <regex> [WHEN <tags>...]): tests/compile_fail/<name>.cpp must not
+# compile, and the compiler must say <regex>. The target is EXCLUDE_FROM_ALL; the ctest entry builds
+# it (label "compile_fail"; one at a time: two ninjas must not share a build directory).
+function(cbot_compile_fail name)
+  cmake_parse_arguments(F "" "" "EXPECT;WHEN" ${ARGN})
+  cbot_has(ok ${F_WHEN})
+  if(NOT ok)
+    return()
+  endif()
+  add_executable(${name} EXCLUDE_FROM_ALL tests/compile_fail/${name}.cpp)
+  target_link_libraries(${name} PRIVATE cbot_lib)
+  add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${name})
+  set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${F_EXPECT}" LABELS compile_fail
+                       RESOURCE_LOCK cbot_build_dir ENVIRONMENT "LC_ALL=C")
+endfunction()
+
 # cbot_find(<var> WHEN <tags>... NAMES <names>...): find_library(REQUIRED) only when the tags hold.
 function(cbot_find var)
   cmake_parse_arguments(F "" "" "WHEN;NAMES" ${ARGN})
