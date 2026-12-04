@@ -1,0 +1,273 @@
+// Entity managers (spec part F with the storage spec's 7.2; plan 4d): a typed cache of entities over
+// their collection, one manager per entity type per shard. Changes to one entity run one at a time
+// ("turns", FIFO per key), different entities in parallel; update() works on a copy: the function
+// changes it, the storage gets it, then the cache does — a function that throws or a write that fails
+// changes neither. get() returns a copy and never waits for a turn.
+//   auto& users = c.manager<user>();
+//   auto u = co_await users.get(id);                               // a hit: no I/O, no coroutine frame
+//   co_await users.update(id, [](user& u) { u.points += 5; });
+export module cbot.manager;
+import std;
+import cbot.error;
+import cbot.core;
+import cbot.log;
+export import cbot.manager.entity;
+import cbot.manager.sieve;
+import cbot.storage.collection;
+import cbot.storage.database;
+
+namespace cbot::manager_detail {
+
+consteval std::meta::info key_member(std::meta::info t) {
+  for (auto m : std::meta::nonstatic_data_members_of(t, std::meta::access_context::unprivileged()))
+    if (!std::meta::annotations_of_with_type(m, ^^cbot::key_t).empty()) return m;
+  return ^^void;
+}
+
+}  // namespace cbot::manager_detail
+
+export namespace cbot {
+
+namespace detail {
+// What the per-shard manager set needs of every manager (not on the path of get/update).
+struct manager_base {
+  virtual ~manager_base() = default;
+  virtual task<void> close() = 0;
+};
+}  // namespace detail
+
+template <class T>
+class manager final : public detail::manager_base {
+  static_assert(entity_type<T>, entity_error<T>());
+
+ public:
+  using key_type = entity_key_t<T>;
+  static constexpr entity_policy policy = policy_of<T>;
+
+  // Opens nothing: the collection is opened by open() or by the first call.
+  explicit manager(storage::shard_storage& st) : st_(&st), cache_(std::max<std::size_t>(policy.cache, 1)) {}
+  manager(const manager&) = delete;
+  manager& operator=(const manager&) = delete;
+
+  // The entity's collection (schema from the type); once, shared by callers that come meanwhile.
+  task<void> open() {
+    if (col_) co_return;
+    if (opening_) {
+      auto done = opening_;
+      co_await done->wait();
+      if (!col_) throw storage_error(storage_errc::unavailable, std::format("manager '{}': its collection did not open", policy.name));
+      co_return;
+    }
+    opening_ = std::make_shared<event>();
+    auto done = opening_;
+    std::exception_ptr failed;
+    try {
+      col_ = co_await st_->cols().template open<key_type, T>(std::string(policy.name));
+    } catch (...) {
+      failed = std::current_exception();
+    }
+    opening_.reset();
+    done->set();
+    if (failed) std::rethrow_exception(failed);
+  }
+
+  // A copy of the entity, or nullopt. A cache hit is ready at once (no frame).
+  storage::op<std::optional<T>> get(const key_type& k) {
+    if (col_)
+      if (auto* e = cache_.find(k)) return storage::op<std::optional<T>>(std::in_place, e->value);
+    return load_copy(k);
+  }
+
+  // Creates the entity; false if its key exists.
+  task<bool> insert(T v) {
+    key_type k = key_of(v);
+    turn_hold hold(*this, k);
+    co_await lock_turn(hold);
+    co_await open();
+    bool created = co_await col_->create(k, v);
+    if (created) {
+      entry fresh;
+      fresh.value = std::move(v);
+      cache_.insert(k, std::move(fresh));
+    }
+    co_return created;
+  }
+
+  // One turn: a copy of the entity -> f(copy) -> the storage -> the cache. f is void(T&). An absent
+  // entity: storage_error (not_found). With a [[=cbot::version]] field the write is a compare-and-set:
+  // a change made past this manager means a re-read and f again, up to 3 times, then
+  // storage_error (conflict) — so f may run more than once: keep side effects out of it.
+  template <class F>
+  task<void> update(key_type k, F f) {
+    turn_hold hold(*this, k);
+    co_await lock_turn(hold);
+    entry* e = co_await load(k);
+    if (!e) throw storage_error(storage_errc::not_found, std::format("manager '{}': no entity {}", policy.name, k));
+    pin_hold pin(cache_, k);
+    for (int attempt = 0;; ++attempt) {
+      if constexpr (policy.versioned) {
+        if (!e->version_known) e = co_await refresh(k);
+      }
+      T copy = e->value;
+      f(copy);
+      if constexpr (policy.versioned) {
+        bool written = co_await write_replace(k, copy, e->db_version);
+        if (written) {
+          e->value = std::move(copy);
+          e->version_known = false;  // replace does not say the new version: the next update reads it
+          ++e->turn;
+          break;
+        }
+        e = co_await refresh(k);
+        if (attempt == 2)
+          throw storage_error(storage_errc::conflict,
+                              std::format("manager '{}': entity {} changed past the manager 3 times in a row", policy.name, k));
+      } else {
+        auto version = co_await write_put(k, copy);
+        e->value = std::move(copy);
+        e->db_version = version;
+        e->version_known = true;
+        ++e->turn;
+        break;
+      }
+    }
+  }
+
+  // Deletes the entity; false if it was absent.
+  task<bool> remove(key_type k) {
+    turn_hold hold(*this, k);
+    co_await lock_turn(hold);
+    co_await open();
+    bool removed = co_await col_->remove(k);
+    cache_.erase(k);
+    co_return removed;
+  }
+
+  // Entities in this shard's cache (tests).
+  std::size_t cached() const noexcept { return cache_.size(); }
+
+  task<void> close() override { co_return; }
+
+ private:
+  struct entry {
+    T value{};
+    std::uint64_t db_version = 0;  // the record's version in storage, when version_known
+    bool version_known = false;
+    std::uint64_t turn = 0;  // commits made through this manager
+  };
+
+  // One key's queue of turns; erased when nobody waits.
+  struct turn_state {
+    async_mutex m;
+    std::size_t users = 0;
+  };
+  // A caller's place in a key's queue: leaves it (and unlocks, once locked) however the caller ends,
+  // a stop while waiting included.
+  struct turn_hold {
+    manager& self;
+    key_type key;
+    bool locked = false;
+    turn_hold(manager& s, const key_type& k) : self(s), key(k) { ++self.turns_[key].users; }
+    turn_hold(const turn_hold&) = delete;
+    turn_hold& operator=(const turn_hold&) = delete;
+    ~turn_hold() {
+      auto it = self.turns_.find(key);
+      if (locked) it->second.m.unlock();
+      if (--it->second.users == 0) self.turns_.erase(it);
+    }
+  };
+  task<void> lock_turn(turn_hold& h) {
+    co_await turns_.at(h.key).m.lock();
+    h.locked = true;
+  }
+  struct pin_hold {
+    detail::sieve_cache<key_type, entry>& c;
+    key_type key;
+    pin_hold(detail::sieve_cache<key_type, entry>& cache, const key_type& k) : c(cache), key(k) { c.pin(key); }
+    pin_hold(const pin_hold&) = delete;
+    pin_hold& operator=(const pin_hold&) = delete;
+    ~pin_hold() { c.unpin(key); }
+  };
+
+  static const key_type& key_of(const T& v) noexcept { return v.[:manager_detail::key_member(^^T):]; }
+
+  // The cached entry, or the entity read from storage into the cache; nullptr if absent. An entry
+  // that reached the cache while the read was out (a turn's commit) wins over what was read.
+  task<entry*> load(key_type k) {
+    co_await open();
+    if (auto* e = cache_.peek(k)) co_return e;
+    entry fresh;
+    if constexpr (policy.versioned) {
+      auto r = co_await col_->get_versioned(k);
+      if (!r) co_return nullptr;
+      fresh.value = std::move(r->value);
+      fresh.db_version = r->version;
+      fresh.version_known = true;
+    } else {
+      auto r = co_await col_->get(k);
+      if (!r) co_return nullptr;
+      fresh.value = std::move(*r);
+    }
+    if (auto* e = cache_.peek(k)) co_return e;
+    co_return &cache_.insert(k, std::move(fresh));
+  }
+  task<std::optional<T>> load_copy(key_type k) {
+    auto* e = co_await load(k);
+    if (!e) co_return std::nullopt;
+    co_return e->value;
+  }
+  // The entity as storage has it now (a versioned write lost to a change past the manager).
+  task<entry*> refresh(key_type k) {
+    auto r = co_await col_->get_versioned(k);
+    if (!r) {
+      cache_.erase(k);
+      throw storage_error(storage_errc::not_found, std::format("manager '{}': entity {} was removed past the manager", policy.name, k));
+    }
+    auto* e = cache_.peek(k);
+    e->value = std::move(r->value);
+    e->db_version = r->version;
+    e->version_known = true;
+    co_return e;
+  }
+  // A write whose outcome is unknown drops the cached entry: the next read asks the storage.
+  task<std::uint64_t> write_put(key_type k, const T& v) {
+    std::exception_ptr failed;
+    bool unknown = false;
+    std::uint64_t version = 0;
+    try {
+      version = co_await col_->put(k, v);
+    } catch (const storage_error& x) {
+      unknown = x.code() == storage_errc::unknown_outcome;
+      failed = std::current_exception();
+    }
+    if (failed) {
+      if (unknown) cache_.erase(k);
+      std::rethrow_exception(failed);
+    }
+    co_return version;
+  }
+  task<bool> write_replace(key_type k, const T& v, std::uint64_t expected) {
+    std::exception_ptr failed;
+    bool unknown = false;
+    bool written = false;
+    try {
+      written = co_await col_->replace(k, v, expected);
+    } catch (const storage_error& x) {
+      unknown = x.code() == storage_errc::unknown_outcome;
+      failed = std::current_exception();
+    }
+    if (failed) {
+      if (unknown) cache_.erase(k);
+      std::rethrow_exception(failed);
+    }
+    co_return written;
+  }
+
+  storage::shard_storage* st_;
+  storage::collection<key_type, T>* col_ = nullptr;
+  std::shared_ptr<event> opening_;  // set while the collection opens
+  detail::sieve_cache<key_type, entry> cache_;
+  std::unordered_map<key_type, turn_state> turns_;
+};
+
+}  // namespace cbot

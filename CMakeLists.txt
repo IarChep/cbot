@@ -85,6 +85,7 @@ cbot_add(cbot_lib
           src/testing/storage_checks.cppm
           src/manager/entity.cppm
           src/manager/sieve.cppm
+          src/manager/manager.cppm
           src/bot/queue.cppm
           src/bot/dedup.cppm
           src/bot/filters.cppm
@@ -266,6 +267,7 @@ if(CBOT_BUILD_TESTS)
   cbot_warnings(test_storage_example)
   add_test(NAME test_storage_example COMMAND test_storage_example)
   cbot_compile_fail(sql_count EXPECT "SQL has 1 placeholder\\(s\\), 0 argument\\(s\\) given")
+  cbot_compile_fail(manager_no_key EXPECT "exactly one \\[\\[=cbot::key\\]\\]")
   cbot_compile_fail(text_args EXPECT "invalid_arg_id_in_format_string")
   add_subdirectory(bench)
   add_test(NAME check_ownership COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ownership.sh")

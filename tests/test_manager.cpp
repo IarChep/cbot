@@ -4,6 +4,10 @@ import cbot.error;
 import cbot.core;
 import cbot.manager.entity;
 import cbot.manager.sieve;
+import cbot.manager;
+import cbot.storage.collection;
+import cbot.storage.roles;
+import cbot.storage.database;
 import cbot.testing;
 
 using namespace cbot;
@@ -35,7 +39,44 @@ struct [[=cbot::entity("view")]] holds_view {
 struct [[=cbot::entity("bad name")]] bad_name {
   [[=cbot::key]] std::int64_t id = 0;
 };
+struct [[=cbot::entity("vusers")]] vuser {
+  [[=cbot::key]] std::int64_t id = 0;
+  std::string name;
+  int points = 0;
+  [[=cbot::version]] std::uint64_t version = 0;
+};
+struct [[=cbot::entity("fusers")]] fuser {
+  [[=cbot::key]] std::int64_t id = 0;
+  int points = 0;
+};
 }  // namespace ents
+
+// The collection "fusers", replaced (storage spec 5.2): counts reads; a put that applies and then
+// reports the connection lost (unknown_outcome) on demand.
+struct failing_users {
+  using key_type = std::int64_t;
+  using value_type = ents::fuser;
+  static inline std::map<std::int64_t, ents::fuser> data;
+  static inline int reads = 0;
+  static inline bool fail_put = false;
+  explicit failing_users(storage::role_handle&) {}
+  task<std::optional<ents::fuser>> get(const std::int64_t& k) {
+    ++reads;
+    auto it = data.find(k);
+    co_return it == data.end() ? std::nullopt : std::optional(it->second);
+  }
+  task<std::uint64_t> put(const std::int64_t& k, const ents::fuser& v) {
+    data[k] = v;
+    if (fail_put) throw storage_error(storage_errc::unknown_outcome, "the connection was lost after sending");
+    co_return 1;
+  }
+  task<bool> create(const std::int64_t& k, const ents::fuser& v) { co_return data.try_emplace(k, v).second; }
+  task<bool> replace(const std::int64_t& k, const ents::fuser& v, std::uint64_t) {
+    data[k] = v;
+    co_return true;
+  }
+  task<bool> remove(const std::int64_t& k, std::optional<std::uint64_t>) { co_return data.erase(k) > 0; }
+};
 
 constexpr bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
 
@@ -93,8 +134,94 @@ void sieve_tests() {
   expect(c.size() == 3, "sieve: stays at its capacity under churn");
 }
 
+// ---- the manager of one shard (task 4) ----
+task<void> local_suite(std::string url) {
+  std::map<std::string, std::string> roles{{"default", url}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  auto& cols = st->cols();
+  manager<ents::user> m(*st);
+  expect(!(co_await m.get(1)), url + ": absent");
+  expect(co_await m.insert(ents::user{1, "Ann", 0}), url + ": insert");
+  ents::user bob{1, "Bob", 0};
+  expect(!(co_await m.insert(bob)), url + ": insert of a present key -> false");
+  auto a = co_await m.get(1);
+  a->name = "changed";
+  auto b = co_await m.get(1);
+  expect(b && b->name == "Ann", url + ": get returns a copy");
+  auto hit = m.get(1);
+  expect(hit.await_ready(), url + ": a cache hit has no coroutine frame");
+  (void)co_await std::move(hit);
+  co_await m.update(1, [](ents::user& u) { u.points += 5; });
+  auto* col = co_await cols.open<std::int64_t, ents::user>("users");
+  auto after = co_await m.get(1);
+  auto stored = co_await col->get(1);
+  expect(after && after->points == 5 && stored && stored->points == 5, url + ": update writes through");
+  bool threw = false;
+  try {
+    co_await m.update(1, [](ents::user& u) {
+      u.points = 100;
+      throw std::runtime_error("no");
+    });
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  auto kept = co_await m.get(1);
+  auto kept_stored = co_await col->get(1);
+  expect(threw && kept->points == 5 && kept_stored->points == 5, url + ": the function threw: cache and storage unchanged");
+  std::optional<storage_errc> missing;
+  try {
+    co_await m.update(99, [](ents::user& u) { ++u.points; });
+  } catch (const storage_error& e) {
+    missing = e.code();
+  }
+  expect(missing == storage_errc::not_found, url + ": update of an absent entity -> not_found");
+  bool removed = co_await m.remove(1);
+  bool again = co_await m.remove(1);
+  auto gone = co_await m.get(1);
+  expect(removed && !again && !gone, url + ": remove");
+
+  // versioned: a write past the manager between get and update -> re-read, the function runs again
+  manager<ents::vuser> vm(*st);
+  auto* vcol = co_await cols.open<std::int64_t, ents::vuser>("vusers");
+  (void)co_await vcol->put(1, ents::vuser{1, "V", 10, 0});
+  (void)co_await vm.get(1);
+  (void)co_await vcol->put(1, ents::vuser{1, "V", 50, 0});
+  int calls = 0;
+  co_await vm.update(1, [&calls](ents::vuser& u) {
+    ++calls;
+    u.points += 1;
+  });
+  auto v = co_await vm.get(1);
+  auto vs = co_await vcol->get(1);
+  expect(calls == 2 && v->points == 51 && vs->points == 51, std::format("{}: version conflict -> re-read, applied to the fresh value ({} calls)", url, calls));
+
+  // unknown_outcome on the write: the error reaches the caller, the cached entry is dropped
+  manager<ents::fuser> fm(*st);
+  failing_users::data.clear();
+  (void)co_await fm.insert(ents::fuser{7, 1});
+  (void)co_await fm.get(7);
+  failing_users::fail_put = true;
+  std::optional<storage_errc> lost;
+  try {
+    co_await fm.update(7, [](ents::fuser& u) { ++u.points; });
+  } catch (const storage_error& e) {
+    lost = e.code();
+  }
+  failing_users::fail_put = false;
+  auto reads = failing_users::reads;
+  auto now = co_await fm.get(7);
+  expect(lost == storage_errc::unknown_outcome && failing_users::reads == reads + 1 && now && now->points == 2,
+         url + ": unknown_outcome -> the cache entry is dropped, the next get reads the storage");
+}
+
 int main() {
   entity_tests();
   sieve_tests();
+  storage::register_collection_impl<failing_users>("fusers");
+  {
+    event_loop loop;
+    loop.run(local_suite("memory"));
+    loop.run(local_suite("sqlite::memory:"));
+  }
   return finish();
 }
