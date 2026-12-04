@@ -1,44 +1,122 @@
 module cbot.config;
 import std;
 import cbot.error;
+import cbot.log;
+import cbot.json;
 import cbot.storage;
 
 namespace cbot {
 
-void validate(const config& c) {
-  if (c.token.empty()) throw config_error("config: no bot token (set CBOT_TOKEN or \"token\")");
+namespace {
+std::string one_of(std::span<const char* const> names) {
+  std::string out;
+  for (auto* n : names) out += (out.empty() ? "" : ", ") + std::string(*n ? n : "\"\"");
+  return out;
+}
+std::string joined(const std::vector<std::string>& problems) {
+  if (problems.size() == 1) return "config: " + problems[0];
+  std::string out = std::format("config: {} problems:", problems.size());
+  for (auto& p : problems) out += "\n  " + p;
+  return out;
+}
+}  // namespace
+
+std::vector<std::string> config_problems(const config& c) {
+  std::vector<std::string> out;
+  auto bad = [&]<class... A>(std::format_string<A...> f, A&&... a) { out.push_back(std::format(f, std::forward<A>(a)...)); };
+  if (c.token.empty()) bad("token: no bot token (set CBOT_TOKEN or \"token\")");
   if (c.mode == run_mode::webhook && !c.webhook.url.starts_with("https://"))
-    throw config_error("config: webhook mode needs webhook.url, the public https:// address");
+    bad("webhook.url: webhook mode needs the public https:// address");
   static constexpr std::array levels{"debug", "info", "warn", "error"};
   if (!std::ranges::contains(levels, std::string_view(c.log_level)))
-    throw config_error(std::format("config: log_level \"{}\" (expected debug, info, warn or error)", c.log_level));
+    bad("log_level: \"{}\" (expected one of {})", c.log_level, one_of(levels));
   static constexpr std::array modes{"", "HTML", "Markdown", "MarkdownV2"};
   if (!std::ranges::contains(modes, std::string_view(c.parse_mode)))
-    throw config_error(std::format("config: parse_mode \"{}\" (expected HTML, Markdown, MarkdownV2 or empty)", c.parse_mode));
-  if (c.dialog_timeout_s < 0) throw config_error("config: dialog_timeout_s must be >= 0");
-  if (c.handler_timeout_s < 0) throw config_error("config: handler_timeout_s must be >= 0");
+    bad("parse_mode: \"{}\" (expected one of {})", c.parse_mode, one_of(modes));
+  if (c.dialog_timeout_s < 0) bad("dialog_timeout_s: {} (expected 0 = never, or more)", c.dialog_timeout_s);
+  if (c.handler_timeout_s < 0) bad("handler_timeout_s: {} (expected 0 = no limit, or more)", c.handler_timeout_s);
   if (auto* s = std::get_if<std::string>(&c.threads); s && *s != "auto")
-    throw config_error(std::format("config: threads \"{}\" (expected \"auto\" or a number 1..256)", *s));
+    bad("threads: \"{}\" (expected \"auto\" or a number 1..256)", *s);
   if (auto* n = std::get_if<std::int64_t>(&c.threads); n && (*n < 1 || *n > 256))
-    throw config_error(std::format("config: threads {} (expected \"auto\" or a number 1..256)", *n));
+    bad("threads: {} (expected \"auto\" or a number 1..256)", *n);
   if (c.blocking_threads < 0 || c.blocking_threads > 1024)
-    throw config_error(std::format("config: blocking_threads {} (expected 0 = auto, or 1..1024)", c.blocking_threads));
-  if (c.idle_poll_us < 0 || c.idle_poll_us > 10'000)
-    throw config_error(std::format("config: idle_poll_us {} (expected 0..10000)", c.idle_poll_us));
+    bad("blocking_threads: {} is out of range 0..1024 (0 = auto)", c.blocking_threads);
+  if (c.idle_poll_us < 0 || c.idle_poll_us > 10'000) bad("idle_poll_us: {} is out of range 0..10000", c.idle_poll_us);
   static constexpr std::array alphabets{"utf8", "ascii", "printable"};
   if (!std::ranges::contains(alphabets, std::string_view(c.callback_alphabet)))
-    throw config_error(std::format("config: callback_alphabet \"{}\" (expected utf8, ascii or printable)", c.callback_alphabet));
-  auto roles = storage_roles(c);
+    bad("callback_alphabet: \"{}\" (expected one of {})", c.callback_alphabet, one_of(alphabets));
+  std::map<std::string, std::string> roles;
+  try {
+    roles = storage_roles(c);
+  } catch (const config_error& e) {
+    std::string_view what = e.what();
+    if (what.starts_with("config: ")) what.remove_prefix(8);
+    out.emplace_back(what);
+  }
   for (auto& [role, url] : roles)
     if (thread_count(c) > 1 && (url.starts_with("sqlite::memory:") || url == "sqlite:"))
-      throw config_error(std::format("config: storage.{}: sqlite::memory: is one connection's database; use threads 1 or a file", role));
+      bad("storage.{}: sqlite::memory: is one connection's database; use threads 1 or a file", role);
   static constexpr std::array schema_modes{"create", "validate", "off"};
   for (auto& [name, col] : c.collections) {
-    if (col.role && !roles.contains(*col.role))
-      throw config_error(std::format("config: collections.{}.role: no storage role \"{}\"", name, *col.role));
+    if (col.role && !roles.empty() && !roles.contains(*col.role))
+      bad("collections.{}.role: no storage role \"{}\"", name, *col.role);
     if (col.schema && !std::ranges::contains(schema_modes, std::string_view(*col.schema)))
-      throw config_error(std::format("config: collections.{}.schema \"{}\" (expected create, validate or off)", name, *col.schema));
-    if (col.ttl_s && *col.ttl_s < 0) throw config_error(std::format("config: collections.{}.ttl_s must be >= 0", name));
+      bad("collections.{}.schema: expected one of {} (got \"{}\")", name, one_of(schema_modes), *col.schema);
+    if (col.ttl_s && *col.ttl_s < 0) bad("collections.{}.ttl_s: {} (expected 0 or more)", name, *col.ttl_s);
+  }
+  return out;
+}
+
+void validate(const config& c) {
+  if (auto problems = config_problems(c); !problems.empty()) throw config_error(joined(problems));
+}
+
+prepared_config prepare_config(std::string_view json_text, const env_source& env) {
+  prepared_config p{std::string(json_text), {}};
+  std::vector<std::string> names = env.names ? env.names() : std::vector<std::string>{};
+  std::map<std::string, std::string, std::less<>> alias;  // CBOT__ name -> the old variable it reads
+  auto old = [&](std::string_view was, std::string_view now) {
+    if (!env.get || std::ranges::contains(names, now)) return;
+    if (auto v = env.get(was); v && !v->empty()) {
+      alias.emplace(now, was);
+      names.emplace_back(now);
+    }
+  };
+  old("CBOT_TOKEN", "CBOT__TOKEN");
+  old("CBOT_STORAGE", "CBOT__STORAGE__DEFAULT");
+  old("CBOT_BUTTON_SECRET", "CBOT__BUTTON_SECRET");
+  p.env.get = [get = env.get, alias](std::string_view n) -> std::optional<std::string> {
+    if (auto it = alias.find(n); it != alias.end()) return get(it->second);
+    return get ? get(n) : std::nullopt;
+  };
+  p.env.names = [names] { return names; };
+  // a role set by the environment needs the roles object: one URL (or none) becomes its default role
+  if (std::ranges::none_of(names, [](auto& n) { return n.starts_with("CBOT__STORAGE__"); })) return p;
+  auto ms = json::members(p.json);
+  if (!ms) return p;  // check_config reports it
+  auto it = std::ranges::find_if(*ms, [](auto& kv) { return kv.first == "storage"; });
+  if (it == ms->end())
+    ms->emplace_back("storage", json::serialize(std::get<std::string>(config{}.storage)));
+  else if (!it->second.starts_with('"'))
+    return p;  // an object already (or something check_config rejects)
+  std::string out = "{";
+  for (auto& [k, v] : *ms) {
+    if (out.size() > 1) out += ',';
+    out += json::serialize(k) + ':' + (k == "storage" ? "{\"default\":" + v + "}" : v);
+  }
+  p.json = out + "}";
+  return p;
+}
+
+void finish_config(const config& c, std::vector<std::string> errors, const std::vector<std::string>& unknown) {
+  for (auto& p : config_problems(c)) errors.push_back(std::move(p));
+  if (c.strict_config)
+    for (auto& k : unknown) errors.push_back(k + ": unknown key");
+  if (!errors.empty()) throw config_error(joined(errors));
+  if (!unknown.empty()) {
+    std::string list;
+    for (auto& k : unknown) list += (list.empty() ? "" : ", ") + k;
+    log::warn("config: unknown key(s) {} (a typo? \"strict_config\": true makes them errors)", list);
   }
 }
 

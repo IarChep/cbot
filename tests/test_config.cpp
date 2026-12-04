@@ -17,6 +17,13 @@ auto env_of(std::map<std::string, std::string, std::less<>> vars) {
   };
 }
 
+// The same, enumerable (CBOT__A__B overrides are found by name).
+env_source env_list(std::map<std::string, std::string, std::less<>> vars) {
+  std::vector<std::string> names;
+  for (auto& [k, v] : vars) names.push_back(k);
+  return {env_of(std::move(vars)), [names] { return names; }};
+}
+
 std::string read(const std::filesystem::path& path) {
   std::ifstream f(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(f), {}};
@@ -76,6 +83,61 @@ int main() {
   expect(parse_config("{}", env_of({{"CBOT_TOKEN", "T"}, {"CBOT_BUTTON_SECRET", "k"}})).button_secret == "k",
          "CBOT_BUTTON_SECRET");
 
+  // ---- task 22: checked by reflection, every error at once with its path; CBOT__A__B ----
+  auto error_of = [](std::string_view json, const env_source& env) {
+    try {
+      parse_config(json, env);
+    } catch (const config_error& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  auto tok = env_list({{"CBOT_TOKEN", "T"}});
+  {
+    auto e = error_of(R"({"threads":0,"storage":{"default":"memory","cache":"nope"},"webhook":{"listen_port":"x"}})", tok);
+    expect(e.contains("threads: 0") && e.contains("storage.cache: no role \"nope\"") &&
+               e.contains("webhook.listen_port: expected integer"),
+           "every error at once, each with its path: " + e);
+    e = error_of(R"({"collections":{"users":{"schema":"drop"}}})", tok);
+    expect(e.contains("collections.users.schema: expected one of create, validate, off"), "collections.<name> with its path: " + e);
+    e = error_of(R"({"idle_poll_us":20000})", tok);
+    expect(e.contains("idle_poll_us: 20000 is out of range 0..10000"), "[[=cbot::range]] on a config field: " + e);
+  }
+  {
+    auto r = check_config<config>(R"({"log_levle":"debug","webhook":{"urll":"x"}})");
+    expect(r.errors.empty() && r.unknown == std::vector<std::string>{"log_levle", "webhook.urll"},
+           "unknown keys (typos) are listed with their path, not errors");
+    auto e = error_of(R"({"strict_config":true,"log_levle":"debug"})", tok);
+    expect(e.contains("log_levle: unknown key"), "strict_config: an unknown key is an error: " + e);
+    auto derived = check_config<my_config>(R"({"admin":1,"token":"A"})");
+    expect(derived.unknown.empty() && derived.value.admin == 1, "a derived config: its own fields and the base's are known");
+  }
+  {  // [[=cbot::secret]]: "@file:<path>" reads the value from a file (Docker/Kubernetes secrets)
+    auto file = std::filesystem::temp_directory_path() / std::format("cbot-token-{}", std::random_device{}());
+    std::ofstream(file) << "123:SECRET\n";
+    auto c = parse_config(std::format(R"({{"token":"@file:{}"}})", file.string()), env_list({}));
+    expect(c.token == "123:SECRET", "token from @file:, without the trailing newline");
+    auto c2 = parse_config("{}", env_list({{"CBOT__TOKEN", "@file:" + file.string()}}));
+    expect(c2.token == "123:SECRET", "@file: through the environment too");
+    std::filesystem::remove(file);
+    auto e = error_of(std::format(R"({{"token":"@file:{}"}})", file.string()), env_list({}));
+    expect(e.contains("token: cannot read") && !e.contains("SECRET"), "a missing secret file: an error naming the field: " + e);
+  }
+  {  // CBOT__A__B overrides any field; segments are lower-cased
+    auto c = parse_config(R"({"storage":"sqlite:a.db"})",
+                          env_list({{"CBOT_TOKEN", "T"}, {"CBOT__STORAGE__CACHE", "redis://h"}, {"CBOT__THREADS", "4"},
+                                    {"CBOT__LOG_LEVEL", "debug"}, {"CBOT__COLLECTIONS__FSM__ROLE", "cache"},
+                                    {"CBOT__WEBHOOK__LISTEN_PORT", "9000"}}));
+    auto r = storage_roles(c);
+    expect(r.at("default") == "sqlite:a.db" && r.at("cache") == "redis://h", "CBOT__STORAGE__CACHE: a role next to the default one");
+    expect(std::get<std::int64_t>(c.threads) == 4 && c.log_level == "debug" && c.webhook.listen_port == 9000,
+           "CBOT__THREADS (JSON), CBOT__LOG_LEVEL (text), CBOT__WEBHOOK__LISTEN_PORT (nested)");
+    expect(c.collections.at("fsm").role == "cache", "CBOT__COLLECTIONS__FSM__ROLE: a map entry made by the environment");
+    auto e = error_of("{}", env_list({{"CBOT_TOKEN", "T"}, {"CBOT__NOPE", "1"}}));
+    expect(e.contains("CBOT__NOPE"), "an override of no setting: an error naming the variable: " + e);
+    e = error_of("{}", env_list({{"CBOT_TOKEN", "T"}, {"CBOT__IDLE_POLL_US", "lots"}}));
+    expect(e.contains("CBOT__IDLE_POLL_US") && e.contains("idle_poll_us"), "an override that does not parse: " + e);
+  }
   // ---- storage roles and collections (plan task 14) ----
   {
     auto r = storage_roles(parse_config(R"({"storage":"sqlite:a.db"})", token));

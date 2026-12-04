@@ -33,6 +33,10 @@ std::string extract(std::string_view json, std::string_view key);
 // Top-level members of a JSON object in order: string values unquoted, others as JSON text.
 std::vector<std::pair<std::string, std::string>> fields(std::string_view object_json);
 
+// Top-level members of a JSON object in order, each value as its JSON text; an error ("expected
+// object, got string", "invalid JSON at offset ...") for anything else.
+std::expected<std::vector<std::pair<std::string, std::string>>, std::string> members(std::string_view object_json);
+
 // Unqualified name of a (non-template) type: type_name<vote>() == "vote".
 template <class T>
 consteval std::string_view type_name() {
@@ -473,10 +477,10 @@ concept serializable = detail::check_serializable<T>();
 // Reads `json` into `out`, which must be freshly constructed (T{}): a field the JSON does not have
 // keeps its value. The value is built where it will live (no moves of it): the storage facades read
 // into the optional they return. Errors name the path of the offending value, e.g.
-// "result.chat.id: expected integer".
+// "result.chat.id: expected integer"; `at` is the path of `json` itself (prefixed to the error's).
 template <class T>
   requires serializable<T>
-std::expected<void, std::string> parse_into(std::string_view json, T& out) {
+std::expected<void, std::string> parse_into(std::string_view json, T& out, std::string_view at = {}) {
   if constexpr (std::same_as<T, std::string>) {
     if (auto s = detail::plain_string(json)) {
       out.assign(*s);
@@ -492,9 +496,9 @@ std::expected<void, std::string> parse_into(std::string_view json, T& out) {
   }
   std::string error;
   auto doc = detail::read_doc(json, error);
-  if (!doc) return std::unexpected(std::move(error));
+  if (!doc) return std::unexpected(at.empty() ? std::move(error) : std::format("{}: {}", at, error));
   try {
-    std::string path;
+    std::string path(at);
     detail::read(yyjson_doc_get_root(doc.get()), out, path);
     return {};
   } catch (const detail::failure& f) {
@@ -534,6 +538,19 @@ std::string extract(std::string_view json, std::string_view key) {
   if (!doc) return {};
   yyjson_val* v = yyjson_obj_getn(yyjson_doc_get_root(doc.get()), key.data(), key.size());
   return v ? detail::text_of(v) : std::string();
+}
+
+std::expected<std::vector<std::pair<std::string, std::string>>, std::string> members(std::string_view object_json) {
+  std::string error;
+  auto doc = detail::read_doc(object_json, error);
+  if (!doc) return std::unexpected(std::move(error));
+  yyjson_val* root = yyjson_doc_get_root(doc.get());
+  if (!yyjson_is_obj(root)) return std::unexpected(std::format("expected object, got {}", yyjson_get_type_desc(root)));
+  std::vector<std::pair<std::string, std::string>> out;
+  std::size_t idx, max;
+  yyjson_val *k, *v;
+  yyjson_obj_foreach(root, idx, max, k, v) out.emplace_back(std::string(yyjson_get_str(k), yyjson_get_len(k)), detail::text_of(v));
+  return out;
 }
 
 std::vector<std::pair<std::string, std::string>> fields(std::string_view object_json) {

@@ -12,6 +12,8 @@ export module cbot.modules.inject;
 import std;
 import cbot.error;
 import cbot.json;
+import cbot.log;
+import cbot.config.check;
 import cbot.core;
 import cbot.tg.api;
 import cbot.storage.database;
@@ -285,13 +287,24 @@ class shard_set {
   const typename M::config& config() {
     auto& slot = configs_[std::string(module_name<M>())];
     if (!slot) {
-      typename M::config c{};
-      if (auto it = sections_.find(std::string(module_name<M>())); it != sections_.end()) {
-        auto parsed = json::parse<typename M::config>(it->second);
-        if (!parsed) throw config_error(std::format("config: modules.{}: {}", module_name<M>(), parsed.error()));
-        c = std::move(*parsed);
+      // checked as the bot's config is: every error with its path, CBOT__MODULES__<NAME>__<FIELD>
+      // overrides, [[=cbot::range]] / required / secret; "enabled" is the app's key, not the module's
+      auto path = std::format("modules.{}", module_name<M>());
+      auto it = sections_.find(std::string(module_name<M>()));
+      auto r = check_config<typename M::config>(it == sections_.end() ? std::string_view() : std::string_view(it->second),
+                                                process_env(), path);
+      std::erase(r.unknown, path + ".enabled");
+      if (!r.errors.empty()) {
+        std::string what = std::format("config: {} problem(s):", r.errors.size());
+        for (auto& e : r.errors) what += "\n  " + e;
+        throw config_error(what);
       }
-      slot = std::make_shared<typename M::config>(std::move(c));
+      if (!r.unknown.empty() && env_.shard == 0) {
+        std::string keys;
+        for (auto& k : r.unknown) keys += (keys.empty() ? "" : ", ") + k;
+        log::warn("config: unknown key(s) {} (a typo?)", keys);
+      }
+      slot = std::make_shared<typename M::config>(std::move(r.value));
     }
     return *static_cast<const typename M::config*>(slot.get());
   }

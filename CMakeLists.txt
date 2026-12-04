@@ -89,6 +89,7 @@ cbot_add(cbot_lib
           src/bot/antiflood.cppm
           src/bot/i18n.cppm
           src/bot/update_info.cppm
+          src/app/config_check.cppm
           src/app/config.cppm
           src/app/bot.cppm
           src/modules/app.cppm

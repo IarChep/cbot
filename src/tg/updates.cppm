@@ -22,10 +22,10 @@ struct polling_options {
 task<void> run_polling(api& bot, update_sink sink, polling_options opts = {});
 
 struct webhook_config {
-  std::string url;                       // public HTTPS URL (e.g. the tunnel's)
+  std::string url = {};                  // public HTTPS URL (e.g. the tunnel's)
   std::string listen_host = "127.0.0.1";  // numeric IP
   std::uint16_t listen_port = 8080;       // 0 = any free port
-  std::string secret;                    // empty = random 32 chars
+  std::string secret = {};               // empty = random 32 chars
 };
 
 // Webhook: local HTTP server behind a TLS-terminating tunnel. Only requests carrying the

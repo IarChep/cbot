@@ -3,6 +3,8 @@ import std;
 import cbot.error;
 import cbot.json;
 import cbot.tg.updates;
+export import cbot.button.annotations;  // range, required, secret on config fields
+export import cbot.config.check;
 
 export namespace cbot {
 
@@ -18,9 +20,14 @@ struct collection_config {
 };
 
 // config.json; every field is optional. Environment variables win over the file, so a file can be
-// shared without secrets. Add your own fields by deriving: struct my : cbot::config { std::int64_t admin = 0; };
+// shared without secrets: CBOT__<FIELD>[__<FIELD>...] sets any field (CBOT__STORAGE__CACHE=redis://h,
+// CBOT__WEBHOOK__LISTEN_PORT=9000; JSON, or text for a string field), and CBOT_TOKEN, CBOT_STORAGE,
+// CBOT_BUTTON_SECRET still work. A [[=cbot::secret]] field takes "@file:<path>" (Docker secrets).
+// Every error is reported at once, with its path; an unknown key is a warning (a typo), an error
+// with "strict_config": true. Add your own fields by deriving (annotations work there too):
+//   struct my : cbot::config { [[=cbot::range(1, 100)]] std::int64_t admin = 0; };
 struct config {
-  std::string token = {};                   // or CBOT_TOKEN
+  [[=cbot::secret]] std::string token = {};  // or CBOT_TOKEN
   run_mode mode = run_mode::polling;
   tg::webhook_config webhook = {};
   // Storage roles: one URL (the "default" role), or {"<role>": "<URL or another role>", ...}.
@@ -44,16 +51,19 @@ struct config {
   int blocking_threads = 0;                 // one pool for blocking work (DB drivers, DNS) of all shards; 0 = auto
   int idle_poll_us = 20;                    // a shard polls for messages this long before sleeping; 0 = never
   std::string callback_alphabet = "utf8";   // typed buttons: utf8 (459 bits) | ascii (448) | printable (420, readable)
-  std::string button_secret = {};           // key of [[=cbot::signed_button]] types; or CBOT_BUTTON_SECRET
+  [[=cbot::secret]] std::string button_secret = {};  // key of [[=cbot::signed_button]] types; or CBOT_BUTTON_SECRET
   std::string help_command = "help";        // the automatic /help (spec I.1); "" = none; a command of yours wins
   json::raw_json modules = {};              // {"<module>": {<its config>, "enabled": false?}, ...}
+  bool strict_config = false;               // an unknown key is an error, not a warning
 };
 
 // config::threads as a number (validate() has checked it).
 std::size_t thread_count(const config& c);
 
-// Throws config_error with a readable message.
+// Throws config_error naming every problem, each with its path ("threads: 0 (expected ...)").
 void validate(const config& c);
+// The same problems, as a list.
+std::vector<std::string> config_problems(const config& c);
 
 // The roles with their final URLs: a role naming another role gets that role's URL; "cache" is
 // "memory" and "persistent" is "default" unless given. config_error (with the path) for a cycle, a
@@ -69,26 +79,32 @@ std::optional<std::string> env_var(std::string_view name);
 std::string read_config_file(const std::filesystem::path& path,
                              const std::function<std::optional<std::string>(std::string_view)>& env);
 
+// parse_config's parts that do not depend on T: the old variables become CBOT__ ones, and storage
+// given as one URL becomes {"default": URL} when a CBOT__STORAGE__<ROLE> needs roles; then the
+// problems (every one, with the unknown keys as errors under strict_config) as one config_error.
+struct prepared_config {
+  std::string json;
+  env_source env;
+};
+prepared_config prepare_config(std::string_view json_text, const env_source& env);
+void finish_config(const config& c, std::vector<std::string> errors, const std::vector<std::string>& unknown);
+
+template <std::derived_from<config> T = config>
+T parse_config(std::string_view json_text, const env_source& env) {
+  auto p = prepare_config(json_text, env);
+  auto r = check_config<T>(p.json, p.env);
+  finish_config(r.value, std::move(r.errors), r.unknown);
+  return std::move(r.value);
+}
+// `env` by name only: CBOT_TOKEN, CBOT_STORAGE, CBOT_BUTTON_SECRET, no CBOT__ overrides.
 template <std::derived_from<config> T = config>
 T parse_config(std::string_view json_text, const std::function<std::optional<std::string>(std::string_view)>& env) {
-  auto parsed = json::parse<T>(json_text);
-  if (!parsed) throw config_error(std::format("config: {}", parsed.error()));
-  T c = std::move(*parsed);
-  if (auto t = env("CBOT_TOKEN"); t && !t->empty()) c.token = *t;
-  if (auto s = env("CBOT_STORAGE"); s && !s->empty()) {
-    if (auto* roles = std::get_if<std::map<std::string, std::string>>(&c.storage))
-      (*roles)["default"] = *s;
-    else
-      c.storage = *s;
-  }
-  if (auto s = env("CBOT_BUTTON_SECRET"); s && !s->empty()) c.button_secret = *s;
-  validate(c);
-  return c;
+  return parse_config<T>(json_text, env_source{env, {}});
 }
 
 template <std::derived_from<config> T = config>
 T load_config(const std::filesystem::path& path = "config.json") {
-  return parse_config<T>(read_config_file(path, env_var), env_var);
+  return parse_config<T>(read_config_file(path, env_var), process_env());
 }
 
 }  // namespace cbot

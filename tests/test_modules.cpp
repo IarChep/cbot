@@ -17,7 +17,7 @@ struct counter {
 };
 struct [[=cbot::module("zeta")]] zeta {
   struct config {
-    int size = 3;
+    [[=cbot::range(1, 100)]] int size = 3;
   };
   const config& cfg;
   counter& cnt;  // also asked for by alpha: one object per shard for both
@@ -376,6 +376,18 @@ void injection() {
   expect_throws<config_error>([&] { modules::shard_set<^^di> set(env("", nullptr)); }, "a dependency nobody provides");
   expect_throws<config_error>([&] { modules::shard_set<^^di> set(env(R"({"zeta":{"size":"big"}})", &prov)); },
                               "a module config that does not parse");
+  auto module_error = [&](std::string json) {
+    try {
+      modules::shard_set<^^di> set(env(std::move(json), &prov));
+    } catch (const config_error& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  auto e = module_error(R"({"zeta":{"size":500}})");
+  expect(e.contains("modules.zeta.size: 500 is out of range 1..100"), "a module's config is checked with its path: " + e);
+  e = module_error(R"({"zeta":{"size":"big"}})");
+  expect(e.contains("modules.zeta.size: expected integer"), "a module's config error names its path: " + e);
 }
 
 bool replied(const std::vector<testing::sent>& out, std::string_view text) {

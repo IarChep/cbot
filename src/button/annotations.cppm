@@ -11,6 +11,15 @@ struct range {
   std::int64_t lo, hi;
 };
 
+// A config field that must be given (in the file or by CBOT__... in the environment).
+struct required_t {};
+inline constexpr required_t required{};
+
+// A config field holding a secret: "@file:<path>" reads the value from that file (without its
+// trailing newline), and no error or log line shows the value.
+struct secret_t {};
+inline constexpr secret_t secret{};
+
 // Annotation strings point to arrays made by std::define_static_string: an annotation's value must
 // be a constant whose pointers lead to static storage (a pointer to a string literal is rejected).
 struct module_t {
