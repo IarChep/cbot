@@ -84,6 +84,7 @@ cbot_add(cbot_lib
           src/testing/harness.cppm
           src/testing/storage_checks.cppm
           src/manager/entity.cppm
+          src/manager/sieve.cppm
           src/bot/queue.cppm
           src/bot/dedup.cppm
           src/bot/filters.cppm
