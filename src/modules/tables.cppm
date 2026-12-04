@@ -245,18 +245,31 @@ task<void> call_interrupted(void* s, context& c, interrupted_dialog d) {
   co_await self<Set, M>(s).[:F:](c, std::move(d));
 }
 
+template <class Set, class M, auto F>
+task<void> call_own_interrupted(void* s, context& c, interrupted_dialog d) {
+  co_await (self<Set, M>(s).*F)(c, std::move(d));
+}
+
 struct hook_info {
   info module;
-  info method;
+  info method;  // the hook: a method marked on_dialog_interrupted, or the F of on_interrupted<F>
   std::uint32_t index;
+  const char* dialog;  // a handler's own hook: the handler's name ("shop::quiz"); else ""
 };
 
 consteval std::vector<hook_info> interrupted_hooks_of(std::span<const info> list) {
   std::vector<hook_info> out;
   for (std::uint32_t i = 0; i < list.size(); ++i)
-    for (auto f : std::meta::members_of(list[i], std::meta::access_context::unchecked()))
-      if (std::meta::is_function(f) && !std::meta::annotations_of_with_type(f, ^^cbot::on_dialog_interrupted_t).empty())
-        out.push_back({list[i], f, i});
+    for (auto f : std::meta::members_of(list[i], std::meta::access_context::unchecked())) {
+      if (!std::meta::is_function(f)) continue;
+      if (!std::meta::annotations_of_with_type(f, ^^cbot::on_dialog_interrupted_t).empty())
+        out.push_back({list[i], f, i, std::define_static_string("")});
+      for (auto a : own_interrupted_of(f)) {
+        auto name = str(module_name_of(list[i])) + "::" + std::string(std::meta::identifier_of(f));
+        out.push_back({list[i], std::meta::template_arguments_of(plain(std::meta::type_of(a)))[0], i,
+                       std::define_static_string(name)});
+      }
+    }
   return out;
 }
 
@@ -437,7 +450,10 @@ struct tables {
     std::array<module_rules::interrupted_entry, hooks.size()> a{};
     [[maybe_unused]] std::size_t j = 0;  // unused when no module has a hook
     template for (constexpr auto h : hooks) {
-      a[j++] = {h.index, &detail::call_interrupted<set_type, typename[:h.module:], h.method>};
+      if constexpr (std::string_view(h.dialog).empty())
+        a[j++] = {h.index, &detail::call_interrupted<set_type, typename[:h.module:], h.method>, ""};
+      else
+        a[j++] = {h.index, &detail::call_own_interrupted<set_type, typename[:h.module:], ([:h.method:])>, h.dialog};
     }
     return a;
   }();

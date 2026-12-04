@@ -60,6 +60,8 @@ router::router(const router& o)
       button_checks_(o.button_checks_),
       on_error_(o.on_error_),
       interrupted_(o.interrupted_),
+      dialog_hooks_(o.dialog_hooks_),
+      named_dialogs_(o.named_dialogs_),
       modules_(o.modules_),
       username_(o.username_) {
   // scopes form a tree (included routers point to their parent): copy each one once
@@ -205,7 +207,38 @@ router& router::include(router sub) {
   std::ranges::move(sub.descriptions_, std::back_inserter(descriptions_));
   usages_.merge(sub.usages_);
   std::ranges::move(sub.interrupted_, std::back_inserter(interrupted_));
+  for (auto& [id, h] : sub.dialog_hooks_) add_dialog_hook(id, sub.named_dialogs_.contains(id), std::move(h));
   return *this;
+}
+
+router& router::add_dialog_hook(std::string id, bool named, interrupted_handler h) {
+  if (id.empty()) throw std::logic_error("on_dialog_interrupted: an empty dialog name");
+  if (dialog_hooks_.contains(id)) throw std::logic_error(std::format("on_dialog_interrupted(\"{}\"): registered twice", id));
+  ++generation_;
+  if (named) named_dialogs_.insert(id);
+  dialog_hooks_.emplace(std::move(id), std::move(h));
+  return *this;
+}
+
+void router::check_dialog_hooks() const {
+  for (auto& [id, h] : dialog_hooks_) {
+    bool command = commands_.contains(id);
+    if (named_dialogs_.contains(id)) {
+      if (command)
+        throw std::logic_error(std::format("on_dialog_interrupted(cbot::dialog_name(\"{}\")): \"{}\" is a command, and its dialog is "
+                                           "named so already: on_dialog_interrupted(\"{}\", ...)", id, id, id));
+      continue;
+    }
+    if (command) continue;
+    bool module_command = modules_ && find_key(modules_->commands, id);
+    throw std::logic_error(
+        module_command
+            ? std::format("on_dialog_interrupted(\"{}\"): the command belongs to a module; mark its handler "
+                          "[[=cbot::on_interrupted<&module::method>{{}}]]", id)
+            : std::format("on_dialog_interrupted(\"{}\"): the bot has no command \"{}\" (a dialog of another rule: "
+                          "on_dialog_interrupted(cbot::dialog_name(\"{}\"), ...) and c.dialog_id(\"{}\") in its handler)",
+                          id, id, id, id));
+  }
 }
 
 router& router::set_error_handler(error_handler h) {
@@ -386,10 +419,10 @@ task<void> router::route(context& ctx) {
   }
   if (!hit && !mhit) hit = typed_hit, mhit = typed_mhit;
   if (mhit) {
-    detail::context_access::set_handler(ctx, mhit->what);
+    detail::context_access::set_handler(ctx, mhit->what, &named_dialogs_);
     co_await mhit->call(mods, ctx);
   } else if (hit) {
-    detail::context_access::set_handler(ctx, hit_name);
+    detail::context_access::set_handler(ctx, hit_name, &named_dialogs_);
     co_await run_rule(*hit, ctx);
   }
 }
@@ -429,24 +462,44 @@ task<void> router::report_failure(context& ctx, std::exception_ptr e) {
   if (ctx.has_chat()) co_await ctx.reply(ctx.tr("cbot.failed"));
 }
 
+namespace {
+template <class F>
+task<void> logged(F f) {
+  try {
+    co_await f();
+  } catch (...) {
+    log::exception(std::current_exception());
+  }
+}
+}  // namespace
+
 task<void> router::report_interrupted(context& ctx, interrupted_dialog d) {
-  for (auto& h : interrupted_) {
-    try {
-      co_await h(d, ctx);
-    } catch (...) {
-      log::exception(std::current_exception());
-    }
-  }
   void* mods = ctx.env().modules;
-  if (!modules_ || !mods) co_return;
-  for (auto& e : modules_->interrupted) {
-    if (modules_->enabled && !modules_->enabled(mods, e.module)) continue;
-    try {
-      co_await e.call(mods, ctx, d);
-    } catch (...) {
-      log::exception(std::current_exception());
-    }
+  auto on = [&](const module_rules::interrupted_entry& e) { return !modules_->enabled || modules_->enabled(mods, e.module); };
+  if (auto own = dialog_hooks_.find(d.name); own != dialog_hooks_.end()) {
+    co_await logged([&] { return own->second(d, ctx); });
+    co_return;
   }
+  if (modules_ && mods)
+    for (auto& e : modules_->interrupted)
+      if (!e.dialog.empty() && e.dialog == d.name && on(e)) {
+        co_await logged([&] { return e.call(mods, ctx, d); });
+        co_return;
+      }
+  bool handled = false;
+  for (auto& h : interrupted_) {
+    handled = true;
+    co_await logged([&] { return h(d, ctx); });
+  }
+  if (modules_ && mods)
+    for (auto& e : modules_->interrupted)
+      if (e.dialog.empty() && on(e)) {
+        handled = true;
+        co_await logged([&] { return e.call(mods, ctx, d); });
+      }
+  bool any = !dialog_hooks_.empty() || (modules_ && !modules_->interrupted.empty());
+  if (!handled && any)  // the author reports dialogs, but this one's name matches none: renamed since?
+    log::info("dialog \"{}\" of chat {} was cut off by a restart; no on_dialog_interrupted takes it", d.name, d.chat);
 }
 
 task<void> router::report(context& ctx, std::exception_ptr e) {

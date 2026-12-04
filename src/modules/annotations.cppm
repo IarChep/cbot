@@ -36,8 +36,14 @@ struct timeout_t {
 };
 consteval timeout_t timeout(std::chrono::milliseconds d) { return {d.count()}; }
 
-// [[=cbot::on_dialog_interrupted]] on a method task<>(context&, interrupted_dialog): run at start
-// for every dialog the previous run left unfinished, as b.on_dialog_interrupted(...) (spec 7.4).
+// [[=cbot::on_interrupted<&shop::quiz_lost>{}]] on a handler that asks: when the bot stopped during
+// one of its dialogs, quiz_lost(context&, interrupted_dialog) -> task<> runs at the next start (a
+// method of the module, declared before the handler; storage spec 7.4).
+template <auto F>
+struct on_interrupted {};
+
+// [[=cbot::on_dialog_interrupted]] on a method task<>(context&, interrupted_dialog): the module's
+// general hook, for every interrupted dialog with no hook of its own (b.on_dialog_interrupted(h)).
 struct on_dialog_interrupted_t {};
 inline constexpr on_dialog_interrupted_t on_dialog_interrupted{};
 

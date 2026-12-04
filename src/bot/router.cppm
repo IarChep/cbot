@@ -57,10 +57,12 @@ struct module_rules {
   std::span<const entry> others;    // catch-all rules in rule order
   std::span<const std::string_view> names;  // module names by index
   bool (*enabled)(void* shard_modules, std::uint32_t module) = nullptr;
-  // Methods marked [[=cbot::on_dialog_interrupted]], in module order.
+  // Dialog hooks of modules, in module order: a handler's own (on_interrupted<&f>, `dialog` = its
+  // name "module::method") and the general ones ([[=cbot::on_dialog_interrupted]], `dialog` = "").
   struct interrupted_entry {
     std::uint32_t module = 0;
     task<void> (*call)(void* shard_modules, context&, interrupted_dialog) = nullptr;
+    std::string_view dialog;
   };
   std::span<const interrupted_entry> interrupted = {};
 };
@@ -184,9 +186,15 @@ class router {
   // `sub`'s rules join here, at this point of the order; its filter and middleware apply to them only.
   router& include(router sub);
   // A dialog the previous run left unfinished (the bot stopped while a handler waited in ask()):
-  // h(cbot::interrupted_dialog, context&) -> task<>, run once per dialog at start, in a context of
-  // its chat and user, before updates are taken. Every registered hook runs; one that throws is
-  // logged. Without a hook such dialogs are forgotten silently (storage spec 7.4).
+  // h(cbot::interrupted_dialog, context&) -> task<> runs once per dialog at start, in a context of
+  // its chat and user, before updates are taken; a hook that throws is logged; the dialog is
+  // forgotten after it (storage spec 7.4). A dialog goes to its own hook only:
+  //   b.on_dialog_interrupted("signup", h);                     // the command's dialog
+  //   b.on_dialog_interrupted(cbot::dialog_name("order"), h);   // c.dialog_id("order") in a handler
+  // (a module handler: [[=cbot::on_interrupted<&module::f>{}]]). Without one, the general hooks get
+  // it, every one of them:
+  //   b.on_dialog_interrupted(h);
+  // Names are checked at start (check_dialog_hooks). No hook at all: forgotten silently.
   template <class H>
   router& on_dialog_interrupted(H h) {
     static_assert(std::copy_constructible<H>, detail::not_copyable);
@@ -194,8 +202,20 @@ class router {
     interrupted_.emplace_back(std::move(h));
     return *this;
   }
-  // Runs the hooks above and the modules' for one dialog; failures go to the log, never out.
+  template <class H>
+  router& on_dialog_interrupted(std::string command, H h) {
+    static_assert(std::copy_constructible<H>, detail::not_copyable);
+    return add_dialog_hook(std::move(command), false, std::move(h));
+  }
+  template <class H>
+  router& on_dialog_interrupted(dialog_name name, H h) {
+    static_assert(std::copy_constructible<H>, detail::not_copyable);
+    return add_dialog_hook(std::move(name.id), true, std::move(h));
+  }
+  // Runs the dialog's own hook, else the general ones (and the modules'); failures go to the log.
   task<void> report_interrupted(context& ctx, interrupted_dialog d);
+  // A hook for a command the bot does not have, or a dialog_name equal to a command: std::logic_error.
+  void check_dialog_hooks() const;
 
   template <class H>
   router& on_error(H h) {
@@ -248,6 +268,8 @@ class router {
   static predicate any_media();
   router& add_middleware(middleware m);
   router& set_error_handler(error_handler h);
+  using interrupted_handler = std::copyable_function<task<void>(interrupted_dialog, context&)>;
+  router& add_dialog_hook(std::string id, bool named, interrupted_handler h);
   router& add(predicate when, handler h);
   router& add_state(std::string key, predicate when, handler h);
   void add_state_key(std::string key, std::string type);
@@ -268,7 +290,9 @@ class router {
   std::unordered_map<std::uint16_t, std::string> button_ids_;  // -> type, for clashes
   std::unordered_map<std::uint16_t, std::uint16_t> button_checks_;  // -> schema check
   error_handler on_error_;
-  std::vector<std::copyable_function<task<void>(interrupted_dialog, context&)>> interrupted_;
+  std::vector<interrupted_handler> interrupted_;  // general
+  std::map<std::string, interrupted_handler, std::less<>> dialog_hooks_;  // a dialog's own, by name
+  std::set<std::string, std::less<>> named_dialogs_;  // the names of dialog_hooks_ given by dialog_name
   const module_rules* modules_ = nullptr;
   std::string username_;
   std::uint64_t generation_ = 0;

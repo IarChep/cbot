@@ -90,15 +90,23 @@ struct text_ref {
 // handler's first ask(), deleted when the dialog ends by itself. One left over at start was cut off
 // by the bot stopping (storage spec 7.4): ask() does not survive a restart.
 struct dialog_mark {
-  std::string handler;               // "signup" (a command), "shop::quiz" (a module's method), "<lambda>"
+  // The dialog's name: its command ("signup"), its module handler ("shop::quiz"), the name given by
+  // c.dialog_id("order"), else "<lambda>". It picks the hook at start.
+  std::string name;
   std::int64_t started_unix_ms = 0;  // the first ask()
 };
 
 // What on_dialog_interrupted gets: a dialog the previous run of the bot left unfinished.
 struct interrupted_dialog {
   std::int64_t chat = 0, user = 0;
-  std::string handler;  // as in dialog_mark
+  std::string name;  // as in dialog_mark
   std::chrono::sys_time<std::chrono::milliseconds> started{};
+};
+
+// The name of a dialog of a rule that is not a command (on_text, on_callback, ...):
+//   b.on_dialog_interrupted(cbot::dialog_name("order"), hook);  and in the handler c.dialog_id("order")
+struct dialog_name {
+  std::string id;
 };
 
 // Thrown into a handler waiting in ask() when the dialog ends without an answer. Not an error:
@@ -274,6 +282,12 @@ class context {
   std::string_view args() const noexcept { return args_; }        // "a b"
   // The rule the router chose: the command ("signup"), a module's method ("shop::quiz"), else "<lambda>".
   std::string_view handler_name() const noexcept { return handler_; }
+  // Names this handler's dialog for its own on_dialog_interrupted hook, before the first ask():
+  // `id` must be declared by b.on_dialog_interrupted(cbot::dialog_name(id), ...) (std::logic_error
+  // otherwise, and after the first ask()). Commands and module handlers are named already.
+  void dialog_id(std::string_view id);
+  // The name a dialog of this handler is stored under: dialog_id's, else handler_name().
+  std::string_view current_dialog() const noexcept { return dialog_id_.empty() ? handler_ : std::string_view(dialog_id_); }
 
   tg::api& api() noexcept { return s_->api; }
   storage::database& db() pre(s_->db != nullptr);  // the bot (or fake_bot) has storage
@@ -452,6 +466,9 @@ class context {
   std::unordered_map<std::type_index, std::any> data_;
   dialog_hooks* dialog_ = nullptr;
   std::string_view handler_ = "<lambda>";  // static text, or a key of the router's command map
+  std::string dialog_id_;                  // c.dialog_id
+  const std::set<std::string, std::less<>>* named_dialogs_ = nullptr;  // the router's dialog_name ids
+  bool asked_ = false;                     // ask() was called
   std::unique_ptr<std::pair<tg::chat, tg::user>> origin_;  // a context without an update: its chat and user
 };
 
@@ -462,7 +479,10 @@ struct context_access {
   static void replace_update(context& c, tg::update u, std::string raw) { c.replace_update(std::move(u), std::move(raw)); }
   static void set_dialog(context& c, dialog_hooks* d) { c.dialog_ = d; }
   static void set_answered(context& c, bool a) { c.answered_ = a; }
-  static void set_handler(context& c, std::string_view name) { c.handler_ = name; }
+  static void set_handler(context& c, std::string_view name, const std::set<std::string, std::less<>>* named) {
+    c.handler_ = name;
+    c.named_dialogs_ = named;
+  }
 };
 }  // namespace detail
 
@@ -498,6 +518,7 @@ template <class T>
 task<T> context::ask(std::string question, ask_options<T> opts) {
   if (!has_chat() || !has_user()) throw cbot::error("ask needs a chat and a user");
   if (!dialog_) throw cbot::error("ask needs a running bot (or testing::fake_bot)");
+  asked_ = true;
   // waiting for a person inside db.tx would hold a connection and its locks for minutes (spec 7.2)
   if (co_await detail::inside_transaction())
     throw std::logic_error("ask() inside a transaction: collect the answers first, then write");

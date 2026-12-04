@@ -114,6 +114,23 @@ template <class M>
 using async_method_guard = cbot::task<bool> (M::*)(cbot::context&);
 
 template <class M>
+using interrupted_method = cbot::task<void> (M::*)(cbot::context&, cbot::interrupted_dialog);
+
+// The on_interrupted<&f> annotations of a handler.
+consteval std::vector<info> own_interrupted_of(info m) {
+  std::vector<info> out;
+  for (auto a : std::meta::annotations_of(m))
+    if (is_spec_of(std::meta::type_of(a), ^^cbot::on_interrupted)) out.push_back(a);
+  return out;
+}
+
+template <class M>
+consteval bool good_own_interrupted(info a) {
+  auto f = std::meta::template_arguments_of(plain(std::meta::type_of(a)))[0];
+  return plain(std::meta::type_of(f)) == dealias(^^interrupted_method<M>);
+}
+
+template <class M>
 consteval bool good_guard(info g) {
   auto f = std::meta::template_arguments_of(plain(std::meta::type_of(g)))[0];
   auto t = plain(std::meta::type_of(f));
@@ -218,6 +235,13 @@ consteval std::string rules_error_of() {
             err = h + "on::error takes (context&, std::exception_ptr), got " + got;
         } else if (params.size() != 1) {
           err = h + std::string(detail::kind_name(k)) + " handler takes (context&), got " + got;
+        }
+        if (err.empty()) {
+          auto own = detail::own_interrupted_of(m);
+          if (own.size() > 1)
+            err = h + "more than one on_interrupted<&f>";
+          else if (own.size() == 1 && !detail::good_own_interrupted<M>(own[0]))
+            err = h + "on_interrupted<&f>: f takes (context&, interrupted_dialog) and returns task<>, a method of the module";
         }
         if (err.empty())
           for (auto g : detail::guards_of(m))

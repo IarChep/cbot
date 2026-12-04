@@ -102,7 +102,7 @@ task<void> dispatcher::session::mark() {
   auto* data = ctx.env().data;
   if (!data || !data->dialogs) co_return;
   auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
-  dialog_mark m{std::string(ctx.handler_name()), ms.count()};
+  dialog_mark m{std::string(ctx.current_dialog()), ms.count()};
   auto k = my_key();
   try {
     (void)co_await data->dialogs->put(k, m);
@@ -237,11 +237,12 @@ task<void> dispatcher::forget_dialog(key k) {
 }
 
 task<void> dispatcher::report_interrupted_dialogs() {
+  root_->check_dialog_hooks();  // a misspelt name is a start error, not a hook that never runs
   if (!s_->data || !s_->data->dialogs) co_return;
   auto marks = co_await s_->data->dialogs->scan();
   auto* sh = shards::current();
   for (auto& [k, m] : marks) {
-    interrupted_dialog d{k.first, k.second, std::move(m.handler),
+    interrupted_dialog d{k.first, k.second, std::move(m.name),
                          std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(m.started_unix_ms))};
     std::size_t to = sh && sh->size() > 1 ? shard_of(d.chat, sh->size()) : 0;
     if (!sh || to == shard_id()) {

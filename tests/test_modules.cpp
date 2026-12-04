@@ -64,7 +64,8 @@ struct [[=cbot::module("shop"), =cbot::priority(1)]] shop {
   [[=cbot::on::button]] std::string show(context&, page p) { return std::format("page {}", p.n); }
   [[=cbot::on::command("ask")]] task<> ask(context& c);
   [[=cbot::on::command("menu")]] task<> menu(context& c);
-  [[=cbot::on::command("quiz")]] task<> quiz(context& c);
+  task<> quiz_lost(context& c, interrupted_dialog d);  // declared before the handler that names it
+  [[=cbot::on::command("quiz"), =cbot::on_interrupted<&shop::quiz_lost>{}]] task<> quiz(context& c);
   [[=cbot::on::state(mode::asking)]] task<> asked(context& c);
   [[=cbot::on::text]] std::string any(context&) { return "shop text"; }  // priority 1: before admin's
   [[=cbot::on::middleware]] task<> around(context& c, next n);
@@ -103,7 +104,8 @@ task<> shop::around(context& c, next n) {
   g_seen.push_back("out");
   (void)c;
 }
-task<> shop::lost(context& c, interrupted_dialog d) { co_await c.reply("shop lost " + d.handler); }
+task<> shop::lost(context& c, interrupted_dialog d) { co_await c.reply("shop lost " + d.name); }
+task<> shop::quiz_lost(context& c, interrupted_dialog d) { co_await c.reply("quiz lost " + d.name); }
 task<> admin::failed(context& c, std::exception_ptr e) { co_await c.reply("admin failed: " + describe(e)); }
 task<> admin::nap(context& c) {
   co_await sleep(std::chrono::seconds(5));
@@ -286,6 +288,10 @@ struct [[=cbot::module("mw")]] bad_middleware {
 struct [[=cbot::module("lost")]] bad_interrupted {
   [[=cbot::on_dialog_interrupted]] task<> lost(context& c);
 };
+struct [[=cbot::module("lost2")]] bad_own_interrupted {
+  task<> gone(context& c);
+  [[=cbot::on::command("q"), =cbot::on_interrupted<&bad_own_interrupted::gone>{}]] task<> q(context& c);
+};
 struct [[=cbot::module("grd")]] bad_guard {
   [[=cbot::on::text, =cbot::guard<&open_book::book>{}]] task<> f(context& c);
 };
@@ -303,6 +309,8 @@ static_assert(contains(modules::rules_error<bad_command_arg>(), "command argumen
 static_assert(contains(modules::rules_error<mutable_static>(), "cbot::shared<T>"));
 static_assert(contains(modules::rules_error<two_ctors>(), "one constructor"));
 static_assert(contains(modules::rules_error<bad_start>(), "start()"));
+static_assert(contains(modules::rules_error<bad_own_interrupted>(),
+                       "module 'lost2': handler 'q': on_interrupted<&f>: f takes (context&, interrupted_dialog) and returns task<>"));
 static_assert(contains(modules::rules_error<bad_interrupted>(),
                        "module 'lost': 'lost': on_dialog_interrupted takes (context&, interrupted_dialog) and returns task<>"));
 static_assert(contains(modules::rules_error<bad_config>(), "config"));
@@ -469,8 +477,12 @@ void bench() {
     for (std::size_t i = 0; i < n; ++i) shops.insert(t.modules(i).get<dm::shop>());
     expect(shops.size() == n, "one instance of a module per shard");
     t.bot().run(t.bot().data().dialogs->put({9, 9}, dialog_mark{"shop::quiz", 1}));
+    t.bot().run(t.bot().data().dialogs->put({10, 10}, dialog_mark{"shop::gone", 1}));
     auto lost = t.bot().interrupted_dialogs();
-    expect(lost.size() == 1 && lost[0].json.contains("shop lost shop::quiz"), "harness: a module's on_dialog_interrupted");
+    expect(lost.size() == 2 && std::ranges::any_of(lost, [](auto& s) { return s.json.contains("quiz lost shop::quiz"); }),
+           "harness: a module handler's own on_interrupted<&f>");
+    expect(std::ranges::any_of(lost, [](auto& s) { return s.json.contains("shop lost shop::gone"); }),
+           "harness: a module's on_dialog_interrupted gets the dialogs without their own hook");
   }
   testing::harness<^^dm> t({.threads = 1, .virtual_time = true});
   t.user(5).send("/quiz");

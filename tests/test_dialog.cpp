@@ -286,9 +286,9 @@ int main() {
     expect(marks().empty(), "no dialog, no mark");
     bot.text("/signup", 5, 7);
     auto m = marks();
-    expect(m.size() == 1 && m[0].first == std::pair<std::int64_t, std::int64_t>(5, 7) && m[0].second.handler == "signup" &&
+    expect(m.size() == 1 && m[0].first == std::pair<std::int64_t, std::int64_t>(5, 7) && m[0].second.name == "signup" &&
                m[0].second.started_unix_ms > 0,
-           "the first ask() writes a mark: (chat, user) -> the command, the start");
+           "the first ask() writes a mark: (chat, user) -> the dialog (its command), the start");
     bot.text("Ann", 5, 7);
     expect(marks().size() == 1, "one mark per dialog, not per ask()");
     bot.text("30", 5, 7);
@@ -346,7 +346,7 @@ int main() {
         co_await c.reply("The bot restarted, please start again");
       });
       auto out = bot.interrupted_dialogs();
-      expect(calls == 1 && got.chat == 5 && got.user == 7 && got.handler == "signup" && got.started.time_since_epoch().count() > 0,
+      expect(calls == 1 && got.chat == 5 && got.user == 7 && got.name == "signup" && got.started.time_since_epoch().count() > 0,
              "the hook gets the dialog the stopped bot left");
       expect(out.size() == 1 && out[0].json.contains("\"chat_id\":5") && last_text(out) == "\"The bot restarted, please start again\"",
              "the hook's context replies to the dialog's chat");
@@ -358,5 +358,85 @@ int main() {
     wipe();
   }
 #endif
+  {  // a dialog's own hook; the general one gets the dialogs without one (a handler renamed since)
+    testing::fake_bot bot;
+    bool first_ok = false;
+    signup(bot.routes(), first_ok);
+    std::vector<std::string> own, general;
+    bot.routes().on_dialog_interrupted("signup", [&own](interrupted_dialog d, context& c) -> task<> {
+      own.push_back(d.name);
+      co_await c.reply("signup was cut off");
+    });
+    bot.routes().on_dialog_interrupted([&general](interrupted_dialog d, context&) -> task<> {
+      general.push_back(d.name);
+      co_return;
+    });
+    bot.run(bot.data().dialogs->put({1, 1}, dialog_mark{"signup", 1}));
+    bot.run(bot.data().dialogs->put({2, 2}, dialog_mark{"old_command", 1}));
+    auto out = bot.interrupted_dialogs();
+    expect(own == std::vector<std::string>{"signup"} && last_text(out) == "\"signup was cut off\"", "the dialog's own hook");
+    expect(general == std::vector<std::string>{"old_command"}, "the general hook: only dialogs without their own");
+    expect(bot.run(bot.data().dialogs->scan()).empty(), "both marks are gone");
+
+    // a dialog of a rule that is not a command names itself
+    std::atomic<int> refused{0};
+    bot.routes().on_dialog_interrupted(dialog_name("order"), [&own](interrupted_dialog d, context&) -> task<> {
+      own.push_back(d.name);
+      co_return;
+    });
+    bot.routes().on_text([](context& c) -> task<> {
+      if (c.text() == "late") {
+        (void)co_await c.ask("Name?");
+        c.dialog_id("order");  // too late: the mark is written
+      }
+      c.dialog_id(c.text() == "typo" ? "ordr" : "order");
+      (void)co_await c.ask("What to order?");
+    });
+    bot.routes().on_error([&refused](context&, std::exception_ptr e) -> task<> {
+      try {
+        std::rethrow_exception(e);
+      } catch (const std::logic_error&) {
+        ++refused;
+      } catch (...) {
+      }
+      co_return;
+    });
+    bot.text("want", 3, 3);
+    auto m = bot.run(bot.data().dialogs->scan());
+    expect(m.size() == 1 && m[0].second.name == "order", "c.dialog_id names the dialog's mark");
+    bot.text("tea", 3, 3);
+    bot.text("typo", 4, 4);
+    expect(refused == 1, "c.dialog_id with a name no hook declares -> std::logic_error");
+    bot.text("late", 5, 5);
+    bot.text("Ann", 5, 5);
+    expect(refused == 2, "c.dialog_id after the first ask() -> std::logic_error");
+    own.clear();
+    bot.run(bot.data().dialogs->put({3, 3}, dialog_mark{"order", 1}));
+    bot.interrupted_dialogs();
+    expect(own == std::vector<std::string>{"order"}, "a named dialog's own hook");
+  }
+  {  // a hook's name is checked at start
+    testing::fake_bot bot;
+    bot.routes().on_dialog_interrupted("sigup", [](interrupted_dialog, context&) -> task<> { co_return; });
+    bool threw = false;
+    try {
+      bot.interrupted_dialogs();
+    } catch (const std::logic_error& e) {
+      threw = std::string_view(e.what()).contains("sigup");
+    }
+    expect(threw, "on_dialog_interrupted(\"sigup\") with no command sigup: a start error naming it");
+  }
+  {
+    testing::fake_bot bot;
+    bot.routes().command("order", [](context&) { return "ok"; });
+    bot.routes().on_dialog_interrupted(dialog_name("order"), [](interrupted_dialog, context&) -> task<> { co_return; });
+    bool threw = false;
+    try {
+      bot.interrupted_dialogs();
+    } catch (const std::logic_error& e) {
+      threw = std::string_view(e.what()).contains("order");
+    }
+    expect(threw, "a dialog name equal to a command's: a start error");
+  }
   return finish();
 }
