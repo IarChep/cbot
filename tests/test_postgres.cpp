@@ -12,7 +12,7 @@ import cbot.storage.providers.postgres;
 import cbot.testing;
 import cbot.storage.roles;
 import cbot.storage.collection;
-import cbot.testing.kv;
+import cbot.testing.storage;
 
 using namespace cbot;
 using storage::sql_value;
@@ -68,15 +68,7 @@ cbot::task<void> provider_suite(std::string dir) {
   auto p = co_await storage::postgres_provider::open(storage::parse_url("postgres://postgres@127.0.0.1:54329/postgres"));
   storage::sql_engine<storage::postgres_provider> e(std::move(p), 4);
   auto any = storage::make_any_sql(e);
-  co_await check_sql(any, "postgres provider");
-  co_await check_errors(any, 4, "postgres provider");
-  storage::sql_records<storage::postgres_provider> recs(e);
-  auto rsp = co_await recs.open_space({"cbot_t10"});
-  auto anyr = storage::make_any_records<storage::sql_records<storage::postgres_provider>>(rsp);
-  co_await check_records(anyr, "postgres records");
-  {  // schema from types (plan task 16)
-    auto role = co_await storage::open_role("postgres://postgres@127.0.0.1:54329/postgres");
-    co_await check_schema(role, "postgres");
+  {  // schema from types (plan task 16): the DDL of a row type
     auto ddl = storage::schema_sql<pg_row>(storage::postgres_provider::dialect, "cbot_ddl");
     expect(ddl == "CREATE TABLE IF NOT EXISTS \"cbot_ddl\"(\"id\" BIGINT PRIMARY KEY, \"name\" TEXT NOT NULL, \"score\" DOUBLE "
                   "PRECISION, \"expires_at\" BIGINT, \"version\" BIGINT NOT NULL)",
@@ -159,10 +151,14 @@ int main() {
       {  // the facade over a postgres role (pool 1): KV in cbot_kv, transactions over KV and SQL
         std::map<std::string, std::string> roles{{"default", "postgres://postgres@127.0.0.1:54329/postgres"}};
         auto st = loop.run(storage::shard_storage::open(std::move(roles), {}));
-        loop.run(check_kv(st->db(), "postgres"));
-        loop.run(check_tx(st->db(), "postgres"));
         loop.run(sql_suite(st->db()));
       }
+      // the conformance suite (storage spec 4.7): pool 1 (transactions over KV and SQL), and a pool
+      // of 4 on four shards
+      expect(storage::testing::check_provider("postgres://postgres@127.0.0.1:54329/postgres").ok(),
+             "postgres: the conformance suite");
+      expect(storage::testing::check_provider("postgres://postgres@127.0.0.1:54329/postgres?pool=4", {.threads = 4}).ok(),
+             "postgres ?pool=4, 4 shards: the conformance suite");
       loop.run(provider_suite(dir));
       {  // ?pool=2 is the engine's, not passed on to libpq
         std::map<std::string, std::string> roles{{"default", "postgres://postgres@127.0.0.1:54329/postgres?pool=2"}};

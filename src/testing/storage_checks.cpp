@@ -1,4 +1,4 @@
-module cbot.testing.kv;
+module cbot.testing.storage;
 import std;
 import cbot.error;
 import cbot.core;
@@ -8,9 +8,31 @@ import cbot.storage.sql;
 import cbot.storage.records;
 import cbot.storage.roles;
 import cbot.storage.collection;
-import cbot.testing;
 
 using namespace std::chrono_literals;
+
+// The checks below report here (one check_provider at a time; its shards may check in parallel).
+// GCC 16 cannot read back a module interface that defines coroutines, so they live in this file.
+namespace {
+struct run_report {
+  std::atomic<int> checks{0}, failed{0};
+  std::mutex m;
+  std::vector<std::string> failures;
+};
+run_report* g_run = nullptr;
+std::mutex g_one_run;
+}  // namespace
+
+void expect(bool ok, std::string_view what) {
+  ++g_run->checks;
+  if (ok) return;
+  ++g_run->failed;
+  std::println(std::cerr, "FAIL {}", what);
+  std::lock_guard lock(g_run->m);
+  g_run->failures.emplace_back(what);
+}
+
+cbot::task<void> check_kv_versions(cbot::storage::database& db, std::string name);
 
 cbot::task<void> check_kv(cbot::storage::database& db, std::string name) {
   using cbot::task;
@@ -102,6 +124,7 @@ cbot::task<void> check_tx(cbot::storage::database& db, std::string name) {
   using cbot::storage::sql_value;
   using cbot::storage::database;
   {  // atomic batch: results in order; a failing statement names its index, and nothing after it runs
+    co_await db.exec("DROP TABLE IF EXISTS pipe_t");
     co_await db.exec("CREATE TABLE pipe_t(a INTEGER)");
     std::vector<cbot::storage::sql_statement> ok{{"INSERT INTO pipe_t VALUES(?)", {std::int64_t{1}}},
                                                  {"INSERT INTO pipe_t VALUES(?)", {std::int64_t{2}}},
@@ -121,6 +144,7 @@ cbot::task<void> check_tx(cbot::storage::database& db, std::string name) {
     expect(what.contains("statement 2") && cnt == 2, name + " pipeline: all or nothing, the failing statement named: " + what);
     co_await db.exec("DROP TABLE pipe_t");
   }
+  co_await db.exec("DROP TABLE IF EXISTS tx_t");
   co_await db.exec("CREATE TABLE tx_t(a INTEGER)");
   bool propagated = false;
   try {
@@ -503,3 +527,148 @@ cbot::task<void> check_schema(cbot::storage::role_handle& role, std::string name
   expect(std::ranges::all_of(made, &std::string::empty) && std::ranges::all_of(grown, &std::string::empty),
          name + " schema: concurrent opens all succeed: " + made[0] + made[1] + made[2] + made[3] + grown[0] + grown[1] + grown[2] + grown[3]);
 }
+
+// ---- check_provider ----
+
+namespace {
+
+struct shared_state {
+  std::string url, name;
+  std::size_t pool = 1;
+  std::size_t shards = 1;
+  std::atomic<std::size_t> opened{0};
+  std::atomic<bool> suite_done{false};
+  std::atomic<bool> suite_failed{false};  // shard 0's suite threw: the others must not wait for more
+  std::atomic<std::size_t> cas_started{0}, cas_done{0};
+};
+
+// Leftovers of an earlier run (a test database is reused): the KV and the record space the suite uses.
+cbot::task<void> clear(cbot::storage::any_records& r) {
+  auto left = co_await r.scan(std::string());
+  for (auto& [k, rec] : left) (void)co_await r.remove(k, std::nullopt);
+}
+
+cbot::task<void> suite(cbot::storage::shard_storage& st, shared_state& s) {
+  auto& db = st.db();
+  auto& role = st.role("default");
+  auto* records = co_await role.records({"cbot_check", true});
+  co_await clear(db.kv());
+  co_await clear(*records);
+  co_await check_kv(db, s.name);
+  if (auto* sql = role.sql()) {
+    co_await check_sql(*sql, s.name);
+    co_await check_errors(*sql, s.pool, s.name);
+    if (role.records_over_sql()) {  // collections are tables of this SQL (not of memory's, say)
+      if (s.pool == 1) co_await check_tx(db, s.name);
+      co_await check_schema(role, s.name);
+    }
+  }
+  co_await check_records(*records, s.name);
+}
+
+// Every shard at once: read the version, compare-and-set +1, retry on a conflict.
+cbot::task<void> cas_together(cbot::storage::database& db, int loops) {
+  cbot::storage::kv_opts o{.shard_hint = 0};
+  for (int i = 0; i < loops; ++i)
+    for (;;) {
+      auto cur = co_await db.get_versioned<int>("check:shared", o);
+      std::uint64_t version = cur ? cur->version : 0;
+      int value = cur ? cur->value : 0;
+      if (co_await db.compare_and_set("check:shared", version, value + 1, {}, o)) break;
+    }
+}
+
+cbot::task<void> wait_until(const std::function<bool()>& ready) {
+  while (!ready()) co_await cbot::sleep(1ms);
+}
+
+cbot::task<void> shard_work(std::size_t i, shared_state& s);
+
+// A shard that fails stops the others: they would wait for it forever (as cbot::bot's shards do).
+cbot::task<void> shard_main(std::size_t i, shared_state& s) {
+  std::exception_ptr failure;
+  try {
+    co_await shard_work(i, s);
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  if (!failure) co_return;
+  cbot::shards::current()->stop();
+  std::rethrow_exception(failure);
+}
+
+cbot::task<void> shard_work(std::size_t i, shared_state& s) {
+  std::map<std::string, std::string> roles{{"default", s.url}};
+  auto st = co_await cbot::storage::shard_storage::open(std::move(roles), {});
+  s.opened.fetch_add(1);
+  co_await wait_until([&] { return s.opened.load() == s.shards; });
+  if (i == 0) {
+    std::exception_ptr failure;
+    try {
+      co_await suite(*st, s);
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    if (failure) s.suite_failed.store(true);
+    s.suite_done.store(true);  // also on a failure: the other shards wait for it
+    if (failure) std::rethrow_exception(failure);
+  } else {
+    co_await wait_until([&] { return s.suite_done.load(); });  // shard 0 may still reach this shard's partition
+  }
+  if (s.shards > 1 && !s.suite_failed.load()) {
+    constexpr int loops = 25;
+    if (i == 0) (void)co_await st->db().remove("check:shared", {.shard_hint = 0});
+    s.cas_started.fetch_add(1);
+    co_await wait_until([&] { return s.cas_started.load() == s.shards; });
+    co_await cas_together(st->db(), loops);
+    s.cas_done.fetch_add(1);
+    co_await wait_until([&] { return s.cas_done.load() == s.shards; });
+    if (i == 0) {
+      auto total = co_await st->db().get<int>("check:shared", {.shard_hint = 0});
+      expect(total == loops * int(s.shards),
+             std::format("{} cas: {} shards x {} read-CAS-retry loops on one key = {} (got {})", s.name, s.shards, loops,
+                         loops * int(s.shards), total.value_or(-1)));
+      (void)co_await st->db().remove("check:shared", {.shard_hint = 0});
+    }
+  }
+}
+
+}  // namespace
+
+namespace cbot::storage::testing {
+
+check_report check_provider(std::string url, check_options o) {
+  std::lock_guard one(g_one_run);
+  run_report rep;
+  g_run = &rep;
+  shared_state s;
+  auto u = parse_url(url);
+  s.url = std::move(url);
+  s.name = o.name.empty() ? u.scheme : o.name;
+  if (auto it = u.query.find("pool"); it != u.query.end()) s.pool = std::max<std::size_t>(1, std::stoul(it->second));
+  s.shards = std::max<std::size_t>(1, o.threads);
+  std::exception_ptr failure;
+  std::jthread([&] {  // threads of its own: the caller's thread may have an event loop
+    try {
+      shards rt({.threads = s.shards});
+      rt.run<void>([&](std::size_t i) { return shard_main(i, s); });
+    } catch (...) {
+      failure = std::current_exception();
+    }
+  }).join();
+  if (failure) {
+    try {
+      std::rethrow_exception(failure);
+    } catch (const std::exception& e) {
+      expect(false, std::format("{}: the suite stopped: {}", s.name, e.what()));
+    } catch (...) {
+      expect(false, std::format("{}: the suite stopped: an unknown exception", s.name));
+    }
+  }
+  g_run = nullptr;
+  check_report out{rep.checks.load(), rep.failed.load(), std::move(rep.failures)};
+  std::println(std::cerr, "{}: {} checks, {} failed", s.name, out.checks, out.failed);
+  return out;
+}
+
+}  // namespace cbot::storage::testing

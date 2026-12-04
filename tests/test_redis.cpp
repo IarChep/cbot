@@ -7,7 +7,7 @@ import cbot.storage.providers.redis;
 import cbot.storage.records;
 import cbot.storage.database;
 import cbot.testing;
-import cbot.testing.kv;
+import cbot.testing.storage;
 
 using namespace cbot;
 using namespace cbot::net;
@@ -233,15 +233,12 @@ int main() {
     }
   }
   try {
-    {  // the facade over a redis role: KV in its own key space
-      std::map<std::string, std::string> roles{{"default", std::format("redis://127.0.0.1:{}?prefix=t:", port)}};
-      auto st = loop.run(storage::shard_storage::open(std::move(roles), {}));
-      loop.run(check_kv(st->db(), "valkey"));
-    }
+    // the conformance suite (storage spec 4.7), one and four shards
+    expect(storage::testing::check_provider(std::format("redis://127.0.0.1:{}?prefix=t:", port), {.name = "valkey"}).ok(),
+           "valkey: the conformance suite");
+    expect(storage::testing::check_provider(std::format("redis://127.0.0.1:{}?prefix=t:", port), {.threads = 4, .name = "valkey"}).ok(),
+           "valkey, 4 shards: the conformance suite");
     auto vp = loop.run(storage::redis_provider::open(storage::parse_url(std::format("redis://127.0.0.1:{}?prefix=p:", port))));
-    auto sp = loop.run([](storage::redis_provider& p) -> task<storage::redis_space> { co_return co_await p.open_space({"t11"}); }(vp));
-    auto anyr = storage::make_any_records<storage::redis_provider>(sp);
-    loop.run(check_records(anyr, "valkey records"));
     loop.run([&]() -> task<void> {  // spaces never overlap: the encoding of (space, key) is injective
       auto a = co_await vp.open_space({"a"});
       auto ab = co_await vp.open_space({"a:b"});

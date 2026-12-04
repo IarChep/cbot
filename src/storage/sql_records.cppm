@@ -60,7 +60,9 @@ std::vector<found_column> found_columns(const sql_result& r);
 schema_mode schema_mode_of(std::string_view s, std::string_view what);  // "create" | "validate" | "off"
 
 // Checks a table against its statements and creates or extends it (by `mode`); throws config_error.
-// Several shards may open the same table at once: a failed change is re-planned once.
+// Several shards may open the same table at once: a failed change is re-planned while each new plan
+// is shorter than the last (another opener made part of it: two columns, two winners); a failure
+// with no such progress is real and is thrown.
 template <class E>
 task<void> apply_schema(E& e, const sql_dialect& d, const table_statements& st, schema_mode mode, std::string what) {
   if (mode == schema_mode::off) co_return;
@@ -70,13 +72,14 @@ task<void> apply_schema(E& e, const sql_dialect& d, const table_statements& st, 
     co_await e.query(std::string(st.create_table));
     co_return;
   }
-  for (int attempt = 0;; ++attempt) {
+  for (std::size_t last = std::numeric_limits<std::size_t>::max();;) {
     std::vector<sql_value> table;  // named: a braced temporary in a looping coroutine is an ICE in GCC 16
     table.emplace_back(st.table);
     auto r = co_await e.query(std::string(d.columns_query), std::move(table));
     auto found = found_columns(r);
     auto plan = plan_schema(d, st, found, mode, what);
     if (!plan.error.empty()) throw config_error(std::move(plan.error));
+    auto steps = plan.run.size();
     std::exception_ptr failed;
     try {
       for (auto& s : plan.run) co_await e.query(std::move(s));
@@ -84,7 +87,8 @@ task<void> apply_schema(E& e, const sql_dialect& d, const table_statements& st, 
       failed = std::current_exception();
     }
     if (!failed) co_return;
-    if (attempt > 0) std::rethrow_exception(failed);  // not another shard's change: a real failure
+    if (steps >= last) std::rethrow_exception(failed);  // nobody else moved the table on: a real failure
+    last = steps;
   }
 }
 // `value` is decimal integer text, as add() keeps it.

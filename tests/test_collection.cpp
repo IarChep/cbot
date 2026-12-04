@@ -10,7 +10,6 @@ import cbot.storage.collection;
 import cbot.storage.sql_records;
 import cbot.modules.scan;
 import cbot.testing;
-import cbot.testing.kv;
 
 using namespace cbot;
 namespace st = cbot::storage;
@@ -142,8 +141,7 @@ task<void> suite() {
   expect(mismatch, "collection_impl: another key or value type is a config error");
   expect(co_await cols.open<std::int64_t, person>("people") == &people, "collections: opened once per name");
 
-  // schema from types (plan task 16)
-  co_await check_schema(sq, "sqlite");
+  // schema from types (plan task 16; create / validate / off: the conformance suite, test_storage)
   auto ddl = st::schema_sql<person>(sq.sql()->dialect(), "people_ddl");
   expect(ddl.starts_with("CREATE TABLE IF NOT EXISTS \"people_ddl\"(\"id\" INTEGER PRIMARY KEY") &&
              ddl.contains("\"note\" TEXT,") && ddl.contains("\"is_admin\" INTEGER NOT NULL"),

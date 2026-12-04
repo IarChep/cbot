@@ -16,7 +16,7 @@ import cbot.storage.roles;
 import cbot.storage.providers.sqlite;
 #endif
 import cbot.testing;
-import cbot.testing.kv;
+import cbot.testing.storage;
 
 using namespace cbot;
 using storage::sql_value;
@@ -85,7 +85,6 @@ cbot::task<void> memory_facade_suite() {  // on shard 0
   free = co_await writes_at_once();
   expect(after == 1 && free, std::format("memory SQL: a stopped tx on shard 1 rolls back ({} rows) and frees the file", after));
 
-  co_await check_kv(here(), "memory facade (4 shards)");
 }
 
 void memory_facade_tests() {
@@ -137,7 +136,6 @@ cbot::task<int> memory_provider_shard(std::size_t i, std::vector<std::filesystem
   if (i == 0) {
     auto mine = space.get("local", {.shard_hint = std::int64_t(0)});  // owner shard_of(0, 4)
     (void)co_await std::move(mine);
-    co_await check_records(any, "memory provider (4 shards)");
   }
   co_await cbot::sleep(std::chrono::milliseconds(200));
   co_return 0;
@@ -163,8 +161,6 @@ void memory_provider_tests() {
       auto r = co_await std::move(h);
       expect(r && r->value == "v", "memory provider: the ready value");
     }(std::move(hit)));
-    auto any = storage::make_any_records<storage::memory_provider>(space);
-    loop.run(check_records(any, "memory provider"));
     auto other = loop.run(storage::memory_provider::open(storage::parse_url("memory")));
     auto other_space = loop.run([](storage::memory_provider& mp) -> task<storage::memory_space> { co_return co_await mp.open_space({"one"}); }(other));
     auto miss = loop.run([](storage::memory_space& sp) -> task<std::optional<storage::record>> { co_return co_await sp.get("k", {}); }(other_space));
@@ -176,9 +172,7 @@ void memory_provider_tests() {
 // ---- tiered (plan task 19): a memory cache over sqlite ----
 void tiered_tests(cbot::event_loop& loop, const std::filesystem::path& file) {
   using namespace std::chrono_literals;
-  auto t = loop.run(storage::open_role("tiered:memory+sqlite::memory:?ttl=1"));
-  auto* any = loop.run(t.records({"t19"}));
-  loop.run(check_records(*any, "tiered"));
+  expect(storage::testing::check_provider("tiered:memory+sqlite::memory:?ttl=1").ok(), "tiered: the conformance suite");
 
   auto url = "tiered:memory+" + storage::tiered_part("sqlite:" + file.string()) + "?ttl=1";
   auto tr = loop.run(storage::open_role(url));
@@ -213,6 +207,8 @@ void tiered_tests(cbot::event_loop& loop, const std::filesystem::path& file) {
 int main() {
   memory_facade_tests();  // before this thread gets its own loop
   memory_provider_tests();
+  expect(storage::testing::check_provider("memory").ok(), "memory: the conformance suite");
+  expect(storage::testing::check_provider("memory", {.threads = 4}).ok(), "memory, 4 shards: the conformance suite");
   cbot::event_loop loop;
 #ifdef CBOT_WITH_SQLITE
   // one file per test variant: test_storage and its _chaos twins run in parallel
@@ -222,26 +218,13 @@ int main() {
     for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(path.string() + ext);
   };
   remove_db();
-  {  // the facade over a sqlite file: KV in cbot_kv, transactions over KV and SQL
-    std::map<std::string, std::string> roles{{"default", "sqlite:" + path.string()}};
-    auto st = loop.run(storage::shard_storage::open(std::move(roles), {}));
-    loop.run(check_kv(st->db(), "sqlite"));
-    loop.run(check_tx(st->db(), "sqlite"));
-  }
+  // the conformance suite (storage spec 4.7): a file with a pool of 1 (transactions over KV and SQL)
+  // and of 3 (statements in parallel, a busy pool) on four shards, and :memory:
+  expect(storage::testing::check_provider("sqlite:" + path.string()).ok(), "sqlite: the conformance suite");
+  expect(storage::testing::check_provider("sqlite:" + path.string() + "?pool=3", {.threads = 4}).ok(),
+         "sqlite ?pool=3, 4 shards: the conformance suite");
+  expect(storage::testing::check_provider("sqlite::memory:").ok(), "sqlite::memory:: the conformance suite");
   {  // the sqlite provider on the SQL engine (plan task 6)
-    auto p = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite:" + path.string() + "?pool=3")));
-    storage::sql_engine<storage::sqlite_provider> e(std::move(p), 3);
-    auto any = storage::make_any_sql(e);
-    loop.run(check_sql(any, "sqlite provider"));
-    loop.run(check_errors(any, 3, "sqlite provider"));
-    auto mp = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite::memory:")));
-    storage::sql_engine<storage::sqlite_provider> me(std::move(mp), 1);
-    auto many = storage::make_any_sql(me);
-    loop.run(check_sql(many, "sqlite provider :memory:"));
-    storage::sql_records<storage::sqlite_provider> recs(e);
-    auto rsp = loop.run([](storage::sql_records<storage::sqlite_provider>& r) -> task<storage::sql_records<storage::sqlite_provider>::space> { co_return co_await r.open_space({"cbot_t10"}); }(recs));
-    auto anyr = storage::make_any_records<storage::sql_records<storage::sqlite_provider>>(rsp);
-    loop.run(check_records(anyr, "sqlite records"));
     auto fp = loop.run(storage::sqlite_provider::open(storage::parse_url("sqlite:" + path.string() + "?sync=full")));
     storage::sql_engine<storage::sqlite_provider> fe(std::move(fp), 1);
     auto sync = loop.run(fe.query("PRAGMA synchronous"));

@@ -82,6 +82,7 @@ cbot_add(cbot_lib
           src/bot/dispatcher.cppm
           src/testing/fake_bot.cppm
           src/testing/harness.cppm
+          src/testing/storage_checks.cppm
           src/bot/queue.cppm
           src/bot/dedup.cppm
           src/bot/filters.cppm
@@ -120,6 +121,7 @@ cbot_add(cbot_lib
           src/bot/router.cpp
           src/bot/dispatcher.cpp
           src/testing/fake_bot.cpp
+          src/testing/storage_checks.cpp
           src/app/config.cpp
           src/app/bot.cpp
           src/bot/queue.cpp
@@ -196,8 +198,7 @@ cbot_add(cbot_lib WHEN tls:wolfssl  MODULES src/tls/wolfssl.cppm)
 
 # --- test helpers (also used by bots' tests: `import cbot.testing;`) ---
 add_library(cbot_testing STATIC EXCLUDE_FROM_ALL)
-cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/kv_checks.cppm tests/mod_fixture.cppm
-                      SOURCES tests/kv_checks.cpp LIBS cbot_lib)
+cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/mod_fixture.cppm LIBS cbot_lib)
 cbot_warnings(cbot_testing)
 
 # --- tests ---
@@ -247,6 +248,19 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_update_info)
   cbot_test(test_tls LABELS network)
   cbot_test(test_http_client_net LABELS network)
+  # The provider example of docs/storage-providers.md, compiled and run from the document itself.
+  set(_doc ${CMAKE_CURRENT_SOURCE_DIR}/../docs/storage-providers.md)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_doc})
+  file(READ ${_doc} _doc_text)
+  string(REGEX MATCH "<!-- example: test_storage_example -->\n```cpp\n(.*)\n```" _found "${_doc_text}")
+  if(NOT _found)
+    message(FATAL_ERROR "docs/storage-providers.md: the example block is missing")
+  endif()
+  file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/test_storage_example.cpp CONTENT "${CMAKE_MATCH_1}\n" @ONLY)
+  add_executable(test_storage_example ${CMAKE_CURRENT_BINARY_DIR}/generated/test_storage_example.cpp)
+  target_link_libraries(test_storage_example PRIVATE cbot_lib)
+  cbot_warnings(test_storage_example)
+  add_test(NAME test_storage_example COMMAND test_storage_example)
   cbot_compile_fail(sql_count EXPECT "SQL has 1 placeholder\\(s\\), 0 argument\\(s\\) given")
   cbot_compile_fail(text_args EXPECT "invalid_arg_id_in_format_string")
   add_subdirectory(bench)

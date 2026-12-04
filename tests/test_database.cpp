@@ -10,7 +10,7 @@ import cbot.storage.records;
 import cbot.storage.roles;
 import cbot.storage.database;
 import cbot.testing;
-import cbot.testing.kv;
+import cbot.testing.storage;
 
 using namespace cbot;
 using namespace std::chrono_literals;
@@ -71,8 +71,6 @@ int main() {
   auto ps = loop.run(db.scan<stats>("p:"));
   expect(ps.size() == 2 && ps[0].first == "p:1" && ps[1].second.n == 2, "kv: scan sorted and typed");
   expect(loop.run([](database& d) -> task<std::int64_t> { co_return co_await d.incr("cnt", 5); }(db)) == 5, "kv: incr");
-  loop.run(check_kv(db, "sqlite"));
-  loop.run(check_kv(st->db("cache"), "memory"));
 
   // --- SQL ---
   loop.run(db.exec("CREATE TABLE users(id INTEGER, name TEXT, age INTEGER, note TEXT)"));
@@ -106,7 +104,6 @@ int main() {
          "dynamic_sql: exec too");
 
   // --- tx: KV and SQL together; the outer database waits, then fails ---
-  loop.run(check_tx(db, "sqlite"));
   bool threw = false;
   try {
     loop.run(db.tx([](database& tx) -> cbot::task<void> {

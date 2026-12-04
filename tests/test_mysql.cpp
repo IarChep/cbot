@@ -10,7 +10,7 @@ import cbot.storage.sql_records;
 import cbot.storage.providers.mysql;
 import cbot.testing;
 import cbot.storage.roles;
-import cbot.testing.kv;
+import cbot.testing.storage;
 
 using namespace cbot;
 using namespace std::chrono_literals;
@@ -42,16 +42,11 @@ task<void> suite(server& srv) {
   auto p = co_await storage::mysql_provider::open(storage::parse_url("mysql://root@127.0.0.1:33069/cbot_test"));
   storage::sql_engine<storage::mysql_provider> e(std::move(p), 4);
   auto any = storage::make_any_sql(e);
-  co_await check_sql(any, "mysql");
-  co_await check_errors(any, 4, "mysql");
-  storage::sql_records<storage::mysql_provider> recs(e);
-  auto rsp = co_await recs.open_space({"cbot_t10"});
-  auto anyr = storage::make_any_records<storage::sql_records<storage::mysql_provider>>(rsp);
-  co_await check_records(anyr, "mysql records");
-  {  // schema from types (plan task 16)
-    auto role = co_await storage::open_role("mysql://root@127.0.0.1:33069/cbot_test");
-    co_await check_schema(role, "mysql");
-  }
+  // the conformance suite (storage spec 4.7; its own threads: this loop just waits): pool 1
+  // (transactions over KV and SQL), and a pool of 4 on four shards
+  expect(storage::testing::check_provider("mysql://root@127.0.0.1:33069/cbot_test").ok(), "mysql: the conformance suite");
+  expect(storage::testing::check_provider("mysql://root@127.0.0.1:33069/cbot_test?pool=4", {.threads = 4}).ok(),
+         "mysql ?pool=4, 4 shards: the conformance suite");
   {  // `?` inside a string literal is not a parameter; typed values back
     auto r = co_await any.query("SELECT 'x?y' AS a, ? AS b, 2.5 AS c, NULL AS d", {std::int64_t{7}});
     expect(r.rows.size() == 1 && r.rows[0][0] == sql_value{std::string("x?y")} && r.rows[0][1] == sql_value{std::int64_t{7}} &&
