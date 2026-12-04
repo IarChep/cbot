@@ -89,7 +89,16 @@ struct failing_users {
   task<bool> remove(const std::int64_t& k, std::optional<std::uint64_t>) { co_return data.erase(k) > 0; }
 };
 
-constexpr bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
+// Char by char: under -fsanitize=undefined, string_view::find on a define_static_string pointer is not
+// a constant expression (its null checks; see str() in modules/rules.cppm).
+constexpr bool contains(std::string_view s, std::string_view part) {
+  for (std::size_t i = 0; i + part.size() <= s.size(); ++i) {
+    std::size_t j = 0;
+    while (j < part.size() && s[i + j] == part[j]) ++j;
+    if (j == part.size()) return true;
+  }
+  return false;
+}
 
 static_assert(policy_of<ents::user>.name == "users" && policy_of<ents::user>.cache == 10'000 && !policy_of<ents::user>.versioned &&
               policy_of<ents::user>.write_behind.count() == 0 && policy_of<ents::user>.turn_timeout == 30s);
@@ -424,6 +433,125 @@ void wiring_tests() {
   expect(all, std::format("c.manager<T>() in handlers, {} shard(s): each user's own entity", bot.threads()));
 }
 
+// ---- owner shards (task 7): 4 real shards over one memory store ----
+struct barrier_flag {
+  std::atomic<int> n{0};
+  task<void> arrive_and_wait(int all) {
+    n.fetch_add(1);
+    while (n.load() < all) co_await sleep(std::chrono::milliseconds(1));
+  }
+};
+
+task<void> bump_many(manager<ents::user>& m, int times, std::atomic<int>& thrown, std::atomic<int>& calls) {
+  for (int i = 0; i < times; ++i) {
+    // a memory role answers at once: without a real suspension the chain of awaits grows the stack
+    // under ASan/TSan (no tail calls there); a yield now and then unwinds it
+    if (i % 100 == 99) co_await yield();
+    try {
+      co_await m.update(1, [&calls](ents::user& u) {
+        if (calls.fetch_add(1) % 100 == 99) throw std::runtime_error("every 100th");
+        ++u.points;
+      });
+    } catch (const std::runtime_error&) {
+      thrown.fetch_add(1);
+    }
+  }
+}
+
+void shard_tests() {
+  constexpr int shards_n = 4, per_shard = 2500;
+  barrier_flag opened, inserted, bumped, counted, checked;
+  std::atomic<int> thrown{0}, calls{0}, wrong{0}, remote_cached{0}, ran_on_caller{0};
+  std::atomic<std::int64_t> total{-1}, stored{-1};
+  shards rt({.threads = shards_n});
+  rt.run<void>([&](std::size_t i) -> task<void> {
+    std::map<std::string, std::string> roles{{"default", "memory"}};
+    auto st = co_await storage::shard_storage::open(std::move(roles), {});
+    manager_set ms(*st);
+    auto& m = ms.get<ents::user>();
+    co_await opened.arrive_and_wait(shards_n);
+    auto me = std::int64_t(100 + i);  // keys owned by various shards
+    if (!co_await m.insert(ents::user{me, "x", 0})) wrong.fetch_add(1);
+    if (i == 0) (void)co_await m.insert(ents::user{1, "hot", 0});
+    co_await inserted.arrive_and_wait(shards_n);
+    for (std::int64_t k = 100; k < 100 + shards_n; ++k) {
+      auto u = co_await m.get(k);
+      if (!u || u->id != k) wrong.fetch_add(1);
+    }
+    std::size_t local_frame = shard_id();
+    std::size_t seen = 99;
+    co_await m.update(100 + std::int64_t((i + 1) % shards_n), [&seen](ents::user& u) {  // a key some other shard may own
+      seen = shard_id();
+      ++u.points;
+    });
+    if (seen == local_frame) ran_on_caller.fetch_add(1);
+    co_await bump_many(m, per_shard, thrown, calls);
+    co_await bumped.arrive_and_wait(shards_n);
+    std::size_t owned = 0;  // a shard caches only the keys it owns
+    for (std::int64_t k : {std::int64_t(1), std::int64_t(100), std::int64_t(101), std::int64_t(102), std::int64_t(103)})
+      owned += owner_shard(k, shards_n) == shard_id();
+    if (m.cached() != owned) remote_cached.fetch_add(1);
+    if (owner_shard(std::int64_t(1), shards_n) == shard_id()) {
+      auto u = co_await m.get(1);
+      total.store(u ? u->points : -1);
+      auto* col = co_await st->cols().open<std::int64_t, ents::user>("users");
+      auto s = co_await col->get(1);
+      stored.store(s ? s->points : -1);
+    }
+    co_await counted.arrive_and_wait(shards_n);  // no remove reaches an owner still counting its cache
+    bool removed = co_await m.remove(me);
+    if (!removed) wrong.fetch_add(1);
+    co_await checked.arrive_and_wait(shards_n);
+    co_await ms.close();
+  });
+  expect(wrong == 0, std::format("cross-shard insert, get and remove act as local ones ({} wrong)", wrong.load()));
+  expect(remote_cached == 0, "a shard caches only the entities it owns");
+  expect(ran_on_caller == shards_n, "an update's function runs on the caller's shard (it may capture the caller's locals)");
+  auto expected = std::int64_t(shards_n * per_shard - thrown.load());
+  expect(total == expected && stored == expected,
+         std::format("{} concurrent updates of one key from {} shards: exact ({} cached, {} stored, {} expected, {} threw)",
+                     shards_n * per_shard, shards_n, total.load(), stored.load(), expected, thrown.load()));
+}
+
+// A remote update stopped during its function gives the owner's turn back at once (a message), not
+// after the turn_timeout (30 s for ents::user).
+void lease_tests() {
+  std::atomic<bool> done{false};
+  std::atomic<long> waited_ms{-1};
+  std::atomic<int> points{-1};
+  shards rt({.threads = 2});
+  rt.run<void>([&](std::size_t i) -> task<void> {
+    std::map<std::string, std::string> roles{{"default", "memory"}};
+    auto st = co_await storage::shard_storage::open(std::move(roles), {});
+    manager_set ms(*st);
+    auto& m = ms.get<ents::user>();
+    if (i == 0) {
+      std::int64_t k = 1;
+      while (owner_shard(k, 2) != 1) ++k;  // a key shard 1 owns
+      (void)co_await m.insert(ents::user{k, "far", 0});
+      co_await scope::run([&](scope& sc) -> task<void> {
+        sc.spawn(m.update(k, [](ents::user& u) -> task<void> {
+          u.points = 1000;
+          co_await sleep(std::chrono::hours(1));
+        }));
+        co_await sleep(std::chrono::milliseconds(20));
+        sc.request_stop();
+      });
+      auto t0 = now();
+      co_await m.update(k, [](ents::user& u) { ++u.points; });
+      waited_ms.store(long(std::chrono::duration_cast<std::chrono::milliseconds>(now() - t0).count()));
+      auto u = co_await m.get(k);
+      points.store(u ? u->points : -1);
+      done.store(true);
+    } else {
+      while (!done.load()) co_await sleep(std::chrono::milliseconds(1));
+    }
+    co_await ms.close();
+  });
+  expect(waited_ms >= 0 && waited_ms < 1000 && points == 1,
+         std::format("a stopped remote update gives its lease back at once ({} ms, points {})", waited_ms.load(), points.load()));
+}
+
 int main() {
   entity_tests();
   sieve_tests();
@@ -436,5 +564,7 @@ int main() {
   }
   ask_inside_update();
   wiring_tests();
+  shard_tests();
+  lease_tests();
   return finish();
 }

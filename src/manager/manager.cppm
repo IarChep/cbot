@@ -37,6 +37,34 @@ struct manager_base {
 }  // namespace detail
 
 template <class T>
+class manager;
+
+// One shard's managers, one per entity type, made on first use (no registration, spec C.8).
+class manager_set {
+ public:
+  explicit manager_set(storage::shard_storage& st);
+  ~manager_set();
+  manager_set(const manager_set&) = delete;
+  manager_set& operator=(const manager_set&) = delete;
+
+  template <entity_type T>
+  manager<T>& get() {
+    auto& slot = made_[std::type_index(typeid(T))];
+    if (!slot) slot = std::make_unique<manager<T>>(*st_);
+    return static_cast<manager<T>&>(*slot);
+  }
+  // Every manager's last work (write-behind: the final flush), before the storage closes.
+  task<void> close();
+  // The calling shard's (the one made last on this thread), nullptr if none.
+  static manager_set* current() noexcept;
+
+ private:
+  storage::shard_storage* st_;
+  std::unordered_map<std::type_index, std::unique_ptr<detail::manager_base>> made_;
+};
+
+
+template <class T>
 class manager final : public detail::manager_base {
   static_assert(entity_type<T>, entity_error<T>());
 
@@ -74,6 +102,7 @@ class manager final : public detail::manager_base {
 
   // A copy of the entity, or nullopt. A cache hit is ready at once (no frame).
   storage::op<std::optional<T>> get(const key_type& k) {
+    if (auto o = owner_of(k); o != shard_id()) return remote_get(o, k);
     if (col_)
       if (auto* e = cache_.find(k)) return storage::op<std::optional<T>>(std::in_place, e->value);
     return load_copy(k);
@@ -82,6 +111,8 @@ class manager final : public detail::manager_base {
   // Creates the entity; false if its key exists.
   task<bool> insert(T v) {
     key_type k = key_of(v);
+    if (auto o = owner_of(k); o != shard_id())
+      co_return co_await on_shard(o, [](T x) { return owner_insert(std::move(x)); }, std::move(v));
     turn_hold hold(*this, k);
     co_await lock_turn(hold);
     co_await open();
@@ -112,6 +143,10 @@ class manager final : public detail::manager_base {
                                          "(two turns would wait for each other): update one entity after the other",
                                          policy.name));
     co_await detail::mark_transaction();  // ask() and another update below this frame throw
+    if (auto o = owner_of(k); o != shard_id()) {
+      co_await update_remote(o, std::move(k), std::move(f));
+      co_return;
+    }
     turn_hold hold(*this, k);
     co_await lock_turn(hold);
     entry* e = co_await load(k);
@@ -151,6 +186,8 @@ class manager final : public detail::manager_base {
 
   // Deletes the entity; false if it was absent.
   task<bool> remove(key_type k) {
+    if (auto o = owner_of(k); o != shard_id())
+      co_return co_await on_shard(o, [](key_type x) { return owner_remove(std::move(x)); }, std::move(k));
     turn_hold hold(*this, k);
     co_await lock_turn(hold);
     co_await open();
@@ -162,7 +199,16 @@ class manager final : public detail::manager_base {
   // Entities in this shard's cache (tests).
   std::size_t cached() const noexcept { return cache_.size(); }
 
-  task<void> close() override { co_return; }
+  // The bot stops: remote turns still leased are given back (their callers get timeout_error).
+  task<void> close() override {
+    while (!leases_.empty()) end_lease(leases_.begin()->first, lease_end::closing);
+    co_return;
+  }
+  ~manager() override {
+    if (auto* loop = event_loop::try_current())
+      for (auto& [id, l] : leases_)
+        if (l.timer) loop->cancel_timer(l.timer);
+  }
 
  private:
   struct entry {
@@ -206,6 +252,139 @@ class manager final : public detail::manager_base {
   };
 
   static const key_type& key_of(const T& v) noexcept { return v.[:manager_detail::key_member(^^T):]; }
+
+  // ---- other shards (plan 4d task 7) ----
+  // The shard that owns k; this one when there are no shards.
+  static std::size_t owner_of(const key_type& k) noexcept {
+    auto n = shard_count();
+    return n > 1 ? owner_shard(k, n) : shard_id();
+  }
+  // This entity's manager on the calling shard (the owner's side of a remote call).
+  static manager& here() { return manager_set::current()->template get<T>(); }
+  static task<std::optional<T>> owner_get(key_type k) { co_return co_await here().get(k); }
+  static task<bool> owner_insert(T v) { co_return co_await here().insert(std::move(v)); }
+  static task<bool> owner_remove(key_type k) { co_return co_await here().remove(std::move(k)); }
+  task<std::optional<T>> remote_get(std::size_t o, key_type k) {
+    co_return co_await on_shard(o, [](key_type x) { return owner_get(std::move(x)); }, std::move(k));
+  }
+
+  // A remote update leases the key's turn from its owner: the owner takes the turn in its FIFO
+  // queue and sends a copy; the caller runs f on its own shard (f may capture the caller's
+  // locals); the owner commits the result under that lease and gives the turn back. A caller that
+  // is stopped or gone gives the lease back by a message; a lease nobody commits ends after the
+  // entity's turn_timeout (+1 s).
+  struct remote_snapshot {
+    T value{};
+    std::uint64_t lease = 0;
+  };
+  enum commit_result : int { committed = 0, expired = 1, conflicted = 2 };
+  enum class lease_end { commit, abort, timer, closing };
+  struct lease_state {
+    key_type key;
+    std::unique_ptr<turn_hold> hold;
+    timer_id timer = 0;
+    bool committing = false;
+  };
+  static task<std::optional<remote_snapshot>> owner_begin(key_type k) { co_return co_await here().begin_remote(std::move(k)); }
+  static task<int> owner_commit(key_type k, std::uint64_t lease, T v) {
+    co_return co_await here().commit_remote(std::move(k), lease, std::move(v));
+  }
+  static void owner_abort(std::uint64_t lease) {
+    if (auto* ms = manager_set::current()) ms->template get<T>().end_lease(lease, lease_end::abort);
+  }
+
+  task<std::optional<remote_snapshot>> begin_remote(key_type k) {
+    auto hold = std::make_unique<turn_hold>(*this, k);
+    co_await lock_turn(*hold);
+    entry* e = co_await load(k);
+    if (!e) co_return std::nullopt;
+    if constexpr (policy.versioned) {
+      if (!e->version_known) e = co_await refresh(k);
+    }
+    cache_.pin(k);
+    auto id = next_lease_++;
+    auto& loop = event_loop::current();
+    auto timer = loop.add_timer(loop.now() + policy.turn_timeout + std::chrono::seconds(1), [this, id] { end_lease(id, lease_end::timer); });
+    leases_.emplace(id, lease_state{k, std::move(hold), timer, false});
+    remote_snapshot snap;
+    snap.value = e->value;
+    snap.lease = id;
+    co_return snap;
+  }
+  // Ends a lease: unpins the entity and gives its turn back. A commit in progress is ended by the
+  // commit only (not by the timer or a late abort).
+  void end_lease(std::uint64_t id, lease_end why) {
+    auto it = leases_.find(id);
+    if (it == leases_.end()) return;
+    if (it->second.committing && why != lease_end::commit && why != lease_end::closing) return;
+    if (it->second.timer && why != lease_end::timer)
+      if (auto* loop = event_loop::try_current()) loop->cancel_timer(it->second.timer);
+    cache_.unpin(it->second.key);
+    leases_.erase(it);  // the turn_hold gives the key's turn to the next in line
+  }
+  struct commit_end {
+    manager& self;
+    std::uint64_t lease;
+    ~commit_end() { self.end_lease(lease, lease_end::commit); }
+  };
+  task<int> commit_remote(key_type k, std::uint64_t lease, T v) {
+    auto it = leases_.find(lease);
+    if (it == leases_.end()) co_return expired;
+    it->second.committing = true;
+    commit_end ending{*this, lease};
+    entry* e = cache_.peek(k);
+    if (!e) co_return expired;
+    if constexpr (policy.versioned) {
+      bool written = co_await detail::unstoppable(write_replace(k, v, e->db_version));
+      if (!written) {
+        (void)co_await refresh(k);
+        co_return conflicted;
+      }
+      e = cache_.peek(k);
+      e->value = std::move(v);
+      e->version_known = false;
+    } else {
+      auto version = co_await detail::unstoppable(write_put(k, v));
+      e = cache_.peek(k);
+      e->value = std::move(v);
+      e->db_version = version;
+      e->version_known = true;
+    }
+    ++e->turn;
+    co_return committed;
+  }
+  // The caller's side: gives the lease back unless the owner has taken the commit.
+  struct lease_release {
+    std::size_t owner;
+    std::uint64_t lease;
+    bool done = false;
+    ~lease_release() {
+      if (done) return;
+      if (auto* sh = shards::current()) sh->send(owner, [l = lease] { owner_abort(l); });
+    }
+  };
+  template <class F>
+  task<void> update_remote(std::size_t o, key_type k, F f) {
+    using R = std::invoke_result_t<F&, T&>;
+    for (int attempt = 0;; ++attempt) {
+      auto snap = co_await on_shard(o, [](key_type x) { return owner_begin(std::move(x)); }, k);
+      if (!snap) throw storage_error(storage_errc::not_found, std::format("manager '{}': no entity {}", policy.name, k));
+      lease_release release{o, snap->lease};
+      T copy = std::move(snap->value);
+      if constexpr (std::is_void_v<R>)
+        f(copy);
+      else
+        co_await timeout(policy.turn_timeout, f(copy));
+      release.done = true;  // from here the owner ends the lease, whatever happens to this caller
+      int r = co_await on_shard(o, [](key_type x, std::uint64_t lease, T v) { return owner_commit(std::move(x), lease, std::move(v)); }, k,
+                                snap->lease, std::move(copy));
+      if (r == committed) co_return;
+      if (r == expired) throw timeout_error{};
+      if (attempt == 2)
+        throw storage_error(storage_errc::conflict,
+                            std::format("manager '{}': entity {} changed past the manager 3 times in a row", policy.name, k));
+    }
+  }
 
   // One read of a key in flight (single-flight): the callers that miss meanwhile wait for it and get
   // its result or its error; nothing of it is kept once it ends (the next miss reads again).
@@ -329,35 +508,13 @@ class manager final : public detail::manager_base {
   detail::sieve_cache<key_type, entry> cache_;
   std::unordered_map<key_type, turn_state> turns_;
   std::unordered_map<key_type, std::shared_ptr<load_state>> loads_;
+  std::unordered_map<std::uint64_t, lease_state> leases_;  // after turns_: a lease's turn_hold uses it
+  std::uint64_t next_lease_ = 1;
 };
 
 template <class M>
 inline constexpr bool is_manager = false;
 template <class T>
 inline constexpr bool is_manager<manager<T>> = true;
-
-// One shard's managers, one per entity type, made on first use (no registration, spec C.8).
-class manager_set {
- public:
-  explicit manager_set(storage::shard_storage& st);
-  ~manager_set();
-  manager_set(const manager_set&) = delete;
-  manager_set& operator=(const manager_set&) = delete;
-
-  template <entity_type T>
-  manager<T>& get() {
-    auto& slot = made_[std::type_index(typeid(T))];
-    if (!slot) slot = std::make_unique<manager<T>>(*st_);
-    return static_cast<manager<T>&>(*slot);
-  }
-  // Every manager's last work (write-behind: the final flush), before the storage closes.
-  task<void> close();
-  // The calling shard's (the one made last on this thread), nullptr if none.
-  static manager_set* current() noexcept;
-
- private:
-  storage::shard_storage* st_;
-  std::unordered_map<std::type_index, std::unique_ptr<detail::manager_base>> made_;
-};
 
 }  // namespace cbot
