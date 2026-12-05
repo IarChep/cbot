@@ -54,6 +54,7 @@ struct config {
   [[=cbot::secret]] std::string button_secret = {};  // key of [[=cbot::signed_button]] types; or CBOT_BUTTON_SECRET
   std::string help_command = "help";        // the automatic /help (spec I.1); "" = none; a command of yours wins
   json::raw_json modules = {};              // {"<module>": {<its config>, "enabled": false?}, ...}
+  json::raw_json services = {};             // {"<service>": {<its config>}, ...} (spec G.1)
   bool strict_config = false;               // an unknown key is an error, not a warning
 };
 

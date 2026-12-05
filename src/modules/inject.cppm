@@ -5,7 +5,11 @@
 //   storage::role<"cache">&, storage::role<"cache", P>& -> that role of the shard (P: bound in code)
 //   cbot::manager<E>&           -> this shard's manager of entity E (spec F)
 //   const M::config&            -> config.json "modules": {"<name>": {...}} (defaults when absent)
+//   a service S&                -> this shard's S (spec G.1; services are made first, in their order)
 //   anything else, T&           -> what b.provide<T>(factory) made on this shard
+// Services take the same parameters (but no module) and read "services": {"<name>": {...}}. A
+// service's start() runs before the modules', its run() is spawned then and cancelled when the bot
+// stops, after the modules' stop(); then its stop().
 // A cycle between modules is a compile error. "enabled": false in a module's section leaves it out;
 // a module that an enabled one needs cannot be left out (an error at start). start() runs after
 // storage is open and before updates come, stop() in reverse order when the bot stops.
@@ -51,11 +55,46 @@ struct shard_env {
   storage::shard_storage* storage = nullptr;  // every role (storage::role<"name">&)
   manager_set* managers = nullptr;            // cbot::manager<E>&
   bot_base* bot = nullptr;
-  std::string modules_json = {};  // config "modules": {...}, raw
+  std::string modules_json = {};   // config "modules": {...}, raw
+  std::string services_json = {};  // config "services": {...}, raw
   const providers* provided = nullptr;
 };
 
 }  // namespace cbot::modules
+
+namespace cbot::modules::detail {
+// This shard's instance of service S while its shard set holds it: cbot::service<S>() reads it with
+// no lookup (module linkage, not exported; probe lib/tools/probes/phase4e/tlvar).
+template <class S>
+inline thread_local S* t_service = nullptr;
+
+// A service of a shard set: clears t_service<S> however it goes (a failed start included).
+template <class S>
+struct service_slot {
+  std::optional<S> v;
+  service_slot() = default;
+  service_slot(const service_slot&) = delete;
+  service_slot& operator=(const service_slot&) = delete;
+  ~service_slot() { reset(); }
+  void reset() noexcept {
+    if (v && t_service<S> == &*v) t_service<S> = nullptr;
+    v.reset();
+  }
+};
+}  // namespace cbot::modules::detail
+
+export namespace cbot {
+
+// This shard's instance of service S. cbot::error when S is not made on this shard: the bot is not
+// running here, or S is [[=cbot::single]] (then: cbot::remote<S>).
+template <class S>
+inline S& service() {
+  if (auto* p = modules::detail::t_service<S>) return *p;
+  throw cbot::error(std::format("service '{}' is not on this shard (a [[=cbot::single]] service: use cbot::remote<{}>)",
+                                modules::service_name_of(^^S), std::meta::display_string_of(^^S)));
+}
+
+}  // namespace cbot
 
 namespace cbot::modules::detail {
 
@@ -148,26 +187,61 @@ class shard_set {
   static auto optionals(std::index_sequence<I...>) -> std::tuple<std::optional<typename[:list[I]:]>...>;
   using modules_t = decltype(optionals(std::make_index_sequence<count>()));
 
+  static constexpr std::span<const std::meta::info> svc_list = scan_services<Roots...>();  // dependencies first
+  static constexpr std::size_t svc_count = svc_list.size();
+  template <class S>
+  static constexpr std::size_t svc_index_of = *detail::index_in(svc_list, ^^S);
+  template <std::size_t... I>
+  static auto slots(std::index_sequence<I...>) -> std::tuple<detail::service_slot<typename[:svc_list[I]:]>...>;
+  using services_t = decltype(slots(std::make_index_sequence<svc_count>()));
+
+  // "module 'x'" or "service 'x'": the owner in error messages
+  template <class X>
+  static std::string label() {
+    if constexpr (!service_name_of(^^X).empty())
+      return std::format("service '{}'", service_name_of(^^X));
+    else
+      return std::format("module '{}'", module_name<X>());
+  }
+
  public:
   // Makes the enabled modules (constructors run here, on the shard's thread).
   explicit shard_set(shard_env env) : env_(std::move(env)) {
     auto sections = env_.modules_json.empty() ? std::vector<std::pair<std::string, std::string>>{}
                                               : json::fields(env_.modules_json);
     for (auto& [name, text] : sections) sections_[name] = text;
+    if (!env_.services_json.empty())
+      for (auto& [name, text] : json::fields(env_.services_json)) svc_sections_[name] = text;
     template for (constexpr auto m : list) {
       using M = typename[:m:];
       enabled_[index_of<M>] = section_enabled(module_name<M>());
     }
     check_enabled_dependencies();
+    template for (constexpr auto s : svc_list) make_service<typename[:s:]>();
     template for (constexpr auto i : order) make<typename[:list[i]:]>();
   }
-  ~shard_set() { destroy(); }
+  ~shard_set() {
+    runs_.reset();  // run() frames left (no stop()): cancelled before the services they use go
+    destroy();
+  }
   shard_set(const shard_set&) = delete;
   shard_set& operator=(const shard_set&) = delete;
 
-  // start() of every enabled module, dependencies first.
+  // The services' start() and run() (dependencies first), then start() of every enabled module.
   task<void> start() {
     std::vector<detail::step> steps;
+    template for (constexpr auto s : svc_list) {
+      using S = typename[:s:];
+      if (auto* x = service_of<S>()) {
+        if constexpr (requires(S& y) { y.start(); }) steps.emplace_back([x] { return x->start(); });
+        if constexpr (requires(S& y) { y.run(); })
+          steps.emplace_back([this, x] {
+            if (!runs_) runs_.emplace(scope::errors::log);
+            runs_->spawn(x->run());
+            return detail::run_steps({});
+          });
+      }
+    }
     template for (constexpr auto i : order) {
       using M = typename[:list[i]:];
       if constexpr (requires(M& x) { x.start(); })
@@ -175,7 +249,8 @@ class shard_set {
     }
     return detail::run_steps(std::move(steps));
   }
-  // stop() in reverse order. The modules stay until the set is destroyed.
+  // The modules' stop() in reverse order, then the services' run() cancelled (and waited for), then
+  // their stop() in reverse order. Modules and services stay until the set is destroyed.
   task<void> stop() {
     std::vector<detail::step> steps;
     template for (constexpr auto i : order) {
@@ -184,6 +259,19 @@ class shard_set {
         if (auto* x = get<M>()) steps.emplace_back([x] { return x->stop(); });
     }
     std::ranges::reverse(steps);
+    if (runs_)
+      steps.emplace_back([this] {
+        runs_->request_stop();
+        return runs_->join();
+      });
+    std::vector<detail::step> svc_steps;
+    template for (constexpr auto s : svc_list) {
+      using S = typename[:s:];
+      if constexpr (requires(S& y) { y.stop(); })
+        if (auto* x = service_of<S>()) svc_steps.emplace_back([x] { return x->stop(); });
+    }
+    std::ranges::reverse(svc_steps);
+    for (auto& st : svc_steps) steps.push_back(std::move(st));
     return detail::run_steps(std::move(steps));
   }
 
@@ -192,6 +280,12 @@ class shard_set {
   M* get() noexcept {
     auto& o = std::get<index_of<M>>(mods_);
     return o ? &*o : nullptr;
+  }
+  // This shard's instance of service S, nullptr if it is not made here.
+  template <class S>
+  S* service_of() noexcept {
+    auto& slot = std::get<svc_index_of<S>>(svcs_);
+    return slot.v ? &*slot.v : nullptr;
   }
   bool enabled(std::size_t i) const noexcept { return enabled_[i]; }
   static consteval std::span<const std::meta::info> modules() noexcept { return list; }
@@ -223,35 +317,38 @@ class shard_set {
   P resolve(std::string_view owner) {
     using T = std::remove_cvref_t<P>;
     constexpr auto d = detail::index_in(list, ^^T);
+    constexpr auto sv = detail::index_in(svc_list, ^^T);
     if constexpr (d.has_value()) {
       return *std::get<*d>(mods_);
+    } else if constexpr (sv.has_value()) {
+      return *std::get<*sv>(svcs_).v;  // made before whoever asks (services first, dependencies first)
     } else if constexpr (std::same_as<T, tg::api>) {
       return *env_.api;
     } else if constexpr (std::same_as<T, storage::database>) {
-      if (!env_.db) throw config_error(std::format("module '{}' needs storage, and the bot has none", owner));
+      if (!env_.db) throw config_error(std::format("{} needs storage, and the bot has none", owner));
       return *env_.db;
     } else if constexpr (storage::is_role<T>) {
-      if (!env_.storage) throw config_error(std::format("module '{}' needs storage role \"{}\", and the bot has no storage", owner, T::name));
+      if (!env_.storage) throw config_error(std::format("{} needs storage role \"{}\", and the bot has no storage", owner, T::name));
       auto& made = provided_[std::type_index(typeid(T))];  // one per shard, shared by the modules that ask
       if (!made) {
         try {
           made = std::make_shared<T>(*env_.storage);
         } catch (const std::exception& e) {
-          throw config_error(std::format("module '{}': {}", owner, e.what()));
+          throw config_error(std::format("{}: {}", owner, e.what()));
         }
       }
       return *static_cast<T*>(made.get());
     } else if constexpr (is_manager<T>) {
-      if (!env_.managers) throw config_error(std::format("module '{}' needs a manager, and the bot has no storage", owner));
+      if (!env_.managers) throw config_error(std::format("{} needs a manager, and the bot has no storage", owner));
       return env_.managers->template get<typename T::value_type>();
     } else if constexpr (std::same_as<T, bot_base>) {
-      if (!env_.bot) throw config_error(std::format("module '{}' needs the bot, and there is none here", owner));
+      if (!env_.bot) throw config_error(std::format("{} needs the bot, and there is none here", owner));
       return *env_.bot;
     } else {
       auto& made = provided_[std::type_index(typeid(T))];  // one per shard, shared by the modules that ask
       if (!made && env_.provided) made = env_.provided->make(std::type_index(typeid(T)));
       if (!made)
-        throw config_error(std::format("module '{}' needs {}: give it with b.provide<{}>(factory)", owner,
+        throw config_error(std::format("{} needs {}: give it with b.provide<{}>(factory)", owner,
                                        std::meta::display_string_of(^^T), std::meta::display_string_of(^^T)));
       return *static_cast<T*>(made.get());
     }
@@ -279,23 +376,28 @@ class shard_set {
     using T = std::remove_cvref_t<P>;
     if constexpr (requires { typename M::config; }) {
       if constexpr (std::same_as<T, typename M::config>) return config<M>();
-      else return resolve<P>(module_name<M>());
+      else return resolve<P>(label<M>());
     } else {
-      return resolve<P>(module_name<M>());
+      return resolve<P>(label<M>());
     }
   }
 
+  // A module's (or a service's) config section, checked once per shard set.
   template <class M>
   const typename M::config& config() {
-    auto& slot = configs_[std::string(module_name<M>())];
+    constexpr bool svc = !service_name_of(^^M).empty();
+    const std::string name(svc ? service_name_of(^^M) : module_name<M>());
+    auto& slot = configs_[(svc ? "services." : "modules.") + name];
     if (!slot) {
       // checked as the bot's config is: every error with its path, CBOT__MODULES__<NAME>__<FIELD>
-      // overrides, [[=cbot::range]] / required / secret; "enabled" is the app's key, not the module's
-      auto path = std::format("modules.{}", module_name<M>());
-      auto it = sections_.find(std::string(module_name<M>()));
-      auto r = check_config<typename M::config>(it == sections_.end() ? std::string_view() : std::string_view(it->second),
+      // (CBOT__SERVICES__...) overrides, [[=cbot::range]] / required / secret; "enabled" is the app's
+      // key, not the module's
+      auto path = std::format("{}.{}", svc ? "services" : "modules", name);
+      auto& secs = svc ? svc_sections_ : sections_;
+      auto it = secs.find(name);
+      auto r = check_config<typename M::config>(it == secs.end() ? std::string_view() : std::string_view(it->second),
                                                 process_env(), path);
-      std::erase(r.unknown, path + ".enabled");
+      if (!svc) std::erase(r.unknown, path + ".enabled");
       if (!r.errors.empty()) {
         std::string what = std::format("config: {} problem(s):", r.errors.size());
         for (auto& e : r.errors) what += "\n  " + e;
@@ -311,18 +413,40 @@ class shard_set {
     return *static_cast<const typename M::config*>(slot.get());
   }
 
+  template <class S>
+  void make_service() {
+    constexpr auto c = detail::ctor_of(^^S);
+    if constexpr (c == ^^void)
+      std::get<svc_index_of<S>>(svcs_).v.emplace();
+    else
+      make_service_with<S>(std::make_index_sequence<std::meta::parameters_of(c).size()>());
+    detail::t_service<S> = &*std::get<svc_index_of<S>>(svcs_).v;
+  }
+  template <class S, std::size_t... I>
+  void make_service_with(std::index_sequence<I...>) {
+    std::get<svc_index_of<S>>(svcs_).v.emplace(
+        arg<S, typename[:std::meta::type_of(std::meta::parameters_of(detail::ctor_of(^^S))[I]):]>()...);
+  }
+
+  // Modules first (reverse order), then services (reverse order).
   void destroy() noexcept {
     template for (constexpr auto k : std::define_static_array(std::views::iota(std::size_t(0), order.size()))) {
       std::get<order[order.size() - 1 - k]>(mods_).reset();
+    }
+    template for (constexpr auto k : std::define_static_array(std::views::iota(std::size_t(0), svc_count))) {
+      std::get<svc_count - 1 - k>(svcs_).reset();
     }
   }
 
   shard_env env_;
   std::map<std::string, std::string, std::less<>> sections_;
+  std::map<std::string, std::string, std::less<>> svc_sections_;  // config "services"
   std::map<std::string, std::shared_ptr<void>> configs_;  // each module's config, alive as long as it
   std::map<std::type_index, std::shared_ptr<void>> provided_;  // what provide<T> made for this shard
   std::vector<bool> enabled_ = std::vector<bool>(count);  // (std::array<bool, count> here: GCC 16 "Bad file data")
+  services_t svcs_;  // before mods_: destroyed after them, also when a constructor throws
   modules_t mods_;
+  std::optional<scope> runs_;  // the services' run(); made by the first one
 };
 
 }  // namespace cbot::modules

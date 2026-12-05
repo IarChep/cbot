@@ -404,3 +404,27 @@ consteval std::string_view services_error() {
 }
 
 }  // namespace cbot::modules
+
+export namespace cbot::modules {
+
+// The start line of an app (spec C.8): what the scan found, so that a forgotten import shows.
+//   found 3 module(s): admin, catalog, shop; 2 service(s): mailer, visits (single); 1 entit(ies)
+template <auto... Roots>
+consteval std::string_view found_report() {
+  std::string out = "found " + detail::num(scan<Roots...>().size()) + " module(s):";
+  bool first = true;
+  for (auto m : scan<Roots...>()) {
+    out += (first ? " " : ", ") + detail::str(module_name_of(m));
+    first = false;
+  }
+  out += "; " + detail::num(scan_services<Roots...>().size()) + " service(s):";
+  first = true;
+  for (auto sv : scan_services<Roots...>()) {
+    out += (first ? " " : ", ") + detail::str(service_name_of(sv)) + (is_single_service(sv) ? " (single)" : "");
+    first = false;
+  }
+  out += "; " + detail::num(scan_entities<Roots...>().size()) + " entit(ies)";
+  return std::define_static_string(out);
+}
+
+}  // namespace cbot::modules

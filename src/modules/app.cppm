@@ -60,6 +60,7 @@ class app : public bot {
         for (auto& m : report.missing) list += (list.empty() ? "" : ", ") + m;
         log::warn("module texts without a translation: {}", list);
       }
+      log::info("{}", modules::found_report<Roots...>());  // spec C.8: a forgotten import shows here
       sets_.clear();
       sets_.resize(n);  // before the shards start: each then touches only its own slot
     };
@@ -73,6 +74,7 @@ class app : public bot {
                                                                       .managers = s.managers,
                                                                       .bot = this,
                                                                       .modules_json = settings().modules.text,
+                                                                      .services_json = settings().services.text,
                                                                       .provided = &provided_});
         s.modules = sets_[i].get();  // the router finds this shard's modules here
         return sets_[i]->start();
