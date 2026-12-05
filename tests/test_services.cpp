@@ -213,8 +213,77 @@ void single_service() {
   expect(what.contains("is stopped"), "remote<S>::call when S is gone: cbot::error ('" + what + "')");
 }
 
+// ---- task 5: stopping as the bot does ----
+namespace order5 {
+std::atomic<int> g_ok{0}, g_err{0}, g_run_cancelled{0};
+std::mutex g_mx;
+std::optional<resume_fn<int>> g_resume;  // run() is waiting on it when the bot stops
+struct [[=cbot::service("tally"), =cbot::single]] tally {
+  int n = 0;
+  int add() { return ++n; }
+};
+struct [[=cbot::service("waiter")]] waiter {
+  task<> run();
+};
+task<> waiter::run() {
+  if (shard_id() != 0) co_return;
+  auto v = co_await stopped_as_optional(from_callback<int>([](resume_fn<int> r) {
+    std::lock_guard l(g_mx);
+    g_resume = r;
+  }));
+  if (!v) {
+    g_run_cancelled.fetch_add(1);
+    co_await just_stopped();
+  }
+}
+struct [[=cbot::module("closer")]] closer {
+  remote<tally>& t;
+  explicit closer(remote<tally>& r) : t(r) {}
+  task<> stop();
+  [[=cbot::on::command("noop")]] std::string noop(context&) { return "ok"; }
+};
+task<> closer::stop() {
+  try {
+    (void)co_await t.call(&tally::add);
+    g_ok.fetch_add(1);
+  } catch (const cbot::error&) {
+    g_err.fetch_add(1);
+  }
+}
+}  // namespace order5
+
+void stopping() {
+  for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
+    order5::g_ok = 0;
+    order5::g_err = 0;
+    order5::g_run_cancelled = 0;
+    {
+      testing::harness<^^order5> t({.threads = n});
+      expect(t.user(3).send("/noop").size() > 0, "the app runs");
+      for (int i = 0; i < 100; ++i) {
+        {
+          std::lock_guard l(order5::g_mx);
+          if (order5::g_resume) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    }
+    expect(order5::g_ok.load() == int(n) && order5::g_err.load() == 0,
+           std::format("N={}: every shard's module reaches the single service in its stop() (shard 0 stops last)", n));
+    expect(order5::g_run_cancelled.load() == 1, std::format("N={}: run() waiting on a callback is cancelled at stop", n));
+    bool late = true;
+    {
+      std::lock_guard l(order5::g_mx);
+      late = order5::g_resume && (*order5::g_resume)(1);
+      order5::g_resume.reset();
+    }
+    expect(!late, std::format("N={}: the callback after the stop is refused", n));
+  }
+}
+
 int main() {
   expect(true, "task 2: the scan and the rules are static_asserts and compile_fail tests");
+  stopping();
   lifecycle();
   single_service();
   return finish();

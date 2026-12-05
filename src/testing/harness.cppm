@@ -46,17 +46,15 @@ class harness {
       return modules::detail::run_steps(std::move(steps));
     });
   }
+  // Stops as the bot does (app/bot.cpp): every other shard first, shard 0 last, so a [[=cbot::single]]
+  // service on shard 0 outlives the modules of the other shards that call it in their stop().
   ~harness() {
     try {
       bot_.on_each_shard([this](std::size_t i, services& s) -> task<void> {
-        s.modules = nullptr;
-        std::vector<modules::detail::step> steps;
-        steps.emplace_back([this, i] { return sets_[i]->stop(); });
-        steps.emplace_back([this, i] {
-          sets_[i].reset();  // in the shard's thread, as cbot::app does
-          return modules::detail::run_steps({});
-        });
-        return modules::detail::run_steps(std::move(steps));
+        return i == 0 ? modules::detail::run_steps({}) : stop_shard(i, s);
+      });
+      bot_.on_each_shard([this](std::size_t i, services& s) -> task<void> {
+        return i == 0 ? stop_shard(i, s) : modules::detail::run_steps({});
       });
     } catch (...) {
     }
@@ -106,6 +104,16 @@ class harness {
   void advance(std::chrono::milliseconds d) { bot_.loop().advance(d); }
 
  private:
+  task<void> stop_shard(std::size_t i, services& s) {
+    s.modules = nullptr;
+    std::vector<modules::detail::step> steps;
+    steps.emplace_back([this, i] { return sets_[i]->stop(); });
+    steps.emplace_back([this, i] {
+      sets_[i].reset();  // in the shard's thread, as cbot::app does
+      return modules::detail::run_steps({});
+    });
+    return modules::detail::run_steps(std::move(steps));
+  }
   const std::vector<sent>& keep(std::vector<sent> out) {
     last_ = std::move(out);
     for (auto& s : last_)
