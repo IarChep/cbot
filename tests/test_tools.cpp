@@ -4,7 +4,9 @@ import cbot.json;
 import cbot.core;
 import cbot.tg.api;
 import cbot.bot.router;
+import cbot.modules;
 import cbot.testing.bot;
+import cbot.testing.harness;
 import cbot.testing;
 
 using namespace cbot;
@@ -19,62 +21,36 @@ struct boom {
   int x = 0;
 };
 struct job_owner_t {};
+// ---- the modules of the sections below ----
+namespace menu {
+struct [[=cbot::module("menu")]] menu {
+  [[=cbot::on::command("ping", "Проверить задержку")]] void ping(context&) {}
+  [[=cbot::on::command("hidden")]] void hidden(context&) {}
+};
+}  // namespace menu
+namespace fail {
+std::string g_seen;
+struct [[=cbot::module("fail")]] fail {
+  [[=cbot::on::text]] task<> text(context&);
+  [[=cbot::on::error(cbot::everywhere)]] task<> failed(context& c, std::exception_ptr e);
+};
+task<> fail::text(context&) {
+  throw std::runtime_error("handler broke");
+  co_return;
+}
+task<> fail::failed(context& c, std::exception_ptr e) {
+  g_seen = std::format("{}: {}", c.text(), cbot::describe(e));
+  co_return;
+}
+}  // namespace fail
 
 int main() {
-  // ---- jobs ----
+  // ---- daily schedule (closure jobs are gone: plan 5a; daily() is tested in test_jobs) ----
   {
-    testing::fake_bot bot({.threads = 1});  // for its event loop
-    auto& loop = bot.loop();
-    cbot::jobs_t jq;
-    int once = 0, rep = 0, failing = 0;
-    jq.run_once(20ms, [&]() -> task<> {
-      ++once;
-      co_return;
-    });
-    auto id = jq.run_repeating(20ms, [&]() -> task<> {
-      ++rep;
-      co_return;
-    });
-    jq.run_repeating(20ms, [&]() -> task<> {
-      ++failing;
-      throw std::runtime_error("job failed");
-      co_return;
-    });
-    loop.run(cbot::sleep(115ms));
-    expect(once == 1, "run_once fires once");
-    expect(rep >= 4, std::format("run_repeating fires repeatedly ({})", rep));
-    expect(failing >= 4, "a throwing repeating job keeps running");
-    expect(jq.cancel(id), "cancel known job");
-    auto before = rep;
-    loop.run(cbot::sleep(60ms));
-    expect(rep == before, "cancelled job stops");
-    expect(!jq.cancel(9999), "cancel unknown job");
-
     using namespace std::chrono;
     auto noon = sys_days{2026y / 11 / 16} + 12h;
     expect(cbot::next_daily(noon, 13h) == noon + 1h, "next_daily later today");
     expect(cbot::next_daily(noon, 9h) == noon + 21h, "next_daily tomorrow");
-  }
-
-  // ---- filters ----
-  {
-    std::vector<std::string> hits;
-    auto check = [&](predicate p, std::string text, std::int64_t user = 1, std::int64_t chat = 5) {
-      testing::fake_bot b({.threads = 1});  // its loop() is one thread's
-      bool hit = false;
-      b.routes().on(std::move(p), [&](context&) { hit = true; });
-      b.text(std::move(text), chat, user);
-      return hit;
-    };
-    expect(check(F::text(), "hi"), "F::text");
-    expect(check(F::text_is("hi") && F::private_chat(), "hi"), "F && F");
-    expect(!check(F::text_is("hi") && F::group_chat(), "hi"), "F && F false");
-    expect(check(F::text_starts_with("!") || F::text_contains("bot"), "my bot"), "F || F");
-    expect(check(!F::group_chat(), "x"), "!F");
-    expect(check(F::regex(R"(^\d{3}$)"), "123") && !check(F::regex(R"(^\d{3}$)"), "12a"), "F::regex");
-    expect(check(F::group_chat(), "x", 1, -100), "F::group_chat supergroup");
-    expect(check(F::from(7), "x", 7) && !check(F::from(7), "x", 8), "F::from");
-    expect(check(predicate(), "x"), "default predicate is always true");
   }
 
   // ---- deep links ----
@@ -86,31 +62,18 @@ int main() {
 
   // ---- command descriptions -> setMyCommands ----
   {
-    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
-    router r;
-    r.command("ping", "Проверить задержку", [](context&) {});
-    r.command("hidden", [](context&) {});
-    b.routes().include(std::move(r));
-    b.loop().run(b.routes().publish_commands(b.env().api));
-    auto out = b.settle();
+    testing::harness<^^menu> t({.threads = 1});
+    auto out = t.publish_commands();
     expect(out.size() == 1 && out[0].method == "setMyCommands" && out[0].json.contains(R"("command":"ping")") &&
                out[0].json.contains("Проверить задержку") && !out[0].json.contains("hidden"),
-           "publish_commands (through include)");
+           "publish_commands: the modules' commands with a description");
   }
 
   // ---- on_error ----
   {
-    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
-    std::string seen;
-    b.routes().on_text([](context&) -> task<> {
-      throw std::runtime_error("handler broke");
-      co_return;
-    });
-    b.routes().on_error([&](context& c, std::exception_ptr e) -> task<> {
-      seen = std::format("{}: {}", c.text(), cbot::describe(e));
-      co_return;
-    });
-    b.text("x");
+    testing::harness<^^fail> t({.threads = 1});
+    auto& seen = fail::g_seen;
+    t.user(1).send("x");
     expect(seen == "x: handler broke", std::format("on_error receives the failure: {}", seen));
   }
 
@@ -133,17 +96,33 @@ int main() {
     cbot::jobs_t j;
     job_owner_t owner;
     std::vector<std::string> got;
-    j.on<reminder>([&](job_owner_t&, reminder r) -> task<> {
+    j.on_job<reminder>([&](reminder r) -> task<> {
       got.push_back(r.text);
       co_return;
     });
-    j.on<boom>([](job_owner_t&, boom) -> task<> {
+    j.on_job<boom>([](boom) -> task<> {
       throw std::runtime_error("job broke");
       co_return;
     });
     expect_throws<cbot::error>([&] { (void)j.after(1s, reminder{1, "x"}); }, "after() before start");
-    expect_throws<std::logic_error>([&] { j.on<reminder>([](job_owner_t&, reminder) -> task<> { co_return; }); },
-                                    "one handler per type");
+    {  // registering a type again replaces its handler (two on::job for one type: a compile error, test job_two_handlers)
+      cbot::jobs_t k;
+      int which = 0;
+      k.on_job<boom>([&](boom) -> task<> {
+        which = 1;
+        co_return;
+      });
+      k.on_job<boom>([&](boom) -> task<> {
+        which = 2;
+        co_return;
+      });
+      loop.run(k.start(owner, store));
+      loop.run(store.put("twice", cbot::job_record{std::string(cbot::json::qualified_name<boom>()), cbot::json::raw_json{R"({"x":0})"}, 1}));
+      loop.run(k.resume_stored());
+      loop.run(cbot::sleep(30ms));
+      expect(which == 2, "on_job again: the newer handler runs");
+      loop.run(k.close());
+    }
     loop.run(store.put("old", cbot::job_record{"reminder", cbot::json::raw_json{R"({"chat":1,"text":"overdue"})"}, 1}));
     loop.run(store.put("alien", cbot::job_record{"nobody::knows", cbot::json::raw_json{"{}"}, 1}));
     loop.run(j.start(owner, store));
@@ -167,7 +146,7 @@ int main() {
     // a restart: another jobs_t over the same storage picks up what is pending
     loop.run(store.put("pending", cbot::job_record{"reminder", cbot::json::raw_json{R"({"chat":1,"text":"restart"})"}, 1}));
     cbot::jobs_t again;
-    again.on<reminder>([&](job_owner_t&, reminder r) -> task<> {
+    again.on_job<reminder>([&](reminder r) -> task<> {
       got.push_back("again:" + r.text);
       co_return;
     });

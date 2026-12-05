@@ -71,6 +71,11 @@ class harness {
 
   // The fake bot: routes() for the simple API, run(), configure(), language(), reply_with().
   fake_bot& bot() noexcept { return bot_; }
+  // setMyCommands as cbot::bot sends it at start (the modules' commands with a description); one thread.
+  std::vector<sent> publish_commands() {
+    bot_.loop().run(bot_.routes().publish_commands(bot_.env().api, sets_.at(0).get()));
+    return bot_.settle();
+  }
   // Shard i's modules.
   set_type& modules(std::size_t i = 0) { return *sets_.at(i); }
 
