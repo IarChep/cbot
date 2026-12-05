@@ -61,21 +61,6 @@ namespace cbot::modules::detail {
 
 using std::meta::info;
 
-// The constructor that takes the dependencies (^^void: the module is default-constructed).
-consteval info ctor_of(info m) {
-  for (auto f : std::meta::members_of(m, std::meta::access_context::unchecked()))
-    if (std::meta::is_constructor(f) && std::meta::is_user_declared(f) && !std::meta::is_copy_constructor(f) &&
-        !std::meta::is_move_constructor(f))
-      return f;
-  return ^^void;
-}
-
-consteval std::vector<info> params_of(info m) {
-  auto c = ctor_of(m);
-  if (c == ^^void) return {};
-  return std::meta::parameters_of(c);
-}
-
 consteval std::optional<std::size_t> index_in(std::span<const info> ms, info t) {
   t = plain(std::meta::remove_reference(t));
   for (std::size_t i = 0; i < ms.size(); ++i)

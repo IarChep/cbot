@@ -20,6 +20,7 @@ class app : public bot {
   static_assert(sizeof...(Roots) > 0, "cbot::app needs a root: cbot::app<^^your_namespace>");
   static_assert(modules::app_error<Roots...>().empty(), modules::app_error<Roots...>());
   static_assert(modules::cycle_error<Roots...>().empty(), modules::cycle_error<Roots...>());
+  static_assert(modules::services_error<Roots...>().empty(), modules::services_error<Roots...>());
   static_assert(modules::tables<Roots...>::clash.empty(), modules::tables<Roots...>::clash);
 
  public:

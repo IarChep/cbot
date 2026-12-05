@@ -262,4 +262,69 @@ consteval std::string_view rules_error() {
 template <class M>
 concept valid_module = rules_error<M>().empty();
 
+// ---- services (spec G.1, plan 4e task 2) ----
+
+// The name of a service class ("" if it is not marked [[=cbot::service("name")]]).
+consteval std::string_view service_name_of(std::meta::info cls) {
+  auto a = std::meta::annotations_of_with_type(cls, ^^cbot::service_t);
+  return a.empty() ? std::string_view() : std::string_view(std::meta::extract<cbot::service_t>(a[0]).name);
+}
+consteval bool is_single_service(std::meta::info cls) {
+  return !std::meta::annotations_of_with_type(cls, ^^cbot::single_t).empty();
+}
+
+template <class S>
+consteval std::string service_error_of() {
+  using namespace std::meta;
+  using detail::info;
+  std::string name = detail::str(service_name_of(^^S));
+  if (name.empty())
+    return "class '" + std::string(display_string_of(^^S)) + "' is not a service: mark it [[=cbot::service(\"name\")]]";
+  std::string pre = "service '" + name + "': ";
+  if (name.size() > 32 || !std::ranges::all_of(name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; }))
+    return pre + "the name must be 1..32 characters of [a-z0-9_]";
+  if (!module_name_of(^^S).empty()) return pre + "a class is either a module or a service, not both";
+  std::string err;
+  std::size_t ctors = 0;
+  template for (constexpr info m : std::define_static_array(members_of(^^S, access_context::unchecked()))) {
+    if (!err.empty()) continue;
+    if constexpr (is_variable(m)) {
+      if (is_static_member(m) && !is_const_type(type_of(m)))
+        err = pre + "static member '" + std::string(identifier_of(m)) +
+              "' is mutable state shared by every shard: use cbot::shared<T>, a manager or [[=cbot::single]]";
+    } else if constexpr (is_type(m)) {
+      if (has_identifier(m) && identifier_of(m) == "config" && !is_aggregate_type(m))
+        err = pre + "config must be an aggregate (it is read from config.json)";
+    } else if constexpr (is_function(m)) {
+      if constexpr (!detail::on_of(m).empty()) {
+        err = pre + "'" + std::string(identifier_of(m)) + "': a service has no handlers (cbot::on::...): make it a module";
+      } else if constexpr (is_constructor(m) && !is_copy_constructor(m) && !is_move_constructor(m) && is_user_declared(m)) {
+        ++ctors;
+        template for (constexpr info p : std::define_static_array(parameters_of(m))) {
+          constexpr info t = detail::plain(remove_reference(type_of(p)));
+          if (err.empty() && !module_name_of(t).empty())
+            err = pre + "it cannot take module '" + detail::str(module_name_of(t)) +
+                  "': services are made before the modules (a module may take the service instead)";
+        }
+      } else if constexpr (has_identifier(m) && identifier_of(m) == "run") {
+        if (!parameters_of(m).empty())
+          err = pre + "run() takes no parameters (no std::stop_token): stopping the bot cancels run() as it does a handler";
+        else if (return_type_of(m) != ^^cbot::task<void>)
+          err = pre + "run() returns task<>";
+      } else if constexpr (has_identifier(m) && (identifier_of(m) == "start" || identifier_of(m) == "stop")) {
+        if (!parameters_of(m).empty() || return_type_of(m) != ^^cbot::task<void>)
+          err = pre + std::string(identifier_of(m)) + "() takes no parameters and returns task<>";
+      }
+    }
+  }
+  if (err.empty() && ctors > 1) err = pre + "more than one constructor: dependencies come through one constructor";
+  return err;
+}
+
+// Why S is not a correct service ("" if it is).
+template <class S>
+consteval std::string_view service_error() {
+  return std::define_static_string(service_error_of<S>());
+}
+
 }  // namespace cbot::modules

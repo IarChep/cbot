@@ -270,3 +270,137 @@ consteval std::span<const std::meta::info> scan_entities() {
 }
 
 }  // namespace cbot::modules
+
+export namespace cbot::modules::detail {
+
+// The constructor that takes the dependencies (^^void: default-constructed). Modules and services.
+consteval std::meta::info ctor_of(std::meta::info m) {
+  for (auto f : std::meta::members_of(m, std::meta::access_context::unchecked()))
+    if (std::meta::is_constructor(f) && std::meta::is_user_declared(f) && !std::meta::is_copy_constructor(f) &&
+        !std::meta::is_move_constructor(f))
+      return f;
+  return ^^void;
+}
+consteval std::vector<std::meta::info> params_of(std::meta::info m) {
+  auto c = ctor_of(m);
+  if (c == ^^void) return {};
+  return std::meta::parameters_of(c);
+}
+
+}  // namespace cbot::modules::detail
+
+// ---- services found by the scan (spec G.1, C.5, C.8; plan 4e task 2): [[=cbot::service("name")]]
+// under the roots, and any service a module's or a service's constructor takes (pulled in from
+// anywhere). Ordered by name, then dependencies first. ----
+
+namespace cbot::modules::detail {
+
+consteval void collect_services(std::meta::info ns, std::vector<std::meta::info>& out) {
+  for (auto m : std::meta::members_of(ns, std::meta::access_context::unchecked())) {
+    if (std::meta::is_namespace(m) && !std::meta::is_namespace_alias(m))
+      collect_services(m, out);
+    else if (std::meta::is_type(m) && std::meta::is_class_type(m) && !service_name_of(m).empty())
+      out.push_back(m);
+  }
+}
+
+// The service a constructor parameter names (S& or cbot::remote<S>&), or ^^void.
+consteval std::meta::info service_param(std::meta::info param_type) {
+  auto t = plain(std::meta::remove_reference(param_type));
+  return service_name_of(t).empty() ? ^^void : t;
+}
+
+struct found_services {
+  std::vector<std::meta::info> services;  // dependencies first
+  std::string error;
+};
+
+template <auto... Roots>
+consteval found_services services_all() {
+  found_services f;
+  std::vector<std::meta::info> svc;
+  auto take = [&](auto root) {
+    if constexpr (std::same_as<decltype(root), std::meta::info>) {
+      if (root != ^^:: && std::meta::is_namespace(root))
+        collect_services(root, svc);
+      else if (std::meta::is_type(root) && std::meta::is_class_type(root) && !service_name_of(root).empty())
+        svc.push_back(root);
+    }
+  };
+  (take(Roots), ...);
+  std::vector<std::meta::info> work = scan_all<Roots...>().modules;
+  work.insert(work.end(), svc.begin(), svc.end());
+  for (std::size_t i = 0; i < work.size(); ++i)  // grows: a pulled-in service's own dependencies too
+    for (auto p : params_of(work[i])) {
+      auto s = service_param(std::meta::type_of(p));
+      if ((s != ^^void) && std::ranges::find(work, s) == work.end()) {
+        work.push_back(s);
+        svc.push_back(s);
+      }
+    }
+  std::vector<std::meta::info> unique;
+  for (auto s : svc)
+    if (std::ranges::find(unique, s) == unique.end()) unique.push_back(s);
+  std::ranges::sort(unique, [](std::meta::info a, std::meta::info b) { return service_name_of(a) < service_name_of(b); });
+  auto modules = scan_all<Roots...>().modules;
+  for (std::size_t i = 0; i < unique.size(); ++i) {
+    auto n = service_name_of(unique[i]);
+    if (i > 0 && n == service_name_of(unique[i - 1])) {
+      f.error = "cbot::app: two services named '" + str(n) + "': " + qualified(unique[i - 1]) + " and " + qualified(unique[i]);
+      return f;
+    }
+    for (auto m : modules)
+      if (module_name_of(m) == n) {
+        f.error = "cbot::app: a module and a service are both named '" + str(n) + "': " + qualified(m) + " and " + qualified(unique[i]);
+        return f;
+      }
+  }
+  // dependencies first; a cycle is reported with its path
+  std::vector<int> state(unique.size(), 0);
+  std::vector<std::size_t> path;
+  auto visit = [&](this auto& self, std::size_t i) -> void {
+    if (!f.error.empty() || state[i] == 2) return;
+    if (state[i] == 1) {
+      f.error = "services depend on each other in a cycle:";
+      for (auto p : path) f.error += " " + str(service_name_of(unique[p])) + " ->";
+      f.error += " " + str(service_name_of(unique[i]));
+      return;
+    }
+    state[i] = 1;
+    path.push_back(i);
+    for (auto p : params_of(unique[i])) {
+      auto s = service_param(std::meta::type_of(p));
+      for (std::size_t j = 0; j < unique.size(); ++j)
+        if (unique[j] == s) self(j);
+    }
+    path.pop_back();
+    state[i] = 2;
+    f.services.push_back(unique[i]);
+  };
+  for (std::size_t i = 0; i < unique.size(); ++i) visit(i);
+  return f;
+}
+
+}  // namespace cbot::modules::detail
+
+export namespace cbot::modules {
+
+// The app's services, dependencies first.
+template <auto... Roots>
+consteval std::span<const std::meta::info> scan_services() {
+  return std::define_static_array(detail::services_all<Roots...>().services);
+}
+
+// The first problem of the app's services: names, a cycle, then the rules of each ("" = none).
+template <auto... Roots>
+consteval std::string_view services_error() {
+  constexpr auto e = std::define_static_string(detail::services_all<Roots...>().error);
+  if (!std::string_view(e).empty()) return e;
+  template for (constexpr auto s : scan_services<Roots...>()) {
+    constexpr auto r = service_error<typename[:s:]>();
+    if (!r.empty()) return r;
+  }
+  return "";
+}
+
+}  // namespace cbot::modules

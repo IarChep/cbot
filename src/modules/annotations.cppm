@@ -25,6 +25,17 @@ struct priority {
 struct disabled_t {};
 inline constexpr disabled_t disabled{};
 
+// [[=cbot::service("mailer")]] on a class: a service (spec G.1) — background work in task<> run() and
+// methods the modules call; made before the modules, stopped after them; no handlers. One per shard,
+// or with [[=cbot::single]] one on shard 0 that the modules reach through cbot::remote<S>&. Its name:
+// 1..32 characters of [a-z0-9_], unique among the app's modules and services.
+struct service_t {
+  const char* name;
+};
+consteval service_t service(std::string_view name) { return {std::define_static_string(name)}; }
+struct single_t {};
+inline constexpr single_t single{};
+
 // [[=cbot::guard<&fn>{}]] on a handler or a module: the handler runs only if fn says so. fn is a
 // free function bool(const context&) / task<bool>(context&), or a method of the module.
 template <auto F>
