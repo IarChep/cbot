@@ -13,6 +13,8 @@ import cbot.storage.providers.sqlite;
 import cbot.bot.context;
 import cbot.bot.router;
 import cbot.testing.bot;
+import cbot.testing.harness;
+import cbot.modules;
 import cbot.testing;
 
 using namespace cbot;
@@ -712,46 +714,63 @@ task<void> batch_suite(std::string url) {
 }
 
 // ask() inside update (storage spec 7.2), through a bot
+namespace ask_mod {
+std::string g_what;
+bool g_asked = false;
+struct [[=cbot::module("rename")]] ren {
+  [[=cbot::on::command("rename")]] task<> rename(context& c);
+  [[=cbot::on::error(cbot::everywhere)]] task<> failed(context& c, std::exception_ptr e);
+};
+task<> ren::rename(context& c) {
+  auto& users = c.manager<ents::user>();
+  (void)co_await users.insert(ents::user{1, "A", 0});
+  co_await users.update(1, [&c](ents::user& u) -> task<void> {
+    g_asked = true;
+    u.name = co_await c.ask("New name?");
+  });
+}
+task<> ren::failed(context&, std::exception_ptr e) {
+  try {
+    std::rethrow_exception(e);
+  } catch (const std::logic_error& x) {
+    g_what = x.what();
+  } catch (...) {
+  }
+  co_return;
+}
+}  // namespace ask_mod
+
 void ask_inside_update() {
-  testing::fake_bot bot({.threads = 1});
-  manager<ents::user> m(bot.storage());
-  bot.run(m.insert(ents::user{1, "A", 0}));
-  std::string what;
-  bot.routes().command("rename", [&m](context& c) -> task<> {
-    co_await m.update(1, [&c](ents::user& u) -> task<void> { u.name = co_await c.ask("New name?"); });
-  });
-  bot.routes().on_error([&what](context&, std::exception_ptr e) -> task<> {
-    try {
-      std::rethrow_exception(e);
-    } catch (const std::logic_error& x) {
-      what = x.what();
-    } catch (...) {
-    }
-    co_return;
-  });
-  auto out = bot.text("/rename");
-  expect(what.contains("manager's update") && std::ranges::none_of(out, [](auto& s) { return s.json.contains("New name?"); }),
-         "ask() inside update: std::logic_error, nothing asked: " + what);
+  testing::harness<^^ask_mod> t({.threads = 1});
+  auto& out = t.user(1).send("/rename");
+  expect(ask_mod::g_what.contains("manager's update") && std::ranges::none_of(out, [](auto& s) { return s.json.contains("New name?"); }),
+         "ask() inside update: std::logic_error, nothing asked: " + ask_mod::g_what);
 }
 
 // ---- the per-shard set, c.manager<T>() (task 6) ----
+namespace pts_mod {
+struct [[=cbot::module("pts")]] pts {
+  [[=cbot::on::command("pts")]] task<> go(context& c);
+};
+task<> pts::go(context& c) {
+  auto& users = c.manager<ents::user>();
+  ents::user fresh{c.user().id, "u", 0};
+  (void)co_await users.insert(fresh);
+  co_await users.update(c.user().id, [](ents::user& u) { ++u.points; });
+  auto u = co_await users.get(c.user().id);
+  co_await c.reply(std::format("points {}", u->points));
+}
+}  // namespace pts_mod
+
 void wiring_tests() {
-  testing::fake_bot bot;  // CBOT_TEST_THREADS shards (the _n4 twin: 4)
-  bot.routes().command("pts", [](context& c) -> task<> {
-    auto& users = c.manager<ents::user>();
-    ents::user fresh{c.user().id, "u", 0};
-    (void)co_await users.insert(fresh);
-    co_await users.update(c.user().id, [](ents::user& u) { ++u.points; });
-    auto u = co_await users.get(c.user().id);
-    co_await c.reply(std::format("points {}", u->points));
-  });
+  testing::harness<^^pts_mod> t;  // CBOT_TEST_THREADS shards (the _n4 twin: 4)
   bool all = true;
   for (std::int64_t id = 1; id <= 8; ++id) {
-    bot.text("/pts", id, id);
-    auto out = bot.text("/pts", id, id);
+    t.user(id).send("/pts");
+    auto& out = t.user(id).send("/pts");
     all = all && !out.empty() && out.back().json.contains("points 2");
   }
-  expect(all, std::format("c.manager<T>() in handlers, {} shard(s): each user's own entity", bot.threads()));
+  expect(all, std::format("c.manager<T>() in handlers, {} shard(s): each user's own entity", t.bot().threads()));
 }
 
 // ---- owner shards (task 7): 4 real shards over one memory store ----

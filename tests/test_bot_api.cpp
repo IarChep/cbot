@@ -4,7 +4,9 @@ import cbot.core;
 import cbot.json;
 import cbot.tg.api;
 import cbot.bot.router;
+import cbot.modules;
 import cbot.testing.bot;
+import cbot.testing.harness;
 import cbot.testing;
 
 using namespace cbot;
@@ -26,13 +28,45 @@ const testing::sent* find(const std::vector<testing::sent>& out, std::string_vie
   return it == out.end() ? nullptr : &*it;
 }
 
+// The handlers the context checks run in: /t and an inline query do what g_body says; any callback is
+// answered "ok".
+namespace api_mod {
+std::function<task<>(context&)> g_body;
+struct [[=cbot::module("api")]] api {
+  [[=cbot::on::command("t")]] task<> t(context& c) { return g_body(c); }
+  [[=cbot::on::inline_query]] task<> q(context& c) { return g_body(c); }
+  [[=cbot::on::update(&tg::update::callback_query)]] task<> cb(context& c);
+};
+task<> api::cb(context& c) { co_await c.answer("ok"); }
+}  // namespace api_mod
+
+// Middleware order and short-circuit: two everywhere middlewares by priority around a text handler.
+namespace mw_mod {
+std::vector<std::string> g_trace;
+bool g_stop = false;
+struct [[=cbot::module("mw_a"), =cbot::priority(1)]] a {
+  [[=cbot::on::middleware(cbot::everywhere)]] task<> around(context& c, next n);
+};
+struct [[=cbot::module("mw_b")]] b {
+  [[=cbot::on::middleware(cbot::everywhere)]] task<> around(context& c, next n);
+  [[=cbot::on::text]] void h(context&) { g_trace.push_back("h"); }
+};
+task<> a::around(context&, next n) {
+  g_trace.push_back("a>");
+  co_await n();
+  g_trace.push_back("<a");
+}
+task<> b::around(context&, next n) {
+  g_trace.push_back("b>");
+  if (!g_stop) co_await n();
+}
+}  // namespace mw_mod
+
 int main() {
   {
-  testing::fake_bot bot;
-  auto& r = bot.routes();
-  std::function<task<>(context&)> body;  // what the next /t does
-  r.command("t", [&](context& c) -> task<> { co_await body(c); });
-  r.on_inline([&](context& c) -> task<> { co_await body(c); });
+  testing::harness<^^api_mod> t;
+  auto& bot = t.bot();
+  auto& body = api_mod::g_body;  // what the next /t does
 
   auto run = [&](std::function<task<>(context&)> f, std::string text = "/t") {
     body = std::move(f);
@@ -131,7 +165,6 @@ int main() {
   expect(data.size() <= 64, "encode_button: fits callback_data");
   expect(decode_button<vote>(data).value->delta == -1, "decode_button roundtrip");
   expect(decode_button<other_cb>(data).status == button_status::invalid, "decode_button: other type rejected");
-  r.on_callback([](context& c) -> task<> { co_await c.answer("ok"); });
   out = bot.press("x");
   expect(out.size() == 1 && out[0].json.contains(R"("text":"ok")"), "explicit answer() not doubled");
 
@@ -139,19 +172,10 @@ int main() {
 
   // middleware order and short-circuit
   {
-    testing::fake_bot b2;
-    std::vector<std::string> trace;
-    bool stop = false;
-    b2.routes().use([&](context&, next n) -> task<> {
-      trace.push_back("a>");
-      co_await n();
-      trace.push_back("<a");
-    });
-    b2.routes().use([&](context&, next n) -> task<> {
-      trace.push_back("b>");
-      if (!stop) co_await n();
-    });
-    b2.routes().on_text([&](context&) { trace.push_back("h"); });
+    testing::harness<^^mw_mod> t2({.threads = 1});
+    auto& b2 = t2.bot();
+    auto& trace = mw_mod::g_trace;
+    auto& stop = mw_mod::g_stop;
     b2.text("x");
     expect(trace == std::vector<std::string>{"a>", "b>", "h", "<a"}, "middleware order");
     trace.clear();
