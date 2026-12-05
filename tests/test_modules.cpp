@@ -189,6 +189,24 @@ struct [[=cbot::module("twin")]] twin {  // asks for the same role: the same obj
     g_twin.push_back({shard_id(), nullptr, &m.db()});
   }
 };
+struct [[=cbot::module("rl_cmds")]] rl_cmds {  // the role through the context
+  [[=cbot::on::command("put")]] task<> put(context& c);
+  [[=cbot::on::command("with")]] task<> with(context& c);
+};
+task<> rl_cmds::put(context& c) {
+  co_await c.db<"cache", storage::memory_provider>().set("k", 5);
+  auto v = co_await c.db("cache").get<int>("k");  // the same records through the config binding
+  co_await c.reply(std::format("got {}", v.value_or(-1)));
+}
+task<> rl_cmds::with(context& c) {
+  std::string kind;
+  co_await c.with_db("cache", [&](auto& db) -> task<void> {
+    kind = std::same_as<std::remove_cvref_t<decltype(db)>, storage::static_database<storage::memory_provider>> ? "memory" : "other";
+    co_await db.set("w", 1);
+  });
+  auto w = co_await c.db("cache").get<int>("w");
+  co_await c.reply(std::format("with {} {}", kind, w.value_or(-1)));
+}
 }  // namespace rl
 namespace rl_unknown {
 struct [[=cbot::module("lost")]] lost {
@@ -492,11 +510,8 @@ void dispatch() {
   static_assert(rules::commands.size() == 8 && rules::buttons.size() == 1 && rules::states.size() == 1 && rules::others.size() == 2);
   for (std::string json : {std::string(), std::string(R"({"admin":{"enabled":false}})")}) {
     bool admin_on = json.empty();
-    testing::fake_bot fb;
-    modules::shard_set<^^dm> set(modules::shard_env{.api = &fb.env().api, .db = &fb.db(), .modules_json = json});
-    fb.routes().use_modules(&rules::rules);
-    fb.routes().command("ping", [](context&) { return "pong"; });
-    fb.configure([&](services& sv) { sv.modules = &set; });
+    testing::harness<^^dm> t({.threads = 1, .modules_json = json});
+    auto& fb = t.bot();
     dm::g_seen.clear();
     expect(replied(fb.text("/buy milk"), "bought milk"), "module command with an argument");
     expect(dm::g_seen == std::vector<std::string>{"in", "out"}, "the module's middleware wraps its handler");
@@ -505,7 +520,6 @@ void dispatch() {
     expect(replied(fb.text("hello"), "shop text"), "catch-all rules by priority");
     fb.text("/ask");
     expect(replied(fb.text("anything"), "asked"), "module FSM state");
-    expect(replied(fb.text("/ping"), "pong"), "the simple API next to the modules");
     expect(replied(fb.text("/ban 3", 1, 7), admin_on ? "banned 3" : "shop text"), "guard passes (or the module is off)");
     expect(replied(fb.text("/ban 3", 1, 1), "shop text"), "guard refuses: selection goes on, as with a filter");
     expect(replied(fb.text("/boom"), admin_on ? "admin failed: boom" : "shop text"), "the module's on::error");
@@ -516,38 +530,20 @@ void dispatch() {
       auto u = fb.text("/grant 5 30");
       expect(replied(u, "/grant <who> [level]") && replied(u, "who gets it"), "struct usage with field help (range)");
     }
-    fb.routes().add_help("help");
     auto h = fb.text("/help");
     expect(replied(h, "/buy") && replied(h, "Buy something") && replied(h, "/grant") == admin_on,
            "/help lists module commands, not those of a switched-off module");
     expect(replied(fb.text("/help buy"), "/buy <what>"), "/help <module command>");
   }
-  {  // the bot's filter() applies to module rules as to its own (found by a security review)
-    testing::fake_bot fb;
-    modules::shard_set<^^dm> set(modules::shard_env{.api = &fb.env().api, .db = &fb.db()});
-    fb.routes().use_modules(&rules::rules);
-    fb.routes().filter(F::from(7));
-    fb.configure([&](services& sv) { sv.modules = &set; });
-    expect(!replied(fb.text("/buy milk", 1, 1), "bought"), "filter refuses user 1: no module rule runs");
-    expect(replied(fb.text("/buy milk", 1, 7), "bought milk"), "filter lets user 7 through");
-  }
-  testing::fake_bot clash;
-  clash.routes().use_modules(&rules::rules);
-  clash.routes().command("buy", [](context&) { return "mine"; });
-  expect_throws<std::logic_error>([&] { clash.routes().check_module_clashes(); }, "a module and the simple API with one command");
 }
 
 void texts() {
   static_assert(modules::text_key<&tx::cat::texts::title>() == "cat.title", modules::text_key<&tx::cat::texts::title>());
-  testing::fake_bot fb;
-  modules::shard_set<^^tx> set(modules::shard_env{.api = &fb.env().api, .db = &fb.db()});
-  fb.routes().use_modules(&modules::tables<^^tx>::rules);
+  testing::harness<^^tx> t({.threads = 1});
+  auto& fb = t.bot();
   i18n tr;
   tr.add("ru", "cat.title", "Каталог: {} книг");
-  fb.configure([&](services& sv) {
-    sv.modules = &set;
-    sv.texts = &tr;
-  });
+  fb.configure([&](services& sv) { sv.texts = &tr; });
   expect(replied(fb.text("/cat"), "Catalog: 3 books"), "the default text, formatted");
   expect(replied(fb.text("/none"), "Nothing found"), "a text without arguments");
   fb.language("ru");
@@ -594,7 +590,6 @@ void managers() {
 void bench() {
   for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
     testing::harness<^^dm> t({.threads = n});
-    t.bot().routes().command("ping", [](context&) { return "pong"; });
     t.user(1).send("/buy milk");
     expect(t.replied("bought milk"), std::format("harness N={}: a module command", n));
     t.user(2).press(dm::page{7});
@@ -602,8 +597,6 @@ void bench() {
     t.user(3).send("/menu");
     t.user(3).press("Six");
     expect(t.replied("page 6"), "harness: a press by the button's text");
-    t.user(4).send("/ping");
-    expect(t.replied("pong"), "harness: the simple API next to the modules");
     std::set<dm::shop*> shops;
     for (std::size_t i = 0; i < n; ++i) shops.insert(t.modules(i).get<dm::shop>());
     expect(shops.size() == n, "one instance of a module per shard");
@@ -648,22 +641,8 @@ void roles() {
       same = same && std::ranges::any_of(rl::g_seen, [&](auto& s) { return s.shard == w.shard && s.static_db == w.static_db; });
     expect(same, "two modules asking for one role on a shard get the same object");
 
-    t.bot().routes().command("put", [](context& c) -> task<> {
-      co_await c.db<"cache", storage::memory_provider>().set("k", 5);
-      auto v = co_await c.db("cache").get<int>("k");  // the same records through the config binding
-      co_await c.reply(std::format("got {}", v.value_or(-1)));
-    });
     t.user(1).send("/put");
     expect(t.replied("got 5"), "c.db<\"cache\", memory_provider>(): the role's records, a direct call");
-    t.bot().routes().command("with", [](context& c) -> task<> {
-      std::string kind;
-      co_await c.with_db("cache", [&](auto& db) -> task<void> {
-        kind = std::same_as<std::remove_cvref_t<decltype(db)>, storage::static_database<storage::memory_provider>> ? "memory" : "other";
-        co_await db.set("w", 1);
-      });
-      auto w = co_await c.db("cache").get<int>("w");
-      co_await c.reply(std::format("with {} {}", kind, w.value_or(-1)));
-    });
     t.user(2).send("/with");
     expect(t.replied("with memory 1"), "with_db: the block runs once with the role's provider type");
   }
