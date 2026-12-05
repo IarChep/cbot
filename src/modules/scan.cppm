@@ -304,9 +304,15 @@ consteval void collect_services(std::meta::info ns, std::vector<std::meta::info>
   }
 }
 
-// The service a constructor parameter names (S& or cbot::remote<S>&), or ^^void.
+// The service a constructor parameter names (S& or cbot::remote<S>&), or ^^void. cbot::remote lives
+// in cbot.modules.inject (it needs the shard set): known here by its name.
 consteval std::meta::info service_param(std::meta::info param_type) {
   auto t = plain(std::meta::remove_reference(param_type));
+  if (std::meta::has_template_arguments(t)) {
+    auto tm = std::meta::template_of(t);
+    if (std::meta::identifier_of(tm) == "remote" && std::meta::parent_of(tm) == ^^cbot)
+      t = plain(std::meta::template_arguments_of(t)[0]);
+  }
   return service_name_of(t).empty() ? ^^void : t;
 }
 

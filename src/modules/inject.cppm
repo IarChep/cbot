@@ -94,6 +94,67 @@ inline S& service() {
                                 modules::service_name_of(^^S), std::meta::display_string_of(^^S)));
 }
 
+namespace modules::detail {
+// A method of S as a value that crosses shards: a member pointer is the same on every thread of the
+// program (probe lib/tools/probes/phase4e/method_ref.cpp).
+template <class S, class M>
+struct [[=cbot::shard_safe{}]] method_ref {
+  M m;
+};
+template <class T>
+struct unwrap_task {
+  using type = T;
+};
+template <class T>
+struct unwrap_task<task<T>> {
+  using type = T;
+};
+}  // namespace modules::detail
+
+// The way to a [[=cbot::single]] service, which lives on shard 0 only (spec G.1): a module takes
+// cbot::remote<S>& (or makes cbot::remote<S>{} anywhere) and calls
+//   int n = co_await visits.call(&visits_service::hit, user_id);
+// The method runs on shard 0 in its loop, one call after another like any code there; arguments and
+// the result are moved across (shard_transferable, checked at compile time as for on_shard). On
+// shard 0 the call is direct. cbot::error if S is gone (the bot stopping).
+template <class S>
+class remote {
+ public:
+  using service_type = S;
+
+  template <class M, class... A>
+    requires std::is_member_function_pointer_v<M> && std::invocable<M, S&, A...>
+  task<typename modules::detail::unwrap_task<std::invoke_result_t<M, S&, A...>>::type> call(M m, A... args) {
+    using R = typename modules::detail::unwrap_task<std::invoke_result_t<M, S&, A...>>::type;
+    modules::detail::method_ref<S, M> ref{m};
+    co_return co_await on_shard(
+        0, [](modules::detail::method_ref<S, M> r, A... a) { return on_owner<R>(r, std::move(a)...); }, ref, std::move(args)...);
+  }
+
+ private:
+  template <class R, class M, class... A>
+  static task<R> on_owner(modules::detail::method_ref<S, M> r, A... a) {
+    auto* s = modules::detail::t_service<S>;
+    if (!s) throw cbot::error(std::format("service '{}' is stopped (or not made on shard 0)", modules::service_name_of(^^S)));
+    using out = std::invoke_result_t<M, S&, A...>;
+    if constexpr (!std::same_as<out, R>)  // task<R>
+      co_return co_await (s->*r.m)(std::move(a)...);
+    else if constexpr (std::is_void_v<R>)
+      (s->*r.m)(std::move(a)...);
+    else
+      co_return (s->*r.m)(std::move(a)...);
+  }
+};
+
+namespace modules::detail {
+template <class T>
+inline constexpr bool is_remote = false;
+template <class S>
+inline constexpr bool is_remote<remote<S>> = true;
+template <class S>
+inline remote<S> remote_v{};  // stateless: one for every module that takes remote<S>&
+}  // namespace modules::detail
+
 }  // namespace cbot
 
 namespace cbot::modules::detail {
@@ -321,7 +382,12 @@ class shard_set {
     if constexpr (d.has_value()) {
       return *std::get<*d>(mods_);
     } else if constexpr (sv.has_value()) {
+      static_assert(!is_single_service(^^T), "a [[=cbot::single]] service lives on shard 0 only: take cbot::remote<S>& instead of S&");
       return *std::get<*sv>(svcs_).v;  // made before whoever asks (services first, dependencies first)
+    } else if constexpr (detail::is_remote<T>) {
+      static_assert(is_single_service(^^typename T::service_type),
+                    "cbot::remote<S>& is for a [[=cbot::single]] service: S has one instance per shard, take S&");
+      return detail::remote_v<typename T::service_type>;
     } else if constexpr (std::same_as<T, tg::api>) {
       return *env_.api;
     } else if constexpr (std::same_as<T, storage::database>) {
@@ -415,6 +481,8 @@ class shard_set {
 
   template <class S>
   void make_service() {
+    if constexpr (is_single_service(^^S))
+      if (env_.shard != 0) return;  // one, on shard 0; the others reach it through remote<S>
     constexpr auto c = detail::ctor_of(^^S);
     if constexpr (c == ^^void)
       std::get<svc_index_of<S>>(svcs_).v.emplace();

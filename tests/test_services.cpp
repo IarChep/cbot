@@ -145,8 +145,77 @@ void lifecycle() {
   static_assert(same(modules::found_report<^^life>(), "found 1 module(s): ctr; 1 service(s): counter; 0 entit(ies)"));
 }
 
+// ---- task 4: a single service and remote<S> ----
+namespace one {
+std::atomic<int> g_made{0}, g_off_shard0{0};
+struct [[=cbot::service("visits"), =cbot::single]] visits {
+  int n = 0;
+  visits() { g_made.fetch_add(1); }
+  int hit() {
+    if (shard_id() != 0) g_off_shard0.fetch_add(1);
+    return ++n;
+  }
+  task<int> total_later();
+  std::size_t echo(std::string s) { return s.size(); }
+  void reset() { n = 0; }
+};
+task<int> visits::total_later() {
+  co_await yield();
+  co_return n;
+}
+struct [[=cbot::module("vmod")]] vmod {
+  remote<visits>& v;
+  explicit vmod(remote<visits>& r) : v(r) {}
+  [[=cbot::on::command("hit")]] task<std::string> hit(context&);
+};
+task<std::string> vmod::hit(context&) {
+  int n = co_await v.call(&visits::hit);
+  co_return std::format("hit {}", n);
+}
+task<void> hit_many(int times) {
+  remote<visits> r;
+  for (int i = 0; i < times; ++i) (void)co_await r.call(&visits::hit);
+}
+}  // namespace one
+
+void single_service() {
+  for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
+    one::g_made = 0;
+    one::g_off_shard0 = 0;
+    testing::harness<^^one> t({.threads = n});
+    expect(one::g_made.load() == 1, std::format("N={}: a single service is made once, on shard 0", n));
+    expect(t.user(7).send("/hit").size() > 0 && t.replied("hit 1"), std::format("N={}: a module calls it through remote<S>&", n));
+    t.bot().on_each_shard([](std::size_t, services&) -> task<void> { return one::hit_many(250); });
+    int total = -1, later = -1;
+    std::size_t echoed = 0;
+    t.bot().on_each_shard([&](std::size_t i, services&) -> task<void> {
+      if (i == 0) {
+        total = cbot::service<one::visits>().n;
+        later = co_await remote<one::visits>{}.call(&one::visits::total_later);
+        echoed = co_await remote<one::visits>{}.call(&one::visits::echo, std::string("abc"));
+      }
+    });
+    expect(total == 1 + int(n) * 250 && later == total, std::format("N={}: {} concurrent calls from every shard, exact ({})", n, n * 250, total));
+    expect(one::g_off_shard0.load() == 0, std::format("N={}: the single service's methods ran on shard 0 only", n));
+    expect(echoed == 3, "remote<S>::call with a std::string argument and a task<R> method");
+  }
+  // no single service anywhere (a bot without it, or stopping): the caller gets cbot::error
+  testing::fake_bot fb({.threads = 2});
+  std::string what;
+  fb.on_each_shard([&](std::size_t i, services&) -> task<void> {
+    if (i != 1) co_return;
+    try {
+      (void)co_await remote<one::visits>{}.call(&one::visits::hit);
+    } catch (const cbot::error& e) {
+      what = e.what();
+    }
+  });
+  expect(what.contains("is stopped"), "remote<S>::call when S is gone: cbot::error ('" + what + "')");
+}
+
 int main() {
   expect(true, "task 2: the scan and the rules are static_asserts and compile_fail tests");
   lifecycle();
+  single_service();
   return finish();
 }

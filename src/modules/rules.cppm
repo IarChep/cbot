@@ -266,11 +266,12 @@ concept valid_module = rules_error<M>().empty();
 
 // The name of a service class ("" if it is not marked [[=cbot::service("name")]]).
 consteval std::string_view service_name_of(std::meta::info cls) {
+  cls = std::meta::dealias(cls);  // an alias (remote<S>::service_type) has no annotations of its own
   auto a = std::meta::annotations_of_with_type(cls, ^^cbot::service_t);
   return a.empty() ? std::string_view() : std::string_view(std::meta::extract<cbot::service_t>(a[0]).name);
 }
 consteval bool is_single_service(std::meta::info cls) {
-  return !std::meta::annotations_of_with_type(cls, ^^cbot::single_t).empty();
+  return !std::meta::annotations_of_with_type(std::meta::dealias(cls), ^^cbot::single_t).empty();
 }
 
 template <class S>

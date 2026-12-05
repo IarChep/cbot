@@ -31,8 +31,8 @@ if(CBOT_COUNT_FRAMES)
 endif()
 
 # GCC 16 + -fsanitize=thread warns -Wuninitialized inside the compiler-generated contract handler
-# (`<built-in>: __tu_has_violation`, no user code) in this file only: kept as a warning, not an error.
-set_source_files_properties(src/testing/fake_bot.cpp PROPERTIES COMPILE_OPTIONS -Wno-error=uninitialized)
+# (`<built-in>: __tu_has_violation`, no user code) in these files only: kept as a warning, not an error.
+set_source_files_properties(src/testing/fake_bot.cpp tests/test_services.cpp PROPERTIES COMPILE_OPTIONS -Wno-error=uninitialized)
 
 cbot_add(cbot_lib
   MODULES src/core/error.cppm
@@ -290,6 +290,8 @@ if(CBOT_BUILD_TESTS)
   cbot_compile_fail(service_run_token EXPECT "run\\(\\) takes no parameters")
   cbot_compile_fail(service_name_clash EXPECT "a module and a service are both named 'x'")
   cbot_compile_fail(service_and_module EXPECT "either a module or a service")
+  cbot_compile_fail(service_single_ref EXPECT "take cbot::remote<S>& instead of S&")
+  cbot_compile_fail(service_remote_view EXPECT "not shard_transferable")
   cbot_compile_fail(manager_query_count EXPECT "SQL has 1 placeholder\\(s\\), 0 argument\\(s\\) given")
   cbot_compile_fail(text_args EXPECT "invalid_arg_id_in_format_string")
   add_subdirectory(bench)
