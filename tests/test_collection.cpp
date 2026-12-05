@@ -88,6 +88,23 @@ task<void> suite() {
          "scan: an integer key, every row in key order, its key field and version");
   for (std::int64_t k : {12, 3}) (void)co_await people.remove(k);
 
+  // get_many: in the order asked, absent keys empty; a SQL table in chunks of 256
+  for (std::int64_t k = 1; k <= 300; ++k) (void)co_await people.put(k, person{.id = k, .name = std::format("g{}", k)});
+  std::vector<std::int64_t> few{5, 404, 3};
+  auto got_few = co_await people.get_many(few);
+  expect(got_few.size() == 3 && got_few[0] && got_few[0]->value.id == 5 && got_few[0]->value.name == "g5" && got_few[0]->version > 0 && !got_few[1] && got_few[2] &&
+             got_few[2]->value.id == 3,
+         "get_many: values in the order of the keys, an absent key empty, with versions");
+  std::vector<std::int64_t> many;
+  for (std::int64_t k = 301; k >= 2; --k) many.push_back(k);  // 300 keys, 301 absent
+  auto all_got = co_await people.get_many(many);
+  bool in_order = all_got.size() == 300 && !all_got[0];
+  for (std::size_t i = 1; i < all_got.size() && in_order; ++i) in_order = all_got[i] && all_got[i]->value.id == many[i];
+  expect(in_order, "get_many: 300 keys (two chunks) in order");
+  auto same = co_await people.get_many(std::vector<std::int64_t>{7, 7});
+  expect(same.size() == 2 && same[0] && same[1] && same[1]->value.name == "g7", "get_many: a key asked twice fills both slots");
+  for (std::int64_t k = 1; k <= 300; ++k) (void)co_await people.remove(k);
+
   // the config renames the table
   auto& renamed = *co_await cols.open<std::int64_t, person>("renamed");
   (void)co_await renamed.put(7, person{.id = 7, .name = "R"});
@@ -101,6 +118,9 @@ task<void> suite() {
   expect(co_await count(sq, "SELECT count(*) FROM cbot_prefs") == 1, "json: table cbot_<name> by default");
   auto& cached = *co_await cols.open<std::string, prefs>("cached");
   (void)co_await cached.put("u1", prefs{"en", {}});
+  auto cached_many = co_await cached.get_many(std::vector<std::string>{"nope", "u1"});
+  expect(cached_many.size() == 2 && !cached_many[0] && cached_many[1] && cached_many[1]->value.lang == "en" && cached_many[1]->version > 0,
+         "get_many: records (memory) in order, with versions");
   auto in_cache = co_await cached.get("u1");
   auto in_sql = co_await p.get("u1");
   expect(in_cache->lang == "en" && in_sql->lang == "ru", "config: a collection in another role");

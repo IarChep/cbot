@@ -570,7 +570,13 @@ class manager final : public detail::manager_base {
   }
   task<entry*> read_into_cache(key_type k) {
     entry fresh;
-    if constexpr (policy.versioned) {
+    if (col_->reads_in_batches()) {  // a SQL table: the misses of one loop turn are one statement
+      auto r = co_await batched_read(k);
+      if (!r) co_return nullptr;
+      fresh.value = std::move(r->value);
+      fresh.db_version = r->version;
+      fresh.version_known = policy.versioned;
+    } else if constexpr (policy.versioned) {
       auto r = co_await col_->get_versioned(k);
       if (!r) co_return nullptr;
       fresh.value = std::move(r->value);
@@ -585,6 +591,51 @@ class manager final : public detail::manager_base {
     fresh.loaded = now();
     co_return &cache_.insert(k, std::move(fresh));
   }
+  // Batched loads (DataLoader): the first miss of a loop turn opens a batch and starts its read,
+  // which yields once so that the misses of the same turn join it, then reads them all with one
+  // get_many; each caller takes its slot. A failed read fails every caller of the batch.
+  struct batch {
+    std::vector<key_type> keys;
+    std::vector<std::optional<storage::versioned_value<T>>> got;
+    std::exception_ptr error;
+    event done;
+    bool finished = false;
+  };
+  // Wakes the batch's callers however its read ends (a stop at close() included).
+  struct batch_end {
+    manager& self;
+    std::shared_ptr<batch> b;
+    ~batch_end() {
+      if (self.batch_ == b) self.batch_.reset();
+      if (!b->finished && !b->error)
+        b->error = std::make_exception_ptr(storage_error(storage_errc::unavailable, std::format("manager '{}': closing", policy.name)));
+      b->done.set();
+    }
+  };
+  task<std::optional<storage::versioned_value<T>>> batched_read(key_type k) {
+    if (!batch_) {
+      batch_ = std::make_shared<batch>();
+      tasks_.spawn(run_batch(batch_));
+    }
+    auto b = batch_;
+    auto slot = b->keys.size();
+    b->keys.push_back(std::move(k));
+    co_await b->done.wait();
+    if (b->error) std::rethrow_exception(b->error);
+    co_return std::move(b->got[slot]);
+  }
+  task<void> run_batch(std::shared_ptr<batch> b) {
+    batch_end end{*this, b};
+    co_await yield();  // the rest of this turn's misses join
+    if (batch_ == b) batch_.reset();  // later misses open the next batch
+    try {
+      b->got = co_await col_->get_many(std::span<const key_type>(b->keys));
+      b->finished = true;
+    } catch (...) {
+      b->error = std::current_exception();
+    }
+  }
+
   task<std::optional<T>> load_copy(key_type k) {
     auto* e = co_await load(k);
     if (!e) co_return std::nullopt;
@@ -653,6 +704,7 @@ class manager final : public detail::manager_base {
   std::unordered_map<std::uint64_t, lease_state> leases_;  // after turns_: a lease's turn_hold uses it
   std::uint64_t next_lease_ = 1;
   std::unordered_set<key_type> dirty_;  // write_behind
+  std::shared_ptr<batch> batch_;        // the loop turn's batch of misses, while it takes keys
   scope tasks_{scope::errors::log};     // the flush loop; joined by close()
 };
 

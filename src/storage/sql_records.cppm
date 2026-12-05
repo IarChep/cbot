@@ -27,6 +27,7 @@ struct table_statements {
   std::size_t values = 1;      // value columns
   bool text_key = true;        // scan needs a text key
   std::string create_table, get, put, create, replace, remove, remove_version, add, scan, purge;
+  std::string get_many;  // "SELECT ... WHERE <live> AND key IN (": the caller adds "?, ?, ...)"
   std::string read_version, read_value, lock_value;  // without RETURNING: inside a transaction
   int scan_prefix_args = 1;  // how often scan binds the prefix
   int create_now_args = 1;   // how often create binds `now`
@@ -180,6 +181,28 @@ class sql_table {
     std::int64_t n = 0;
     std::from_chars(text.data(), text.data() + text.size(), n);
     co_return n;
+  }
+  // The live rows of these keys, each with its key cell (absent keys are missing), in chunks of
+  // get_many_chunk keys: a full chunk is one prepared statement, the last one is not kept.
+  static constexpr std::size_t get_many_chunk = 256;
+  task<std::vector<std::pair<sql_value, row>>> get_many(std::vector<sql_value> keys) {
+    std::vector<std::pair<sql_value, row>> out;
+    for (std::size_t at = 0; at < keys.size(); at += get_many_chunk) {
+      auto n = std::min(get_many_chunk, keys.size() - at);
+      std::string sql = st().get_many;
+      for (std::size_t i = 0; i < n; ++i) sql += i ? ", ?" : "?";
+      sql += ')';
+      std::vector<sql_value> params;
+      params.reserve(n + 1);
+      params.push_back(unix_ms_now());
+      for (std::size_t i = 0; i < n; ++i) params.push_back(std::move(keys[at + i]));
+      auto r = co_await e_->query(std::move(sql), std::move(params), n == get_many_chunk ? st().id + 8 : 0);
+      for (auto& rw : r.rows) {
+        auto key = std::move(rw[0]);
+        out.emplace_back(std::move(key), to_row(std::move(rw), 1));
+      }
+    }
+    co_return out;
   }
   // Rows whose text key starts with `prefix`, by key (an integer key: every row, its key as decimal text; collection::scan(prefix) needs a text key).
   task<std::vector<std::pair<std::string, row>>> scan(std::string prefix) {

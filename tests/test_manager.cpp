@@ -8,6 +8,8 @@ import cbot.manager;
 import cbot.storage.collection;
 import cbot.storage.roles;
 import cbot.storage.database;
+import cbot.storage;
+import cbot.storage.providers.sqlite;
 import cbot.bot.context;
 import cbot.bot.router;
 import cbot.testing.bot;
@@ -77,6 +79,10 @@ struct [[=cbot::entity("wbv"), =cbot::write_behind(std::chrono::milliseconds(50)
   [[=cbot::version]] std::uint64_t version = 0;
 };
 struct [[=cbot::entity("wbs"), =cbot::write_behind(std::chrono::hours(1))]] wb_scan {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
+struct [[=cbot::entity("bat")]] bat {
   [[=cbot::key]] std::int64_t id = 0;
   int v = 0;
 };
@@ -641,6 +647,70 @@ void read_shard_tests(std::string sqlite_url) {
   expect(bad == 0, std::format("for_each from {} shards: every shard's entities, each once ({} bad)", shards_n, bad.load()));
 }
 
+// ---- batched loads (task 10) ----
+// SQLite that counts the reads of table cbot_bat: single gets and batches (IN lists).
+struct counting_sqlite {
+  static constexpr storage::sql_dialect dialect = storage::sqlite_provider::dialect;
+  static inline std::atomic<int> gets{0}, batches{0};
+  struct connection {
+    storage::sqlite_connection c;
+    storage::op<storage::sql_result> exec(storage::statement_ref s, std::span<const storage::sql_value> params) {
+      if (s.text.starts_with("SELECT") && s.text.contains("cbot_bat")) (s.text.contains(" IN (") ? batches : gets).fetch_add(1);
+      return c.exec(s, params);
+    }
+    storage::op<void> reset() { return c.reset(); }
+  };
+  storage::sqlite_provider inner;
+  storage::op<connection> connect() { return wrap(inner.connect()); }
+  static task<connection> wrap(storage::op<storage::sqlite_connection> o) {
+    connection x{co_await std::move(o)};
+    co_return x;
+  }
+  static task<counting_sqlite> open(const storage::url& u) {
+    counting_sqlite p;
+    p.inner = co_await storage::sqlite_provider::open(u);
+    co_return p;
+  }
+};
+
+task<std::optional<ents::bat>> get_bat(manager<ents::bat>& m, std::int64_t k) { co_return co_await m.get(k); }
+task<void> get_bat_failing(manager<ents::bat>& m, std::int64_t k, int& failed) {
+  try {
+    (void)co_await m.get(k);
+  } catch (const storage_error&) {
+    ++failed;
+  }
+}
+
+task<void> batch_suite(std::string url) {
+  std::map<std::string, std::string> roles{{"default", url}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  auto* col = co_await st->cols().open<std::int64_t, ents::bat>("bat");
+  for (std::int64_t k = 1; k <= 32; ++k) (void)co_await col->put(k, ents::bat{k, int(k * 10)});
+  manager<ents::bat> m(*st);
+  co_await m.open();
+  counting_sqlite::gets = 0;
+  counting_sqlite::batches = 0;
+  std::vector<task<std::optional<ents::bat>>> reads;
+  for (std::int64_t k = 1; k <= 33; ++k) reads.push_back(get_bat(m, k));  // 33: absent
+  auto got = co_await when_all(std::move(reads));
+  bool each = got.size() == 33 && !got[32];
+  for (std::size_t i = 0; i < 32 && each; ++i) each = got[i] && got[i]->id == std::int64_t(i + 1) && got[i]->v == int(i + 1) * 10;
+  expect(each, "batched loads: 33 misses of one loop turn, each gets its own entity (or none)");
+  expect(counting_sqlite::batches == 1 && counting_sqlite::gets == 0,
+         std::format("batched loads: one statement for the turn ({} batch(es), {} single get(s))", counting_sqlite::batches.load(),
+                     counting_sqlite::gets.load()));
+  (void)co_await st->db().exec("DROP TABLE cbot_bat");
+  int failed = 0;
+  {
+    scope sc(scope::errors::log);
+    for (std::int64_t k = 40; k < 72; ++k) sc.spawn(get_bat_failing(m, k, failed));
+    co_await sc.join();
+  }
+  expect(failed == 32, std::format("batched loads: a failed batch fails each of its 32 callers ({} failed)", failed));
+  co_await m.close();
+}
+
 // ask() inside update (storage spec 7.2), through a bot
 void ask_inside_update() {
   testing::fake_bot bot({.threads = 1});
@@ -801,6 +871,7 @@ int main() {
   sieve_tests();
   storage::register_collection_impl<failing_users>("fusers");
   storage::register_collection_impl<counting_wb>("wb");
+  storage::register_provider<counting_sqlite>("csqlite");
   {
     event_loop loop;
     loop.run(local_suite("memory"));
@@ -809,6 +880,9 @@ int main() {
     auto file = std::filesystem::temp_directory_path() / std::format("cbot-pre-{}.db", std::random_device{}());
     loop.run(policy_suite("sqlite:" + file.string()));
     for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
+    auto bfile = std::filesystem::temp_directory_path() / std::format("cbot-batch-{}.db", std::random_device{}());
+    loop.run(batch_suite("csqlite:" + bfile.string()));
+    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(bfile.string() + ext);
     auto rfile = std::filesystem::temp_directory_path() / std::format("cbot-read-{}.db", std::random_device{}());
     loop.run(read_suite("sqlite:" + rfile.string()));
     for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(rfile.string() + ext);

@@ -315,6 +315,48 @@ class collection final : public collection_base {
     if (table_) return table_->remove(sql_key(k), expected);
     return impl_->remove(k, expected);
   }
+  // Many keys at once, each value with its version (0 when the implementation keeps none), in the
+  // order of `keys`; an absent key is an empty slot. A SQL table reads them with
+  // SELECT ... WHERE key IN (...) in chunks of 256; records read them concurrently.
+  task<std::vector<std::optional<versioned_value<T>>>> get_many(std::span<const K> keys) {
+    std::vector<std::optional<versioned_value<T>>> out(keys.size());
+    if (table_) {
+      if constexpr (row_type<T>) {
+        std::vector<sql_value> ks;
+        ks.reserve(keys.size());
+        for (auto& k : keys) ks.push_back(sql_key(k));
+        auto rows = co_await table_->get_many(std::move(ks));
+        std::multimap<sql_value, std::size_t> slots;  // a key asked twice gets the row in both slots
+        for (std::size_t i = 0; i < keys.size(); ++i) slots.emplace(sql_key(keys[i]), i);
+        for (auto& [key, r] : rows) {
+          auto [b, e] = slots.equal_range(key);
+          if (b == e) continue;
+          versioned_value<T> got;  // named: a braced temporary in a looping coroutine is an ICE in GCC 16
+          got.value = row_map::from<T>(r.values, keys[b->second], r.version);
+          got.version = r.version;
+          for (auto it = std::next(b); it != e; ++it) out[it->second] = got;
+          out[b->second] = std::move(got);
+        }
+      }
+    } else if (records_) {
+      std::vector<task<std::optional<versioned_value<T>>>> reads;
+      reads.reserve(keys.size());
+      for (auto& k : keys) reads.push_back(as_task(get_versioned(k)));
+      out = co_await when_all(std::move(reads));
+    } else {
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        auto v = co_await impl_->get(keys[i]);
+        if (!v) continue;
+        versioned_value<T> got;
+        got.value = std::move(*v);
+        out[i] = std::move(got);
+      }
+    }
+    co_return out;
+  }
+  // get_many is one statement per chunk (a SQL table), not one read per key.
+  bool reads_in_batches() const noexcept { return table_.has_value(); }
+
   // An integer collection: atomic add (absent counts as 0).
   op<std::int64_t> add(const K& k, std::int64_t delta)
     requires std::integral<T>
@@ -400,6 +442,10 @@ class collection final : public collection_base {
     auto r = co_await std::move(o);
     if (!r) co_return std::nullopt;
     co_return versioned_value<T>{parse_value(r->value, ""), r->version};
+  }
+  template <class R>
+  static task<R> as_task(op<R> o) {
+    co_return co_await std::move(o);
   }
   task<std::optional<T>> get_row(K k) {
     auto r = co_await table_->get(sql_key(k));
