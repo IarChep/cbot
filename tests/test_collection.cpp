@@ -84,8 +84,8 @@ task<void> suite() {
   expect(!(co_await people.get(1)), "columns: a removed row is gone");
   for (std::int64_t k : {12, 3}) (void)co_await people.put(k, person{.id = k, .name = std::format("p{}", k)});
   auto all_people = co_await people.scan();
-  expect(all_people.size() == 2 && all_people[0].first == 3 && all_people[1].second.name == "p12" && all_people[1].second.version > 0,
-         "scan: an integer key, every row in key order, its version");
+  expect(all_people.size() == 2 && all_people[0].first == 3 && all_people[0].second.id == 3 && all_people[1].second.name == "p12" && all_people[1].second.version > 0,
+         "scan: an integer key, every row in key order, its key field and version");
   for (std::int64_t k : {12, 3}) (void)co_await people.remove(k);
 
   // the config renames the table

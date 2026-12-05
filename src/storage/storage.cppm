@@ -374,7 +374,8 @@ R row_to(const sql_result& r, std::size_t i) {
   } else {
     R out{};
     template for (constexpr auto m : fields_of<R>()) {
-      constexpr std::string_view name = column_of(m);
+      // a [[=cbot::version]] field reads column "version", as a collection's table names it
+      constexpr std::string_view name = is_version_field(m) ? std::string_view("version") : column_of(m);
       auto it = std::ranges::find(r.columns, name);
       if (it != r.columns.end()) {
         out.[:m:] = from_sql<std::remove_cvref_t<decltype(out.[:m:])>>(row[std::size_t(it - r.columns.begin())], name);

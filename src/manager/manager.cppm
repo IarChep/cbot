@@ -205,6 +205,37 @@ class manager final : public detail::manager_base {
     co_return removed;
   }
 
+  // SQL over the storage, not the caches: every shard's entities; with write_behind, changes not
+  // written yet are not seen. The entity's role must keep it as a SQL table, a column per field
+  // (else storage_error, unsupported); the `?` count is checked at compile time.
+  //   auto top = co_await users.query("SELECT * FROM cbot_users ORDER BY points DESC LIMIT ?", 10);
+  template <class... A>
+  task<std::vector<T>> query(storage::sql_text<std::type_identity_t<A>...> sql, const A&... args) {
+    static_assert(storage::row_type<T>, "manager::query: the entity must be a row type (its fields scalars or optional scalars)");
+    co_await open();
+    auto role = st_->cols().role_of(std::string(policy.name));
+    if (!st_->role(role).records_over_sql())
+      throw storage_error(storage_errc::unsupported, std::format("manager '{}': query needs a SQL role (role '{}' is {})", policy.name,
+                                                                 role, st_->role(role).scheme()));
+    co_return co_await st_->db(role).template query<T, A...>(sql, args...);
+  }
+
+  // Every entity in storage, of every shard, once (as query: not the caches). f is void(const T&) or
+  // task<void>(const T&), called on this shard. Reads the whole collection first.
+  template <class F>
+  task<void> for_each(F f) {
+    using R = std::invoke_result_t<F&, const T&>;
+    static_assert(std::is_void_v<R> || std::same_as<R, task<void>>, "manager::for_each: f is void(const T&) or task<void>(const T&)");
+    co_await open();
+    auto all = co_await col_->scan();  // ponytail: one vector of everything; page it if collections outgrow memory
+    for (auto& kv : all) {
+      if constexpr (std::is_void_v<R>)
+        f(std::as_const(kv.second));
+      else
+        co_await f(std::as_const(kv.second));
+    }
+  }
+
   // Entities in this shard's cache (tests).
   std::size_t cached() const noexcept { return cache_.size(); }
 

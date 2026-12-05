@@ -76,6 +76,10 @@ struct [[=cbot::entity("wbv"), =cbot::write_behind(std::chrono::milliseconds(50)
   [[=cbot::key]] std::int64_t id = 0;
   [[=cbot::version]] std::uint64_t version = 0;
 };
+struct [[=cbot::entity("wbs"), =cbot::write_behind(std::chrono::hours(1))]] wb_scan {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
 struct [[=cbot::entity("fusers")]] fuser {
   [[=cbot::key]] std::int64_t id = 0;
   int points = 0;
@@ -555,6 +559,88 @@ task<void> policy_suite(std::string sqlite_url) {
   }
 }
 
+struct barrier_flag {
+  std::atomic<int> n{0};
+  task<void> arrive_and_wait(int all) {
+    n.fetch_add(1);
+    while (n.load() < all) co_await sleep(std::chrono::milliseconds(1));
+  }
+};
+
+// ---- read: query and for_each read the storage (task 9) ----
+task<void> read_suite(std::string sqlite_url) {
+  std::map<std::string, std::string> roles{{"default", sqlite_url}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  {
+    manager<ents::vuser> m(*st);
+    for (std::int64_t k = 1; k <= 5; ++k) (void)co_await m.insert(ents::vuser{k, std::format("u{}", k), int(6 - k), 0});
+    co_await m.update(1, [](ents::vuser& u) { u.points += 10; });
+    auto top = co_await m.query("SELECT * FROM cbot_vusers WHERE points > ? ORDER BY points", 2);
+    bool order = top.size() == 3 && top[0].id == 3 && top[1].id == 2 && top[2].id == 1 && top[2].points == 15 && top[0].name == "u3";
+    expect(order, std::format("query: the rows asked for, in order ({} rows)", top.size()));
+    expect(order && top[0].version > 0 && top[2].version > top[0].version, "query: the [[=cbot::version]] field is filled");
+    std::size_t seen = 0;
+    co_await m.for_each([&seen](const ents::vuser&) { ++seen; });
+    std::size_t seen_async = 0;
+    co_await m.for_each([&seen_async](const ents::vuser& u) -> task<void> {
+      co_await yield();
+      seen_async += u.id > 0;
+    });
+    expect(seen == 5 && seen_async == 5, std::format("for_each: every entity, sync and async ({}, {})", seen, seen_async));
+  }
+  {
+    manager<ents::wb_scan> w(*st);
+    (void)co_await w.insert(ents::wb_scan{1, 1});
+    co_await w.update(1, [](ents::wb_scan& x) { x.v = 2; });
+    int seen = -1;
+    co_await w.for_each([&seen](const ents::wb_scan& x) { seen = x.v; });
+    expect(seen == 1, "for_each reads the storage: a write_behind change not written yet is not seen");
+    co_await w.close();
+  }
+  {
+    std::map<std::string, std::string> mem_roles{{"default", "memory"}};
+    auto mst = co_await storage::shard_storage::open(std::move(mem_roles), {});
+    manager<ents::user> m(*mst);
+    storage_errc code = storage_errc::other;
+    try {
+      (void)co_await m.query("SELECT * FROM cbot_users WHERE points > ?", 1);
+    } catch (const storage_error& e) {
+      code = e.code();
+    }
+    expect(code == storage_errc::unsupported, "query: a role whose entities are not SQL tables is unsupported");
+  }
+}
+
+// for_each from every shard sees every shard's entities, each once.
+void read_shard_tests(std::string sqlite_url) {
+  constexpr int shards_n = 4, per_shard = 5;
+  barrier_flag opened, inserted, done;
+  std::atomic<int> bad{0};
+  shards rt({.threads = shards_n});
+  rt.run<void>([&](std::size_t i) -> task<void> {
+    std::map<std::string, std::string> roles{{"default", sqlite_url}};
+    auto st = co_await storage::shard_storage::open(std::move(roles), {});
+    manager_set ms(*st);
+    auto& m = ms.get<ents::user>();
+    co_await opened.arrive_and_wait(shards_n);
+    for (int j = 0; j < per_shard; ++j) {
+      auto k = std::int64_t(1000 + int(i) * per_shard + j);
+      if (!co_await m.insert(ents::user{k, "s", 0})) bad.fetch_add(1);
+    }
+    co_await inserted.arrive_and_wait(shards_n);
+    std::map<std::int64_t, int> seen;
+    co_await m.for_each([&seen](const ents::user& u) { ++seen[u.id]; });
+    bool once = seen.size() == std::size_t(shards_n * per_shard) && std::ranges::all_of(seen, [](auto& kv) { return kv.second == 1; });
+    if (!once) {
+      bad.fetch_add(1);
+      std::println(std::cerr, "shard {}: {} seen", i, seen.size());
+    }
+    co_await done.arrive_and_wait(shards_n);
+    co_await ms.close();
+  });
+  expect(bad == 0, std::format("for_each from {} shards: every shard's entities, each once ({} bad)", shards_n, bad.load()));
+}
+
 // ask() inside update (storage spec 7.2), through a bot
 void ask_inside_update() {
   testing::fake_bot bot({.threads = 1});
@@ -599,13 +685,6 @@ void wiring_tests() {
 }
 
 // ---- owner shards (task 7): 4 real shards over one memory store ----
-struct barrier_flag {
-  std::atomic<int> n{0};
-  task<void> arrive_and_wait(int all) {
-    n.fetch_add(1);
-    while (n.load() < all) co_await sleep(std::chrono::milliseconds(1));
-  }
-};
 
 task<void> bump_many(manager<ents::user>& m, int times, std::atomic<int>& thrown, std::atomic<int>& calls) {
   for (int i = 0; i < times; ++i) {
@@ -730,6 +809,14 @@ int main() {
     auto file = std::filesystem::temp_directory_path() / std::format("cbot-pre-{}.db", std::random_device{}());
     loop.run(policy_suite("sqlite:" + file.string()));
     for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
+    auto rfile = std::filesystem::temp_directory_path() / std::format("cbot-read-{}.db", std::random_device{}());
+    loop.run(read_suite("sqlite:" + rfile.string()));
+    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(rfile.string() + ext);
+  }
+  {
+    auto sfile = std::filesystem::temp_directory_path() / std::format("cbot-read-n4-{}.db", std::random_device{}());
+    read_shard_tests("sqlite:" + sfile.string());
+    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(sfile.string() + ext);
   }
   ask_inside_update();
   wiring_tests();

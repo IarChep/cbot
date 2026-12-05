@@ -349,7 +349,10 @@ class collection final : public collection_base {
     } else if (table_) {
       if constexpr (row_type<T>) {
         auto rs = co_await table_->scan(std::string());
-        for (auto& [k, r] : rs) out.emplace_back(keys::decode<K>(k), row_map::from<T>(r.values, k, r.version));
+        for (auto& [k, r] : rs) {
+          auto key = keys::decode<K>(k);  // the typed key fills the [[=cbot::key]] field (text would not, for an integer)
+          out.emplace_back(key, row_map::from<T>(r.values, key, r.version));
+        }
       }
     } else {
       throw storage_error(storage_errc::unsupported, std::format("collection '{}': no scan in its implementation", name_));
@@ -435,6 +438,12 @@ class collections {
   collections(const collections&) = delete;
   collections& operator=(const collections&) = delete;
   ~collections() { tasks_.request_stop(); }
+
+  // The role a collection is in: collections.<name>.role, else "default".
+  std::string role_of(const std::string& name) const {
+    auto it = settings_.find(name);
+    return it != settings_.end() && it->second.role ? *it->second.role : std::string("default");
+  }
 
   // `defaults`: the library's own settings of a collection (the FSM's TTL); the config's win.
   template <class K, class T>
