@@ -1,7 +1,9 @@
 import std;
 import cbot.core;
 import cbot.bot.router;
+import cbot.modules;
 import cbot.testing.bot;
+import cbot.testing.harness;
 import cbot.testing;
 
 using namespace cbot;
@@ -20,27 +22,40 @@ std::vector<std::string> texts(const std::vector<testing::sent>& out) {
   return t;
 }
 
-int main() {
-  testing::fake_bot bot;
-  auto& r = bot.routes();
-  bool called = false;
-  int seconds = 0;
-  std::string rest;
-  std::optional<int> page = -1;
+// Handler forms and command arguments, as module methods (rules: test_modules and compile-time checks).
+namespace hm {
+bool g_called = false;
+int g_seconds = 0;
+std::string g_rest;
+std::optional<int> g_page = -1;
+ban_args g_got{};
+int g_bans = 0;
+struct [[=cbot::module("forms")]] forms {
+  [[=cbot::on::command("pong")]] std::string pong(context&) { return "pong"; }
+  [[=cbot::on::command("void")]] void nothing(context&) { g_called = true; }
+  [[=cbot::on::command("empty")]] std::string empty(context&) { return std::string(); }
+  [[=cbot::on::command("async")]] task<std::string> later(context&);
+  [[=cbot::on::command("remind")]] void remind(context&, int s, std::string text) {
+    g_seconds = s;
+    g_rest = text;
+  }
+  [[=cbot::on::command("page")]] void page(context&, std::optional<int> p) { g_page = p; }
+  [[=cbot::on::command("named")]] std::string named(context&, int count, std::string what) { return std::format("{} {}", count, what); }
+  [[=cbot::on::command("ban", "Ban a user")]] void ban(context&, ban_args a) {
+    g_got = a;
+    ++g_bans;
+  }
+};
+task<std::string> forms::later(context&) { co_return "later"; }
+}  // namespace hm
 
-  r.command("pong", [](context&) { return "pong"; });
-  r.command("void", [&](context&) { called = true; });
-  r.command("empty", [](context&) { return std::string(); });
-  r.command("async", [](context&) -> task<std::string> { co_return "later"; });
-  r.command("remind", [&](context&, int s, std::string text) -> task<> {
-    seconds = s;
-    rest = text;
-    co_return;
-  });
-  r.command("page", [&](context&, std::optional<int> p) { page = p; });
-  r.command("named", [](context&, int count, std::string what) { return std::format("{} {}", count, what); });
-  // r.command("bad", [](context&, bool) {});  // must not compile: unsupported argument (checked manually)
-  // r.on_text([](int) {});                      // must not compile: static_assert names the signatures (checked manually)
+int main() {
+  testing::harness<^^hm> t0({.threads = 1});
+  auto& bot = t0.bot();
+  bool& called = hm::g_called;
+  int& seconds = hm::g_seconds;
+  std::string& rest = hm::g_rest;
+  std::optional<int>& page = hm::g_page;
 
   auto out = bot.text("/pong");
   expect(out.size() == 1 && out[0].json.contains(R"("text":"pong")"), "returned text is sent");
@@ -67,13 +82,8 @@ int main() {
   expect(t.size() == 1 && t[0].contains("Usage: /named <count> <what>"), "usage names the parameters");
 
   // ---- spec I.1: arguments as a struct, automatic /help ----
-  ban_args got{};
-  int bans = 0;
-  r.command("ban", "Ban a user", [&](context&, ban_args a) {
-    got = a;
-    ++bans;
-  });
-  r.add_help("help");
+  ban_args& got = hm::g_got;
+  int& bans = hm::g_bans;
   bot.text("/ban @bob 24 spam and more");
   expect(bans == 1 && got.who == "@bob" && got.hours == 24 && got.reason == "spam and more", "struct arguments by field");
   bot.text("/ban @bob");

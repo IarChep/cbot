@@ -3,7 +3,9 @@ import cbot.core;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
 import cbot.net.socket;
+import cbot.modules;
 import cbot.testing.bot;
+import cbot.testing.harness;
 import cbot.testing;
 
 using namespace cbot;
@@ -13,7 +15,6 @@ using cbot::task;
 struct remind {
   [[=cbot::shard_key{}]] std::int64_t chat = 0;
 };
-struct job_owner_t {};
 
 task<void> read_nothing(net::tcp_socket& s, std::atomic<bool>& reading) {
   std::array<char, 8> buf{};
@@ -31,18 +32,73 @@ task<void> wait_read(std::atomic<bool>& cancelled_seen, std::atomic<bool>& readi
   }
 }
 
+// ---- the modules each block of main() runs on ----
+struct seen {
+  std::int64_t chat;
+  int i;
+  std::thread::id thread;
+};
+namespace m1 {
+shared<std::vector<std::string>> g_order;  // handlers of different chats may run on different threads
+shared<std::vector<seen>> g_log;
+struct [[=cbot::module("basic")]] basic {
+  [[=cbot::on::command("ping")]] std::string ping(context&) { return "pong"; }
+  [[=cbot::on::command("n")]] void n(context& c, int i) {
+    g_log.with([&](auto& l) { l.push_back({c.chat_id(), i, std::this_thread::get_id()}); });
+  }
+  [[=cbot::on::text]] task<> text(context& c);
+};
+task<> basic::text(context& c) {
+  if (c.text() == "first") co_await cbot::sleep(20ms);
+  g_order.with([&](auto& o) { o.push_back(std::string(c.text())); });
+}
+}  // namespace m1
+namespace m2 {
+std::atomic<int> g_handled{0};
+struct [[=cbot::module("count")]] count {
+  [[=cbot::on::text]] void text(context&) { g_handled.fetch_add(1); }
+};
+}  // namespace m2
+namespace m3 {
+std::atomic<bool> g_dialog{false}, g_sleep{false}, g_read{false}, g_reading{false};
+struct [[=cbot::module("parked")]] parked {
+  [[=cbot::on::command("ask")]] task<> ask(context& c);
+  [[=cbot::on::command("nap")]] task<> nap(context&);
+  [[=cbot::on::command("read")]] task<> read(context&) { return wait_read(g_read, g_reading); }
+};
+task<> parked::ask(context& c) {
+  try {
+    co_await c.ask("?");
+  } catch (const dialog_cancelled&) {
+    g_dialog = true;
+    throw;
+  }
+}
+task<> parked::nap(context&) {
+  if (!co_await stopped_as_optional(cbot::sleep(1h))) {
+    g_sleep = true;
+    co_await just_stopped();
+  }
+}
+}  // namespace m3
+namespace m4 {
+std::atomic<long> g_ran_on{-1};
+struct [[=cbot::module("jobs")]] jobs {
+  [[=cbot::on::job]] task<> fire(job_context& j, remind) {
+    g_ran_on = long(j.shard());
+    co_return;
+  }
+};
+}  // namespace m4
+
 int main() {
   {
-  testing::fake_bot bot;
-  bot.routes().command("ping", [](context&) { return "pong"; });
+  testing::harness<^^m1> t;
+  auto& bot = t.bot();
   auto out = bot.text("/ping");
   expect(out.size() == 1 && out[0].method == "sendMessage" && out[0].json.contains(R"("text":"pong")"), "ping -> pong");
 
-  shared<std::vector<std::string>> order;  // handlers of different chats may run on different threads
-  bot.routes().on_text([&](context& c) -> task<> {
-    if (c.text() == "first") co_await cbot::sleep(20ms);
-    order.with([&](auto& o) { o.push_back(std::string(c.text())); });
-  });
+  auto& order = m1::g_order;
   bot.push_text("first");
   bot.push_text("second");
   bot.push_text("other chat", 2, 2);
@@ -56,13 +112,7 @@ int main() {
   expect(bot.in_flight() == 0, "idle after completion");
 
   // 100 chats x 20 numbered messages, interleaved: each chat sees its numbers in order, on one thread
-  struct seen {
-    std::int64_t chat;
-    int i;
-    std::thread::id thread;
-  };
-  shared<std::vector<seen>> log;
-  bot.routes().command("n", [&](context& c, int i) { log.with([&](auto& l) { l.push_back({c.chat_id(), i, std::this_thread::get_id()}); }); });
+  auto& log = m1::g_log;
   for (int i = 0; i < 20; ++i)
     for (std::int64_t chat = 1; chat <= 100; ++chat) bot.push_text(std::format("/n {}", i), chat, chat);
   bot.settle();
@@ -80,9 +130,9 @@ int main() {
   expect(threads.size() == bot.threads(), std::format("{} thread(s) used of {}", threads.size(), bot.threads()));
   }
   {  // Telegram repeats an update (webhook retry): it is handled once
-    testing::fake_bot bot;
-    std::atomic<int> handled{0};
-    bot.routes().on_text([&](context&) { ++handled; });
+    testing::harness<^^m2> t;
+    auto& bot = t.bot();
+    auto& handled = m2::g_handled;
     std::string u = R"({"update_id":777,"message":{"message_id":1,"date":0,"chat":{"id":5,"type":"private"},)"
                     R"("from":{"id":5,"is_bot":false,"first_name":"U"},"text":"hi"}})";
     bot.feed_json(u);
@@ -92,24 +142,13 @@ int main() {
   }
   {  // shutdown: handlers waiting in ask(), sleep and a socket read are all cancelled, no frame left
     long before = live_frames();
-    std::atomic<bool> dialog_seen{false}, sleep_seen{false}, read_seen{false}, reading{false};
+    auto& dialog_seen = m3::g_dialog;
+    auto& sleep_seen = m3::g_sleep;
+    auto& read_seen = m3::g_read;
+    auto& reading = m3::g_reading;
     {
-      testing::fake_bot bot;
-      bot.routes().command("ask", [&](context& c) -> task<> {
-        try {
-          co_await c.ask("?");
-        } catch (const dialog_cancelled&) {
-          dialog_seen = true;
-          throw;
-        }
-      });
-      bot.routes().command("nap", [&](context&) -> task<> {
-        if (!co_await stopped_as_optional(cbot::sleep(1h))) {
-          sleep_seen = true;
-          co_await just_stopped();
-        }
-      });
-      bot.routes().command("read", [&](context&) { return wait_read(read_seen, reading); });
+      testing::harness<^^m3> t;
+      auto& bot = t.bot();
       bot.text("/ask", 1, 1);  // parks
       bot.push_text("/nap", 2, 2);
       bot.push_text("/read", 3, 3);
@@ -121,16 +160,9 @@ int main() {
     if (before >= 0) expect(live_frames() == before, std::format("shutdown leaves no frame ({})", live_frames() - before));
   }
   {  // a persistent job runs on the shard of its [[=cbot::shard_key]]
-    testing::fake_bot bot;
-    job_owner_t owner;
-    std::atomic<long> ran_on{-1};
-    bot.configure([&](services& s) {
-      s.jobs->set_owner(owner);
-      s.jobs->on<remind>([&ran_on](job_owner_t&, remind) -> task<> {
-        ran_on = long(shard_id());
-        co_return;
-      });
-    });
+    testing::harness<^^m4> t;
+    auto& bot = t.bot();
+    auto& ran_on = m4::g_ran_on;
     std::int64_t chat = 1;
     while (bot.threads() > 1 && shard_of(chat, bot.threads()) == 0) ++chat;  // a chat away from shard 0
     bot.run(bot.env().jobs->after(std::chrono::seconds(0), remind{chat}));  // scheduled on shard 0

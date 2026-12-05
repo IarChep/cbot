@@ -39,6 +39,7 @@ class harness {
     if (o.virtual_time) bot_.loop().use_manual_time();
     sets_.resize(bot_.threads());
     bot_.routes().use_modules(&modules::tables<Roots...>::rules);
+    if (!bot_.routes().has_command("help")) bot_.routes().add_help("help");  // as cbot::bot does (config help_command)
     bot_.on_each_shard([this, json = o.modules_json, sjson = o.services_json](std::size_t i, services& s) -> task<void> {
       auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::app: entities, then modules
       steps.emplace_back([this, i, &s, json, sjson] {
