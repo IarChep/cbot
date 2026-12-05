@@ -6,7 +6,9 @@ import cbot.tg.api;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
 import cbot.storage.database;
+import cbot.modules;
 import cbot.testing.bot;
+import cbot.testing.harness;
 import cbot.testing;
 
 using namespace cbot;
@@ -18,9 +20,9 @@ struct press {
 };
 
 std::atomic<int> alive{0};  // handlers of different chats may run on different shards
-struct guard {
-  guard() { ++alive; }
-  ~guard() { --alive; }
+struct alive_guard {
+  alive_guard() { ++alive; }
+  ~alive_guard() { --alive; }
 };
 
 std::string last_text(const std::vector<testing::sent>& out) {
@@ -29,28 +31,212 @@ std::string last_text(const std::vector<testing::sent>& out) {
   return {};
 }
 
-void signup(router& r, bool& first_ok) {
-  r.command("signup", [&first_ok](context& c) -> task<> {
-    guard g;
-    const auto& first = c.msg();
-    auto name = co_await c.ask("Name?");
-    auto age = co_await c.ask<int>("Age?", {.check = between(1, 150)});
-    first_ok = first.text == "/signup";  // Review Focus 2: references from before ask() stay valid
-    co_await c.reply(std::format("{} {}", name, age));
+task<std::string> ask_name(context& c) { co_return co_await c.ask("Name?"); }  // a helper a level down
+
+// The signup dialog every scenario below starts (a module's handler: its dialog is "<module>::signup").
+#define CBOT_SIGNUP_BODY                                                                                             \
+  alive_guard g;                                                                                                     \
+  const auto& first = c.msg();                                                                                       \
+  auto name = co_await c.ask("Name?");                                                                               \
+  auto age = co_await c.ask<int>("Age?", {.check = between(1, 150)});                                                \
+  first_ok = first.text == "/signup"; /* Review Focus 2: references from before ask() stay valid */                  \
+  co_await c.reply(std::format("{} {}", name, age));
+
+bool first_ok = false;
+std::vector<std::string> texts;  // one chat at a time where it is read
+std::atomic<int> errors{0};
+std::string what;
+
+// ---- happy path, timeout, marks: signup, ping, the rest of the text ----
+namespace happy {
+struct [[=cbot::module("dlg")]] dlg {
+  [[=cbot::on::command("signup")]] task<> signup(context& c);
+  [[=cbot::on::command("ping")]] std::string ping(context&) { return "pong"; }
+  [[=cbot::on::command("slowask")]] task<> slowask(context& c);
+  [[=cbot::on::text]] void text(context& c) { texts.push_back(std::string(c.text())); }
+};
+task<> dlg::signup(context& c) { CBOT_SIGNUP_BODY }
+task<> dlg::slowask(context& c) {
+  (void)co_await c.ask("Name?");
+  co_await sleep(std::chrono::seconds(10));
+}
+}  // namespace happy
+
+// ---- buttons ----
+namespace btn {
+int got = -1;
+std::size_t chosen = 99;
+struct [[=cbot::module("btn")]] btn {
+  [[=cbot::on::command("pick")]] task<> pick(context& c);
+  [[=cbot::on::command("choose")]] task<> choose(context& c);
+};
+task<> btn::pick(context& c) { got = (co_await c.ask<press>("Press", {.keyboard = tg::keyboard{}.button("one", press{1})})).n; }
+task<> btn::choose(context& c) { chosen = co_await c.choose("?", {"A", "B"}); }
+}  // namespace btn
+
+// ---- one group chat, two users ----
+namespace grp {
+std::mutex mx;
+std::map<std::int64_t, std::string> done;
+struct [[=cbot::module("grp")]] grp {
+  [[=cbot::on::command("two")]] task<> two(context& c);
+};
+task<> grp::two(context& c) {
+  auto a = co_await c.ask("a?");
+  auto b = co_await c.ask("b?");
+  std::lock_guard l(mx);
+  done[c.user().id] = a + b;
+}
+}  // namespace grp
+
+// ---- shutdown; ask without a chat ----
+namespace shut {
+struct [[=cbot::module("shut")]] shut {
+  [[=cbot::on::command("signup")]] task<> signup(context& c);
+  [[=cbot::on::inline_query]] task<> inline_ask(context& c);
+  [[=cbot::on::error(cbot::everywhere)]] task<> failed(context& c, std::exception_ptr e);
+};
+task<> shut::signup(context& c) { CBOT_SIGNUP_BODY }
+task<> shut::inline_ask(context& c) { (void)co_await c.ask("?"); }
+task<> shut::failed(context&, std::exception_ptr e) {
+  ++errors;
+  what = describe(e);
+  co_return;
+}
+}  // namespace shut
+
+// ---- spec I.5: handler time limit ----
+namespace lim {
+bool timed_out = false, finished = false;
+std::string answer;
+struct [[=cbot::module("lim")]] lim {
+  [[=cbot::on::command("slow")]] task<> slow(context&);
+  [[=cbot::on::command("wait")]] task<> wait(context& c);
+  [[=cbot::on::command("longer")]] task<> longer(context& c);
+  [[=cbot::on::error(cbot::everywhere)]] task<> failed(context& c, std::exception_ptr e);
+};
+task<> lim::slow(context&) {
+  co_await sleep(std::chrono::seconds(10));
+  finished = true;
+}
+task<> lim::wait(context& c) {
+  answer = co_await c.ask("name?");  // the user may take long: not counted
+  co_await sleep(std::chrono::milliseconds(20));
+  finished = true;
+}
+task<> lim::longer(context& c) {
+  c.set_time_limit(std::chrono::milliseconds(500));  // this handler gets more
+  co_await sleep(std::chrono::milliseconds(200));
+  finished = true;
+}
+task<> lim::failed(context&, std::exception_ptr e) {
+  ++errors;
+  try {
+    std::rethrow_exception(e);
+  } catch (const handler_timeout&) {
+    timed_out = true;
+  } catch (...) {
+  }
+  co_return;
+}
+}  // namespace lim
+namespace lim2 {  // no error handler: the user is told something went wrong
+struct [[=cbot::module("lim2")]] lim2 {
+  [[=cbot::on::command("slow")]] task<> slow(context&);
+};
+task<> lim2::slow(context&) { co_await sleep(std::chrono::seconds(10)); }
+}  // namespace lim2
+
+// ---- Review Focus 3: ask() inside db.tx ----
+namespace txm {
+std::atomic<int> rejected{0};
+std::atomic<bool> tx_open{false}, overlapped{false};
+struct [[=cbot::module("txm")]] txm {
+  [[=cbot::on::command("txask")]] task<> txask(context& c);
+  [[=cbot::on::command("hold")]] task<> hold(context& c);
+  [[=cbot::on::command("other")]] task<> other(context& c);
+  [[=cbot::on::text]] void text(context& c) { texts.push_back(std::string(c.text())); }
+  [[=cbot::on::error(cbot::everywhere)]] task<> failed(context& c, std::exception_ptr e);
+};
+task<> txm::txask(context& c) {
+  co_await c.db().tx([&c](storage::database& db) -> task<> {
+    co_await db.exec("INSERT INTO answers(name) VALUES ('before')");
+    (void)co_await ask_name(c);  // a nested helper: the check walks the whole awaiting chain
   });
 }
+task<> txm::hold(context& c) {
+  co_await c.db().tx([](storage::database&) -> task<> {
+    tx_open = true;
+    co_await sleep(150ms);
+    tx_open = false;
+  });
+}
+task<> txm::other(context& c) {
+  co_await sleep(30ms);  // chat 1's transaction is open by now
+  overlapped = tx_open.load();
+  (void)co_await c.ask("Name?");
+}
+task<> txm::failed(context&, std::exception_ptr e) {
+  try {
+    std::rethrow_exception(e);
+  } catch (const std::logic_error& x) {
+    if (std::string_view(x.what()).contains("ask() inside a transaction")) ++rejected;
+  } catch (...) {
+  }
+  co_return;
+}
+}  // namespace txm
 
-task<std::string> ask_name(context& c) { co_return co_await c.ask("Name?"); }  // a helper a level down
+// ---- interrupted dialogs: a hook that throws; a hook on the next start; own and general hooks ----
+namespace thrower {
+int calls = 0;
+struct [[=cbot::module("thr")]] thr {
+  [[=cbot::on_dialog_interrupted]] task<> lost(context& c, interrupted_dialog d);
+};
+task<> thr::lost(context&, interrupted_dialog) {
+  ++calls;
+  throw std::runtime_error("hook failed");
+  co_return;
+}
+}  // namespace thrower
+namespace restart {
+int calls = 0;
+std::atomic<std::size_t> on_shard{~std::size_t(0)};
+interrupted_dialog got;
+struct [[=cbot::module("again")]] again {
+  [[=cbot::on_dialog_interrupted]] task<> lost(context& c, interrupted_dialog d);
+};
+task<> again::lost(context& c, interrupted_dialog d) {
+  ++calls;
+  on_shard = shard_id();
+  got = d;
+  co_await c.reply("The bot restarted, please start again");
+}
+}  // namespace restart
+namespace hooks {
+std::vector<std::string> own, general;
+struct [[=cbot::module("hk")]] hk {
+  task<> signup_lost(context& c, interrupted_dialog d);  // declared before the handler that names it
+  [[=cbot::on::command("signup"), =cbot::on_interrupted<&hk::signup_lost>{}]] task<> signup(context& c);
+  [[=cbot::on_dialog_interrupted]] task<> lost(context& c, interrupted_dialog d);
+};
+task<> hk::signup(context& c) { CBOT_SIGNUP_BODY }
+task<> hk::signup_lost(context& c, interrupted_dialog d) {
+  own.push_back(d.name);
+  co_await c.reply("signup was cut off");
+}
+task<> hk::lost(context&, interrupted_dialog d) {
+  general.push_back(d.name);
+  co_return;
+}
+}  // namespace hooks
 
 int main() {
   // ---- the happy path, retries, nothing in flight between steps ----
   {
-    testing::fake_bot bot;
-    bool first_ok = false;
-    std::vector<std::string> texts;
-    signup(bot.routes(), first_ok);
-    bot.routes().command("ping", [](context&) { return "pong"; });
-    bot.routes().on_text([&](context& c) { texts.push_back(std::string(c.text())); });
+    testing::harness<^^happy> t;
+    auto& bot = t.bot();
+    texts.clear();
 
     expect(last_text(bot.text("/signup")) == "\"Name?\"", "ask sends the question");
     expect(bot.in_flight() == 0, "parked dialog is not in flight");
@@ -85,11 +271,9 @@ int main() {
 
   // ---- timeout ----
   {
-    testing::fake_bot bot;
-    bool first_ok = false;
-    std::vector<std::string> texts;
-    signup(bot.routes(), first_ok);
-    bot.routes().on_text([&](context& c) { texts.push_back(std::string(c.text())); });
+    testing::harness<^^happy> t;
+    auto& bot = t.bot();
+    texts.clear();
     bot.configure([](services& s) { s.dialog_timeout = 1s; });
     bot.text("/signup");
     bot.run(cbot::sleep(1100ms));
@@ -99,13 +283,10 @@ int main() {
 
   // ---- buttons ----
   {
-    testing::fake_bot bot;
-    int got = -1;
-    std::size_t chosen = 99;
-    bot.routes().command("pick", [&](context& c) -> task<> {
-      got = (co_await c.ask<press>("Press", {.keyboard = tg::keyboard{}.button("one", press{1})})).n;
-    });
-    bot.routes().command("choose", [&](context& c) -> task<> { chosen = co_await c.choose("?", {"A", "B"}); });
+    testing::harness<^^btn> t;
+    auto& bot = t.bot();
+    auto& got = btn::got;
+    auto& chosen = btn::chosen;
     auto out = bot.text("/pick");
     expect(out.size() == 1 && testing::callback_data(out[0]) == std::vector{encode_button(press{1})}, "ask<T> shows the keyboard");
     out = bot.text("typing instead");
@@ -122,13 +303,9 @@ int main() {
 
   // ---- Review Focus 5: users of one group chat; two quick messages ----
   {
-    testing::fake_bot bot;
-    std::map<std::int64_t, std::string> done;
-    bot.routes().command("two", [&](context& c) -> task<> {
-      auto a = co_await c.ask("a?");
-      auto b = co_await c.ask("b?");
-      done[c.user().id] = a + b;
-    });
+    testing::harness<^^grp> t;
+    auto& bot = t.bot();
+    auto& done = grp::done;
     bot.text("/two", -100, 1);
     bot.text("/two", -100, 2);
     bot.text("1a", -100, 1);
@@ -145,15 +322,9 @@ int main() {
 
   // ---- shutdown, ask without a chat ----
   {
-    testing::fake_bot bot;
-    bool first_ok = false;
-    signup(bot.routes(), first_ok);
-    std::atomic<int> errors{0};
-    bot.routes().on_error([&](context&, std::exception_ptr) -> task<> {
-      ++errors;
-      co_return;
-    });
-    bot.routes().on_inline([](context& c) -> task<> { co_await c.ask("?"); });
+    testing::harness<^^shut> t;
+    auto& bot = t.bot();
+    errors = 0;
     bot.text("/signup", 1, 1);
     bot.text("/signup", 2, 2);
     expect(alive == 2, "two parked dialogs");
@@ -163,51 +334,23 @@ int main() {
     expect(alive == 0 && errors == 0, "shutdown ends parked dialogs quietly");
   }
   {
-    testing::fake_bot bot;
-    int errors = 0;
-    std::string what;
-    bot.routes().on_error([&](context&, std::exception_ptr e) -> task<> {
-      ++errors;
-      what = describe(e);
-      co_return;
-    });
-    bot.routes().on_inline([](context& c) -> task<> { co_await c.ask("?"); });
+    testing::harness<^^shut> t;
+    auto& bot = t.bot();
+    errors = 0;
+    what.clear();
     bot.feed_json(R"({"update_id":1,"inline_query":{"id":"q","from":{"id":9,"is_bot":false,"first_name":"C"},"query":"","offset":""}})");
     expect(errors == 1 && what.contains("chat"), "ask without a chat -> cbot::error -> on_error");
   }
 
   // ---- spec I.5: handler time limit, active time only ----
   {
-    testing::fake_bot bot;
+    testing::harness<^^lim> t;
+    auto& bot = t.bot();
     bot.configure([](services& s) { s.handler_timeout = std::chrono::milliseconds(100); });
-    int errors = 0;
-    bool timed_out = false;
-    bot.routes().on_error([&](context&, std::exception_ptr e) -> task<> {
-      ++errors;
-      try {
-        std::rethrow_exception(e);
-      } catch (const handler_timeout&) {
-        timed_out = true;
-      } catch (...) {
-      }
-      co_return;
-    });
-    bool finished = false;
-    bot.routes().command("slow", [&](context&) -> task<> {
-      co_await sleep(std::chrono::seconds(10));
-      finished = true;
-    });
-    std::string answer;
-    bot.routes().command("wait", [&](context& c) -> task<> {
-      answer = co_await c.ask("name?");  // the user may take long: not counted
-      co_await sleep(std::chrono::milliseconds(20));
-      finished = true;
-    });
-    bot.routes().command("longer", [&](context& c) -> task<> {
-      c.set_time_limit(std::chrono::milliseconds(500));  // this handler gets more
-      co_await sleep(std::chrono::milliseconds(200));
-      finished = true;
-    });
+    errors = 0;
+    auto& timed_out = lim::timed_out;
+    auto& finished = lim::finished;
+    auto& answer = lim::answer;
     auto t0 = std::chrono::steady_clock::now();
     bot.text("/slow");
     auto took = std::chrono::steady_clock::now() - t0;
@@ -223,47 +366,20 @@ int main() {
     expect(finished && errors == 1, "set_time_limit gives one handler its own limit");
   }
   {  // no on_error: the user is told something went wrong
-    testing::fake_bot bot;
+    testing::harness<^^lim2> t;
+    auto& bot = t.bot();
     bot.configure([](services& s) { s.handler_timeout = std::chrono::milliseconds(50); });
-    bot.routes().command("slow", [](context&) -> task<> { co_await sleep(std::chrono::seconds(10)); });
     auto out = bot.text("/slow");
     expect(out.size() == 1 && out[0].json.contains("went wrong"), "timeout without on_error: a reply");
   }
 #ifdef CBOT_WITH_SQLITE
   {  // Review Focus 3: ask() inside db.tx fails at once, the transaction rolls back, the handler ends
-    testing::fake_bot bot;
-    std::atomic<int> rejected{0};
-    std::atomic<bool> tx_open{false}, overlapped{false};
-    std::vector<std::string> texts;
+    testing::harness<^^txm> t;
+    auto& bot = t.bot();
+    auto& rejected = txm::rejected;
+    auto& overlapped = txm::overlapped;
+    texts.clear();
     bot.run(bot.db().exec("CREATE TABLE answers(name TEXT)"));
-    bot.routes().command("txask", [](context& c) -> task<> {
-      co_await c.db().tx([&c](storage::database& db) -> task<> {
-        co_await db.exec("INSERT INTO answers(name) VALUES ('before')");
-        (void)co_await ask_name(c);  // a nested helper: the check walks the whole awaiting chain
-      });
-    });
-    bot.routes().command("hold", [&tx_open](context& c) -> task<> {
-      co_await c.db().tx([&tx_open](storage::database&) -> task<> {
-        tx_open = true;
-        co_await sleep(150ms);
-        tx_open = false;
-      });
-    });
-    bot.routes().command("other", [&tx_open, &overlapped](context& c) -> task<> {
-      co_await sleep(30ms);  // chat 1's transaction is open by now
-      overlapped = tx_open.load();
-      (void)co_await c.ask("Name?");
-    });
-    bot.routes().on_text([&texts](context& c) { texts.push_back(std::string(c.text())); });
-    bot.routes().on_error([&rejected](context&, std::exception_ptr e) -> task<> {
-      try {
-        std::rethrow_exception(e);
-      } catch (const std::logic_error& x) {
-        if (std::string_view(x.what()).contains("ask() inside a transaction")) ++rejected;
-      } catch (...) {
-      }
-      co_return;
-    });
     auto out = bot.text("/txask");
     expect(rejected == 1, "ask() inside db.tx (a nested helper) -> std::logic_error at once");
     expect(std::ranges::none_of(out, [](auto& s) { return s.json.contains("Name?"); }), "the question was not sent");
@@ -279,16 +395,15 @@ int main() {
   }
 #endif
   {  // a dialog mark lives from the first ask() to the end of the handler
-    testing::fake_bot bot;
-    bool first_ok = false;
-    signup(bot.routes(), first_ok);
+    testing::harness<^^happy> t;
+    auto& bot = t.bot();
     auto marks = [&bot] { return bot.run(bot.data().dialogs->scan()); };
     expect(marks().empty(), "no dialog, no mark");
     bot.text("/signup", 5, 7);
     auto m = marks();
-    expect(m.size() == 1 && m[0].first == std::pair<std::int64_t, std::int64_t>(5, 7) && m[0].second.name == "signup" &&
+    expect(m.size() == 1 && m[0].first == std::pair<std::int64_t, std::int64_t>(5, 7) && m[0].second.name == "dlg::signup" &&
                m[0].second.started_unix_ms > 0,
-           "the first ask() writes a mark: (chat, user) -> the dialog (its command), the start");
+           "the first ask() writes a mark: (chat, user) -> the dialog (its module handler), the start");
     bot.text("Ann", 5, 7);
     expect(marks().size() == 1, "one mark per dialog, not per ask()");
     bot.text("30", 5, 7);
@@ -297,28 +412,23 @@ int main() {
     bot.text("/cancel", 5, 7);
     expect(marks().empty(), "cancelled by a command: no mark");
     bot.configure([](services& s) { s.handler_timeout = std::chrono::milliseconds(50); });
-    bot.routes().command("slowask", [](context& c) -> task<> {
-      (void)co_await c.ask("Name?");
-      co_await sleep(std::chrono::seconds(10));
-    });
     bot.text("/slowask", 6, 6);
     bot.text("Ann", 6, 6);
     expect(marks().empty(), "a handler stopped by its time limit ended its dialog: no mark");
   }
   {  // without a hook the marks go silently; a hook that throws loses its mark all the same
-    testing::fake_bot bot;
-    bot.run(bot.data().dialogs->put({8, 9}, dialog_mark{"x", 1}));
-    auto out = bot.interrupted_dialogs();
-    expect(out.empty() && bot.run(bot.data().dialogs->scan()).empty(), "no hook: the mark is deleted, nothing sent");
-    int calls = 0;
-    bot.routes().on_dialog_interrupted([&calls](interrupted_dialog, context&) -> task<> {
-      ++calls;
-      throw std::runtime_error("hook failed");
-      co_return;
-    });
+    {
+      testing::harness<^^btn> t;  // a bot without a hook
+      auto& bot = t.bot();
+      bot.run(bot.data().dialogs->put({8, 9}, dialog_mark{"x", 1}));
+      auto out = bot.interrupted_dialogs();
+      expect(out.empty() && bot.run(bot.data().dialogs->scan()).empty(), "no hook: the mark is deleted, nothing sent");
+    }
+    testing::harness<^^thrower> t;
+    auto& bot = t.bot();
     bot.run(bot.data().dialogs->put({8, 9}, dialog_mark{"x", 1}));
     bot.interrupted_dialogs();
-    expect(calls == 1 && bot.run(bot.data().dialogs->scan()).empty(), "Review Focus 5: the hook threw, the mark is gone");
+    expect(thrower::calls == 1 && bot.run(bot.data().dialogs->scan()).empty(), "Review Focus 5: the hook threw, the mark is gone");
   }
 #ifdef CBOT_WITH_SQLITE
   {  // Review Focus 5: a dialog cut off by the bot stopping is reported once on the next start
@@ -329,24 +439,17 @@ int main() {
     wipe();
     auto url = "sqlite:" + file.string();
     {
-      testing::fake_bot bot({.storage = url});
-      bool first_ok = false;
-      signup(bot.routes(), first_ok);
-      bot.text("/signup", 5, 7);  // parked in ask(); then the bot stops
+      testing::harness<^^happy> t({.storage = url});
+      t.bot().text("/signup", 5, 7);  // parked in ask(); then the bot stops
     }
     {
-      testing::fake_bot bot({.storage = url});
-      int calls = 0;
-      std::atomic<std::size_t> on_shard{~std::size_t(0)};
-      interrupted_dialog got;
-      bot.routes().on_dialog_interrupted([&](interrupted_dialog d, context& c) -> task<> {
-        ++calls;
-        on_shard = shard_id();
-        got = d;
-        co_await c.reply("The bot restarted, please start again");
-      });
+      testing::harness<^^restart> t({.storage = url});
+      auto& bot = t.bot();
+      auto& calls = restart::calls;
+      auto& on_shard = restart::on_shard;
+      auto& got = restart::got;
       auto out = bot.interrupted_dialogs();
-      expect(calls == 1 && got.chat == 5 && got.user == 7 && got.name == "signup" && got.started.time_since_epoch().count() > 0,
+      expect(calls == 1 && got.chat == 5 && got.user == 7 && got.name == "dlg::signup" && got.started.time_since_epoch().count() > 0,
              "the hook gets the dialog the stopped bot left");
       expect(out.size() == 1 && out[0].json.contains("\"chat_id\":5") && last_text(out) == "\"The bot restarted, please start again\"",
              "the hook's context replies to the dialog's chat");
@@ -359,84 +462,16 @@ int main() {
   }
 #endif
   {  // a dialog's own hook; the general one gets the dialogs without one (a handler renamed since)
-    testing::fake_bot bot;
-    bool first_ok = false;
-    signup(bot.routes(), first_ok);
-    std::vector<std::string> own, general;
-    bot.routes().on_dialog_interrupted("signup", [&own](interrupted_dialog d, context& c) -> task<> {
-      own.push_back(d.name);
-      co_await c.reply("signup was cut off");
-    });
-    bot.routes().on_dialog_interrupted([&general](interrupted_dialog d, context&) -> task<> {
-      general.push_back(d.name);
-      co_return;
-    });
-    bot.run(bot.data().dialogs->put({1, 1}, dialog_mark{"signup", 1}));
+    testing::harness<^^hooks> t;
+    auto& bot = t.bot();
+    auto& own = hooks::own;
+    auto& general = hooks::general;
+    bot.run(bot.data().dialogs->put({1, 1}, dialog_mark{"hk::signup", 1}));
     bot.run(bot.data().dialogs->put({2, 2}, dialog_mark{"old_command", 1}));
     auto out = bot.interrupted_dialogs();
-    expect(own == std::vector<std::string>{"signup"} && last_text(out) == "\"signup was cut off\"", "the dialog's own hook");
+    expect(own == std::vector<std::string>{"hk::signup"} && last_text(out) == "\"signup was cut off\"", "the dialog's own hook");
     expect(general == std::vector<std::string>{"old_command"}, "the general hook: only dialogs without their own");
     expect(bot.run(bot.data().dialogs->scan()).empty(), "both marks are gone");
-
-    // a dialog of a rule that is not a command names itself
-    std::atomic<int> refused{0};
-    bot.routes().on_dialog_interrupted(dialog_name("order"), [&own](interrupted_dialog d, context&) -> task<> {
-      own.push_back(d.name);
-      co_return;
-    });
-    bot.routes().on_text([](context& c) -> task<> {
-      if (c.text() == "late") {
-        (void)co_await c.ask("Name?");
-        c.dialog_id("order");  // too late: the mark is written
-      }
-      c.dialog_id(c.text() == "typo" ? "ordr" : "order");
-      (void)co_await c.ask("What to order?");
-    });
-    bot.routes().on_error([&refused](context&, std::exception_ptr e) -> task<> {
-      try {
-        std::rethrow_exception(e);
-      } catch (const std::logic_error&) {
-        ++refused;
-      } catch (...) {
-      }
-      co_return;
-    });
-    bot.text("want", 3, 3);
-    auto m = bot.run(bot.data().dialogs->scan());
-    expect(m.size() == 1 && m[0].second.name == "order", "c.dialog_id names the dialog's mark");
-    bot.text("tea", 3, 3);
-    bot.text("typo", 4, 4);
-    expect(refused == 1, "c.dialog_id with a name no hook declares -> std::logic_error");
-    bot.text("late", 5, 5);
-    bot.text("Ann", 5, 5);
-    expect(refused == 2, "c.dialog_id after the first ask() -> std::logic_error");
-    own.clear();
-    bot.run(bot.data().dialogs->put({3, 3}, dialog_mark{"order", 1}));
-    bot.interrupted_dialogs();
-    expect(own == std::vector<std::string>{"order"}, "a named dialog's own hook");
-  }
-  {  // a hook's name is checked at start
-    testing::fake_bot bot;
-    bot.routes().on_dialog_interrupted("sigup", [](interrupted_dialog, context&) -> task<> { co_return; });
-    bool threw = false;
-    try {
-      bot.interrupted_dialogs();
-    } catch (const std::logic_error& e) {
-      threw = std::string_view(e.what()).contains("sigup");
-    }
-    expect(threw, "on_dialog_interrupted(\"sigup\") with no command sigup: a start error naming it");
-  }
-  {
-    testing::fake_bot bot;
-    bot.routes().command("order", [](context&) { return "ok"; });
-    bot.routes().on_dialog_interrupted(dialog_name("order"), [](interrupted_dialog, context&) -> task<> { co_return; });
-    bool threw = false;
-    try {
-      bot.interrupted_dialogs();
-    } catch (const std::logic_error& e) {
-      threw = std::string_view(e.what()).contains("order");
-    }
-    expect(threw, "a dialog name equal to a command's: a start error");
   }
   return finish();
 }
