@@ -10,5 +10,5 @@ struct [[=cbot::service("b")]] b {
   explicit b(a&) {}
 };
 }  // namespace s3
-static_assert(sizeof(cbot::app<^^s3>) > 0);
+static_assert(sizeof(cbot::bot<^^s3>) > 0);
 int main() {}

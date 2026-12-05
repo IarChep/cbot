@@ -22,7 +22,7 @@ void setup(router& b) {
 }
 
 [[maybe_unused]] int real_main() {
-  bot b(load_config());                      // config.json + CBOT_TOKEN; или bot b("123:TOKEN")
+  detail::runtime b(load_config());  // (the simple API until plan 5a task 7 rewrites this example)
   setup(b);
   return b.run();
 }

@@ -9,5 +9,5 @@ struct [[=cbot::service("s")]] s {
   explicit s(m&) {}
 };
 }  // namespace s2
-static_assert(sizeof(cbot::app<^^s2>) > 0);
+static_assert(sizeof(cbot::bot<^^s2>) > 0);
 int main() {}

@@ -6,5 +6,5 @@ struct [[=cbot::service("s")]] s {
   cbot::task<> run(std::stop_token);
 };
 }  // namespace s4
-static_assert(sizeof(cbot::app<^^s4>) > 0);
+static_assert(sizeof(cbot::bot<^^s4>) > 0);
 int main() {}

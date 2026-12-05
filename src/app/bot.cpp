@@ -19,10 +19,10 @@ import cbot.button;
 
 namespace cbot {
 
-struct bot::impl {
+struct detail::runtime::impl {
   config cfg;
   std::vector<std::string> migrations;
-  std::vector<std::move_only_function<task<void>(bot&)>> startup, shutdown;
+  std::vector<std::move_only_function<task<void>(detail::runtime&)>> startup, shutdown;
   event stop;  // shard 0: the first Ctrl+C
   update_dedup dedup;  // shard 0: update ids already taken (webhook retries, polling restarts)
 
@@ -54,23 +54,23 @@ struct bot::impl {
   }
 };
 
-bot::bot(config cfg) : p_(std::make_unique<impl>()) { p_->cfg = std::move(cfg); }
-bot::bot(std::string token) : bot(config{.token = std::move(token)}) {}
-bot::~bot() = default;
+detail::runtime::runtime(config cfg) : p_(std::make_unique<impl>()) { p_->cfg = std::move(cfg); }
+detail::runtime::runtime(std::string token) : runtime(config{.token = std::move(token)}) {}
+detail::runtime::~runtime() = default;
 
-bot& bot::on_startup(std::move_only_function<task<void>(bot&)> f) {
+detail::runtime& detail::runtime::on_startup(std::move_only_function<task<void>(detail::runtime&)> f) {
   p_->startup.push_back(std::move(f));
   return *this;
 }
-bot& bot::on_shutdown(std::move_only_function<task<void>(bot&)> f) {
+detail::runtime& detail::runtime::on_shutdown(std::move_only_function<task<void>(detail::runtime&)> f) {
   p_->shutdown.push_back(std::move(f));
   return *this;
 }
-bot& bot::migrate(std::vector<std::string> steps) {
+detail::runtime& detail::runtime::migrate(std::vector<std::string> steps) {
   p_->migrations = std::move(steps);
   return *this;
 }
-const config& bot::settings() const noexcept { return p_->cfg; }
+const config& detail::runtime::settings() const noexcept { return p_->cfg; }
 
 namespace {
 
@@ -90,7 +90,7 @@ task<void> cancel_state(context& c) {
 
 }  // namespace
 
-int bot::run() {
+int detail::runtime::run() {
   try {
     auto& cfg = p_->cfg;
     validate(cfg);
@@ -137,7 +137,7 @@ int bot::run() {
 // What one shard owns while it runs, declared in construction order so that the storage goes
 // last. It lives outside serve_shard(): on a hard stop (second Ctrl+C, a failing shard) serve()
 // still closes the handlers and jobs before the storage they use is destroyed.
-struct bot::shard_parts {
+struct detail::runtime::shard_parts {
   event signal;  // shard 0 says "go", later "stop" (shards j > 0)
   std::optional<http::client> client;
   std::optional<tg::api> api;
@@ -162,7 +162,7 @@ std::map<std::string, storage::collection_settings> collection_settings_of(const
 }
 }  // namespace
 
-task<void> bot::serve(impl& p, std::size_t i) {
+task<void> detail::runtime::serve(impl& p, std::size_t i) {
   shard_parts s;
   p.signal[i] = &s.signal;
   std::exception_ptr failure;
@@ -190,7 +190,7 @@ task<void> bot::serve(impl& p, std::size_t i) {
 // then lets the others start, waits until each has its dispatcher, and only then takes updates
 // (polling or webhook) and routes each to the shard of its chat. Ctrl+C on shard 0 stops every
 // shard: stop taking updates, finish running handlers (up to 10 s), shutdown hooks.
-task<void> bot::serve_shard(impl& p, std::size_t i, shard_parts& s) {
+task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   auto& cfg = p.cfg;
   if (i == 0) {
     auto& loop = event_loop::current();

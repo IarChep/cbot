@@ -7,5 +7,5 @@ struct [[=cbot::module("x")]] m {
 };
 struct [[=cbot::service("x")]] s {};
 }  // namespace s5
-static_assert(sizeof(cbot::app<^^s5>) > 0);
+static_assert(sizeof(cbot::bot<^^s5>) > 0);
 int main() {}

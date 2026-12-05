@@ -1,9 +1,11 @@
-// cbot::app<Roots...> (spec C.1, C.8): the bot built from the modules found under the roots, with
-// the whole simple API of cbot::bot next to them. Every shard makes its own modules, in its own
-// thread, before it takes updates, and stops them before its storage closes.
-//   cbot::app<^^shop> b(cbot::load_config());
-//   b.command("ping", [](cbot::context&) { return "pong"; });
-//   return b.run();
+// cbot::bot<Roots...> (phase 5 spec, part B): the one entry point. The bot is what the scan finds
+// under the roots — modules, services, entities — with explicit steps:
+//   cbot::config cfg = cbot::load_config(path);   // 1. the library's settings (checked, CBOT__A__B)
+//   cbot::bot<^^shop> b(std::move(cfg));           // 2. the bot: checked at compile time, nothing runs yet
+//   b.provide(my_cli_args);                        // 3. the user's own objects: const T& in constructors
+//   return b.run();                                // 4. until Ctrl+C
+// Every shard makes its own services and modules, in its own thread, before it takes updates, and
+// stops them before its storage closes.
 export module cbot.modules;
 import std;
 import cbot.core;
@@ -16,8 +18,8 @@ export import cbot.modules.tables;
 export namespace cbot {
 
 template <auto... Roots>
-class app : public bot {
-  static_assert(sizeof...(Roots) > 0, "cbot::app needs a root: cbot::app<^^your_namespace>");
+class bot : public detail::runtime {
+  static_assert(sizeof...(Roots) > 0, "cbot::bot needs a root: cbot::bot<^^your_namespace>");
   static_assert(modules::app_error<Roots...>().empty(), modules::app_error<Roots...>());
   static_assert(modules::cycle_error<Roots...>().empty(), modules::cycle_error<Roots...>());
   static_assert(modules::services_error<Roots...>().empty(), modules::services_error<Roots...>());
@@ -29,13 +31,20 @@ class app : public bot {
   // The modules in rule order (priority, then name).
   static constexpr std::span<const std::meta::info> module_list = modules::scan<Roots...>();
 
-  explicit app(config cfg) : bot(std::move(cfg)) { install(); }
-  explicit app(std::string token) : bot(std::move(token)) { install(); }
+  explicit bot(config cfg) : detail::runtime(std::move(cfg)) { install(); }
+  explicit bot(std::string token) : detail::runtime(std::move(token)) { install(); }
 
-  // Something a module's constructor takes that the library does not know (T&): `factory()` makes
-  // one per shard, in the shard's thread, before the modules.
+  // The user's own object for the constructors of modules and services (const T& or T&): every shard
+  // gets its own copy, made in the shard's thread before the services and modules. Before run().
+  template <class T>
+    requires std::copy_constructible<std::remove_cvref_t<T>>
+  bot& provide(T obj) {
+    provided_.template add<std::remove_cvref_t<T>>([o = std::move(obj)] { return o; });
+    return *this;
+  }
+  // (old form, removed by plan 5a task 8) something a constructor takes, made by `factory()`
   template <class T, class F>
-  app& provide(F factory) {
+  bot& provide(F factory) {
     provided_.template add<T>(std::move(factory));
     return *this;
   }

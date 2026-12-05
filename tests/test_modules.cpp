@@ -350,7 +350,7 @@ static_assert(contains(modules::scan_error<^^::>(), "global namespace"));
 static_assert(contains(modules::scan_error<^^fx::plain_helper>(), "not a module"));
 static_assert(modules::scan_error<^^fx::early>().empty(), "one class as the only root");
 static_assert(modules::app_error<^^fx>().empty());
-static_assert(std::derived_from<cbot::app<^^fx>, cbot::bot> && cbot::app<^^fx>::module_list.size() == 3);
+static_assert(std::derived_from<cbot::bot<^^fx>, cbot::detail::runtime> && cbot::bot<^^fx>::module_list.size() == 3);
 
 static_assert(contains(modules::tables<^^twice>::clash, "command 'go' is handled by two modules: one::go and two::go"),
               "Review Focus 3: two modules with one command");
@@ -598,8 +598,8 @@ void roles() {
 
 int main() {
   expect(true, "tasks 8-9: the rules and the scan are static_asserts");
-  cbot::app<^^fx> a(std::string("0:test"));  // builds; run() is not called
-  expect(a.settings().token == "0:test", "app<Roots...> is a bot");
+  cbot::bot<^^fx> a(std::string("0:test"));  // builds; run() is not called
+  expect(a.settings().token == "0:test", "bot<Roots...> keeps its config");
   injection();
   dispatch();
   texts();

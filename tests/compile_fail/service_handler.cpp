@@ -6,5 +6,5 @@ struct [[=cbot::service("s")]] s {
   [[=cbot::on::command("x")]] std::string x(cbot::context&) { return "x"; }
 };
 }  // namespace s1
-static_assert(sizeof(cbot::app<^^s1>) > 0);
+static_assert(sizeof(cbot::bot<^^s1>) > 0);
 int main() {}

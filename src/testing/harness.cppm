@@ -31,7 +31,11 @@ class harness {
  public:
   using set_type = modules::shard_set<Roots...>;
 
-  explicit harness(harness_options o = {}) : bot_(fake_bot_options{.threads = o.threads, .storage = o.storage}) {
+  // `provided`: the test's own objects for the constructors (as cbot::bot::provide): a copy per shard.
+  template <class... P>
+    requires(std::copy_constructible<P> && ...)
+  explicit harness(harness_options o = {}, P... provided) : bot_(fake_bot_options{.threads = o.threads, .storage = o.storage}) {
+    (provided_.template add<P>([v = std::move(provided)] { return v; }), ...);
     if (o.virtual_time) bot_.loop().use_manual_time();
     sets_.resize(bot_.threads());
     bot_.routes().use_modules(&modules::tables<Roots...>::rules);
@@ -39,7 +43,8 @@ class harness {
       auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::app: entities, then modules
       steps.emplace_back([this, i, &s, json, sjson] {
         sets_[i] = std::make_unique<set_type>(modules::shard_env{
-            .shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .modules_json = json, .services_json = sjson});
+            .shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .modules_json = json, .services_json = sjson,
+            .provided = &provided_});
         s.modules = sets_[i].get();
         return sets_[i]->start();
       });
@@ -122,6 +127,7 @@ class harness {
   }
 
   fake_bot bot_;
+  modules::providers provided_;  // before sets_: the shards' sets read it while they live
   std::vector<std::unique_ptr<set_type>> sets_;
   std::vector<sent> last_;
   std::vector<std::vector<std::pair<std::string, std::string>>> keyboards_;
