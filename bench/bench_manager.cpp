@@ -3,10 +3,26 @@
 //                                                   against one SELECT ... IN (...): us per batch
 //   bench_manager --shards [n]                      on_shard round trip, 4 shards: ns per call
 //   bench_manager --turn [n]                        an uncontended async_mutex lock + unlock: ns
+// Plan 4d task 12, the manager itself (role memory; the entity: an integer key, an int, a short string):
+//   bench_manager --manager [n]         mgr_get_hit, entity copy, memory put, mgr_update, mgr_update_behind
+//   bench_manager --manager-remote [n]  mgr_get_remote, mgr_update_remote: 4 shards, a key another shard owns
 import std;
 import cbot.core;
 import cbot.storage;
+import cbot.storage.collection;
 import cbot.storage.database;
+import cbot.manager;
+
+struct [[=cbot::entity("bench")]] bench_entity {
+  [[=cbot::key]] std::int64_t id = 0;
+  int a = 0;
+  std::string name;
+};
+struct [[=cbot::entity("bench_wb"), =cbot::write_behind(std::chrono::seconds(3600))]] bench_behind {
+  [[=cbot::key]] std::int64_t id = 0;
+  int a = 0;
+  std::string name;
+};
 
 using namespace cbot;
 using clock_type = std::chrono::steady_clock;
@@ -88,6 +104,68 @@ task<void> turn_bench(long n) {
   std::println("async_mutex lock + unlock, uncontended: {:.1f} ns", us_per(t0, t1, n) * 1000);
 }
 
+double ns_per(clock_type::time_point a, clock_type::time_point b, long n) { return us_per(a, b, n) * 1000; }
+
+task<void> manager_bench(long n) {
+  std::map<std::string, std::string> roles{{"default", "memory"}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  manager<bench_entity> m(*st);
+  manager<bench_behind> mb(*st);
+  bench_entity e0;
+  e0.id = 1;
+  e0.name = "Ann";
+  (void)co_await m.insert(e0);
+  bench_behind b0;
+  b0.id = 1;
+  b0.name = "Ann";
+  (void)co_await mb.insert(b0);
+  long sum = 0;
+  auto t0 = clock_type::now();
+  for (long i = 0; i < n; ++i) {
+    auto u = co_await m.get(1);
+    sum += u->a + long(u->name.size());
+  }
+  auto t1 = clock_type::now();
+  bench_entity src = e0;
+  for (long i = 0; i < n; ++i) {
+    src.a = int(i);
+    bench_entity c = src;  // what a hit copies out
+    sum += c.a + long(c.name.size());
+    asm volatile("" : : "r"(&c) : "memory");
+  }
+  auto t2 = clock_type::now();
+  auto* col = co_await st->cols().open<std::int64_t, bench_entity>("bench");
+  long u = n / 10;
+  for (long i = 0; i < u; ++i) {
+    src.a = int(i);
+    sum += long(co_await col->put(1, src) & 1);
+  }
+  auto t3 = clock_type::now();
+  for (long i = 0; i < u; ++i) co_await m.update(1, [](bench_entity& x) { ++x.a; });
+  auto t4 = clock_type::now();
+  for (long i = 0; i < u; ++i) co_await mb.update(1, [](bench_behind& x) { ++x.a; });
+  auto t5 = clock_type::now();
+  co_await mb.close();
+  std::println("mgr_get_hit       {:7.1f} ns  (entity copy {:.1f} ns)", ns_per(t0, t1, n), ns_per(t1, t2, n));
+  std::println("mem_put           {:7.1f} ns", ns_per(t2, t3, u));
+  std::println("mgr_update        {:7.1f} ns", ns_per(t3, t4, u));
+  std::println("mgr_update_behind {:7.1f} ns  (checksum {})", ns_per(t4, t5, u), sum % 7);
+}
+
+task<void> manager_remote_bench(manager<bench_entity>& m, std::int64_t key, long n) {
+  long sum = 0;
+  auto t0 = clock_type::now();
+  for (long i = 0; i < n; ++i) {
+    auto u = co_await m.get(key);
+    sum += u->a;
+  }
+  auto t1 = clock_type::now();
+  for (long i = 0; i < n; ++i) co_await m.update(key, [](bench_entity& x) { ++x.a; });
+  auto t2 = clock_type::now();
+  std::println("mgr_get_remote    {:7.0f} ns", ns_per(t0, t1, n));
+  std::println("mgr_update_remote {:7.0f} ns  (checksum {})", ns_per(t1, t2, n), sum % 7);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -106,6 +184,36 @@ int main(int argc, char** argv) {
       } else {
         while (!done.load()) co_await sleep(std::chrono::milliseconds(1));
       }
+    });
+  } else if (mode == "--manager") {
+    event_loop loop;
+    loop.run(manager_bench(argc > 2 ? std::atol(argv[2]) : 10'000'000));
+  } else if (mode == "--manager-remote") {
+    long n = argc > 2 ? std::atol(argv[2]) : 100'000;
+    std::atomic<int> opened{0};
+    std::atomic<bool> done{false};
+    std::int64_t key = 1;
+    while (owner_shard(key, 4) == 0) ++key;  // owned by another shard
+    shards rt({.threads = 4});
+    rt.run<void>([&](std::size_t i) -> task<void> {
+      std::map<std::string, std::string> roles{{"default", "memory"}};
+      auto st = co_await storage::shard_storage::open(std::move(roles), {});
+      manager_set ms(*st);
+      auto& m = ms.get<bench_entity>();
+      co_await m.open();
+      opened.fetch_add(1);
+      while (opened.load() < 4) co_await sleep(std::chrono::milliseconds(1));
+      if (i == 0) {
+        bench_entity e;
+        e.id = key;
+        e.name = "Ann";
+        (void)co_await m.insert(e);
+        co_await manager_remote_bench(m, key, n);
+        done.store(true);
+      } else {
+        while (!done.load()) co_await sleep(std::chrono::milliseconds(1));
+      }
+      co_await ms.close();
     });
   } else {
     long n = argc > 2 ? std::atol(argv[2]) : 10'000'000;
