@@ -155,9 +155,9 @@ bot_data& context::own_data() {
   return *s_->data;
 }
 
-bot_base& context::bot() {
-  if (!s_->owner) throw cbot::error("c.bot() is available in a bot started with bot::run()");
-  return *s_->owner;
+const tg::user& context::me() {
+  if (!s_->owner) throw cbot::error("c.me() is known in a running bot (after getMe)");
+  return s_->owner->me();
 }
 
 const i18n& context::texts() const {

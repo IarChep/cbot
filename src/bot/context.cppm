@@ -167,7 +167,7 @@ struct bot_data {
 // days, unless the config's collections say otherwise.
 task<bot_data> open_bot_data(storage::collections& cols, std::chrono::seconds dialog_timeout);
 
-// The part of cbot::bot that handlers reach through c.bot(): the class bot itself lives in module
+// The runtime's per-shard parts (api, storage, managers, getMe) the library reaches: the runtime lives in module
 // cbot.app, which depends on this one.
 class bot_base {
  public:
@@ -343,7 +343,7 @@ class context {
   inline task<void> with_db(std::string_view role, F f) {
     co_await with_db_in(role, f, storage::builtin_providers{});
   }
-  bot_base& bot();             // throws cbot::error outside a running bot
+  const tg::user& me();        // the bot itself (getMe); cbot::error outside a running bot
   // This shard's manager of entity T (spec F; made on first use).
   template <entity_type T>
   inline cbot::manager<T>& manager() {

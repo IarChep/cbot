@@ -29,14 +29,14 @@ async_generator<std::size_t> daily(std::chrono::seconds utc_time_of_day);
 // restart: the job is a struct, stored in the collection "jobs" under its id, and handled by the function registered
 // for its type:
 //   b.jobs.on<reminder>([](bot& b, reminder r) -> task<> { ... });
-//   auto id = co_await c.bot().jobs.after(10s, reminder{c.chat_id(), "tea"});
+//   auto id = co_await c.jobs().after(10s, reminder{c.chat_id(), "tea"});
 // At least once: the record is removed after the handler ran (a crash in between repeats it); a
 // handler that throws is logged and its record removed (no retries).
 //
 // Under shards every shard has its own scheduler (a fork of the bot's): closures run on the shard
 // that creates them, and a persistent job runs on shard_of(its [[=cbot::shard_key]] field), else on
 // the shard that schedules it (shard 0 for jobs loaded at start). Calling a scheduler of another
-// shard of the same runtime (c.bot().jobs from any handler) uses the calling shard's.
+// shard of the same runtime (c.jobs() from any handler) uses the calling shard's.
 class jobs_t {
  public:
   using job = std::move_only_function<task<void>()>;
