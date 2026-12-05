@@ -32,6 +32,8 @@ struct command_name {
 // The rules of cbot::app's modules (spec C.6), made at compile time. The router checks them first
 // at each stage of rule selection; an entry calls the module's method directly through a generated
 // function (no std::function, no virtual call, no string search but a binary one over commands).
+class next;
+
 struct module_rules {
   using call_fn = task<void> (*)(void* shard_modules, context&);
   using check_fn = task<bool> (*)(void* shard_modules, context&);  // guards, one of them async
@@ -65,6 +67,15 @@ struct module_rules {
     std::string_view dialog;
   };
   std::span<const interrupted_entry> interrupted = {};
+  // The modules' on::middleware(cbot::everywhere), in module order, and their one on::error(everywhere).
+  struct everywhere_mw {
+    std::uint32_t module = 0;
+    task<void> (*call)(void* shard_modules, context&, next) = nullptr;
+  };
+  using error_fn = task<void> (*)(void* shard_modules, context&, std::exception_ptr);
+  std::span<const everywhere_mw> middleware = {};
+  error_fn error = nullptr;
+  std::uint32_t error_module = 0;
 };
 
 class router;
@@ -81,6 +92,10 @@ class next {
   friend class router;
   struct chain {
     std::vector<std::copyable_function<task<void>(context&, next)>*> mw;
+    // then the modules' on::middleware(everywhere) (switched-off modules skipped)
+    std::span<const module_rules::everywhere_mw> module_mw = {};
+    void* mods = nullptr;
+    bool (*enabled)(void* shard_modules, std::uint32_t module) = nullptr;
     std::move_only_function<task<void>()> last;
     context* c;
   };
@@ -250,6 +265,10 @@ class router {
   // A failure outside dispatch (a handler stopped for running out of time): on_error, or the log
   // and a "something went wrong" reply.
   task<void> report_failure(context& ctx, std::exception_ptr e);
+  // A module's on::error(cbot::everywhere) takes this context's failures (its module switched on).
+  inline bool module_error(context& ctx) const noexcept {
+    return modules_ && modules_->error && (!modules_->enabled || modules_->enabled(ctx.env().modules, modules_->error_module));
+  }
   // Same middleware and error handling, `last` instead of rule selection (the dispatcher: answers to ask()).
   task<void> dispatch(context& ctx, std::move_only_function<task<void>(context&)> last);
   // Rule selection and the rule's own middleware, without the root's middleware.

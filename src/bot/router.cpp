@@ -283,12 +283,18 @@ task<void> next::around(context& c, const std::copyable_function<task<void>(cont
 }
 
 task<void> next::run(chain& ch, std::size_t i) {
-  if (i == ch.mw.size()) {
-    co_await ch.last();
+  bool called = false;
+  if (i < ch.mw.size()) {
+    co_await (*ch.mw[i])(*ch.c, next(ch, i + 1, called));
     co_return;
   }
-  bool called = false;
-  co_await (*ch.mw[i])(*ch.c, next(ch, i + 1, called));
+  for (auto j = i - ch.mw.size(); j < ch.module_mw.size(); ++j, ++i) {
+    auto& m = ch.module_mw[j];
+    if (ch.enabled && !ch.enabled(ch.mods, m.module)) continue;
+    co_await m.call(ch.mods, *ch.c, next(ch, i + 1, called));
+    co_return;
+  }
+  co_await ch.last();
 }
 
 bool router::matches(const rule& r, const context& c) const {
@@ -306,6 +312,11 @@ task<void> router::dispatch(context& ctx, std::move_only_function<task<void>(con
   try {
     next::chain ch;
     for (auto& m : scope_->mw) ch.mw.push_back(&m);
+    if (modules_) {
+      ch.module_mw = modules_->middleware;
+      ch.mods = ctx.env().modules;
+      ch.enabled = modules_->enabled;
+    }
     ch.last = [&last, &ctx] { return last(ctx); };
     ch.c = &ctx;
     co_await next::run(ch, 0);
@@ -454,7 +465,7 @@ task<void> router::run_rule(rule& r, context& ctx) {
 }
 
 task<void> router::report_failure(context& ctx, std::exception_ptr e) {
-  if (on_error_) {
+  if (on_error_ || module_error(ctx)) {
     co_await report(ctx, e);
     co_return;
   }
@@ -508,6 +519,16 @@ task<void> router::report(context& ctx, std::exception_ptr e) {
   } catch (const dialog_cancelled&) {
     co_return;  // a dialog that ended without an answer is not a failure
   } catch (...) {
+  }
+  if (module_error(ctx)) {  // a module's on::error(cbot::everywhere)
+    std::exception_ptr secondary;
+    try {
+      co_await modules_->error(ctx.env().modules, ctx, e);
+    } catch (...) {
+      secondary = std::current_exception();  // the error handler itself failed
+    }
+    if (secondary) log::exception(secondary);
+    co_return;
   }
   if (!on_error_) {
     log::exception(e);

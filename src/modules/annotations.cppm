@@ -21,6 +21,11 @@ struct priority {
   int value;
 };
 
+// on::middleware(cbot::everywhere), on::error(cbot::everywhere): for every handler of the bot, not
+// only the module's own.
+struct everywhere_t {};
+inline constexpr everywhere_t everywhere{};
+
 // [[=cbot::disabled]] on a module: left out of the app at compile time.
 struct disabled_t {};
 inline constexpr disabled_t disabled{};
@@ -112,9 +117,20 @@ consteval update_t<P> update(P field) {
   return {field};
 }
 
-struct middleware_t {};
-inline constexpr middleware_t middleware{};  // f(context&, next): wraps this module's handlers
-struct error_t {};
-inline constexpr error_t error{};  // f(context&, std::exception_ptr): this module's failures
+// on::middleware: f(context&, next) wraps this module's handlers; on::middleware(cbot::everywhere):
+// every handler of the bot (and the answers to ask()), in module order (priority, then name),
+// outside the modules' own.
+struct middleware_t {
+  bool everywhere = false;
+  consteval middleware_t operator()(cbot::everywhere_t) const { return {true}; }
+};
+inline constexpr middleware_t middleware{};
+// on::error: f(context&, std::exception_ptr) gets this module's failures; on::error(cbot::everywhere):
+// the failures no module's own on::error took (one in the bot).
+struct error_t {
+  bool everywhere = false;
+  consteval error_t operator()(cbot::everywhere_t) const { return {true}; }
+};
+inline constexpr error_t error{};
 
 }  // namespace cbot::on

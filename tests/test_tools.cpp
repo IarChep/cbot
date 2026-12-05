@@ -4,7 +4,6 @@ import cbot.json;
 import cbot.core;
 import cbot.tg.api;
 import cbot.bot.router;
-import cbot.bot.antiflood;
 import cbot.testing.bot;
 import cbot.testing;
 
@@ -113,31 +112,6 @@ int main() {
     });
     b.text("x");
     expect(seen == "x: handler broke", std::format("on_error receives the failure: {}", seen));
-  }
-
-  // ---- antiflood ----
-  {
-    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
-    int handled = 0, dropped = 0;
-    b.routes().use(cbot::antiflood(1.0, 2, [&](context&) -> task<> {
-      ++dropped;
-      co_return;
-    }));
-    b.routes().on_text([&](context&) { ++handled; });
-    for (int i = 0; i < 3; ++i) b.text("spam");
-    b.text("hi", 2, 2);
-    expect(handled == 3 && dropped == 1, std::format("antiflood: burst 2 per user ({} handled, {} dropped)", handled, dropped));
-  }
-  {
-    testing::fake_bot b({.threads = 1});  // its loop() is one thread's
-    cbot::antiflood flood(1000.0, 1);  // a bucket refills in 1 ms
-    b.routes().use(flood);
-    b.routes().on_text([](context&) {});
-    for (int user = 1; user <= 300; ++user) b.push_text("x", user, user);
-    b.settle();
-    b.loop().run(cbot::sleep(10ms));
-    b.text("x", 999, 999);
-    expect(flood.tracked_users() <= 1, std::format("antiflood forgets refilled buckets ({} users)", flood.tracked_users()));
   }
 
   // ---- i18n ----

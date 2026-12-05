@@ -69,6 +69,14 @@ consteval kind kind_of(info a) {
   return kind::error;
 }
 
+// on::middleware(everywhere) / on::error(everywhere): for every handler of the bot.
+consteval bool is_everywhere(info a) {
+  auto t = plain(std::meta::type_of(a));
+  if (t == ^^cbot::on::middleware_t) return std::meta::extract<cbot::on::middleware_t>(a).everywhere;
+  if (t == ^^cbot::on::error_t) return std::meta::extract<cbot::on::error_t>(a).everywhere;
+  return false;
+}
+
 consteval std::string_view kind_name(kind k) {
   constexpr std::array names{"on::command", "on::button", "on::state", "on::text", "on::media", "on::edited",
                              "on::channel_post", "on::inline_query", "on::update", "on::middleware", "on::error"};

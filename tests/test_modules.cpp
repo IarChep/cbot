@@ -403,6 +403,85 @@ void injection() {
   expect(e.contains("modules.zeta.size: expected integer"), "a module's config error names its path: " + e);
 }
 
+// ---- plan 5a task 3: middleware and errors for every handler (everywhere) ----
+namespace ew {
+std::mutex g_mx;
+std::vector<std::string> g_log;
+std::atomic<int> g_errors{0};
+void note(std::string s) {
+  std::lock_guard l(g_mx);
+  g_log.push_back(std::move(s));
+}
+struct [[=cbot::module("ew_outer"), =cbot::priority(1)]] outer {
+  [[=cbot::on::middleware(cbot::everywhere)]] task<> mw(context& c, next n);
+};
+struct [[=cbot::module("ew_inner")]] inner {
+  [[=cbot::on::middleware(cbot::everywhere)]] task<> mw(context& c, next n);
+  [[=cbot::on::error(cbot::everywhere)]] task<> failed(context& c, std::exception_ptr e);
+};
+struct [[=cbot::module("ew_own")]] own {
+  [[=cbot::on::middleware]] task<> mine(context& c, next n);
+  [[=cbot::on::command("own")]] std::string own_cmd(context&) {
+    note("handler");
+    return "own";
+  }
+  [[=cbot::on::command("boom")]] std::string boom(context&) { throw std::runtime_error("boom"); }
+  [[=cbot::on::command("again")]] std::string again(context&) { throw std::runtime_error("again"); }
+  [[=cbot::on::command("name")]] task<> name(context& c);
+};
+struct [[=cbot::module("ew_plain")]] plain {
+  [[=cbot::on::command("plain")]] std::string go(context&) {
+    note("handler");
+    return "plain";
+  }
+};
+task<> outer::mw(context&, next n) {
+  note("mw1");
+  co_await n();
+}
+task<> inner::mw(context&, next n) {
+  note("mw0");
+  co_await n();
+}
+task<> inner::failed(context& c, std::exception_ptr e) {
+  g_errors.fetch_add(1);
+  if (describe(e).contains("again")) throw std::runtime_error("the error handler failed too");
+  co_await c.reply("everywhere: " + describe(e));
+}
+task<> own::mine(context&, next n) {
+  note("own");
+  co_await n();
+}
+task<> own::name(context& c) {
+  auto a = co_await c.ask("name?");
+  co_await c.reply("hi " + a);
+}
+}  // namespace ew
+
+void everywhere_tests() {
+  for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
+    testing::harness<^^ew> t({.threads = n});
+    ew::g_log.clear();
+    t.user(1).send("/own");
+    expect(ew::g_log == std::vector<std::string>{"mw1", "mw0", "own", "handler"},
+           std::format("N={}: everywhere middleware by priority, then the module's own, then the handler", n));
+    ew::g_log.clear();
+    t.user(1).send("/plain");
+    expect(ew::g_log == std::vector<std::string>{"mw1", "mw0", "handler"}, std::format("N={}: everywhere middleware on another module's handler", n));
+    ew::g_errors = 0;
+    expect(t.user(2).send("/boom").size() > 0 && t.replied("everywhere: boom") && ew::g_errors == 1,
+           std::format("N={}: a failure no module's own on::error took goes to on::error(everywhere)", n));
+    t.user(2).send("/again");
+    expect(ew::g_errors == 2 && t.user(2).send("/plain").size() > 0 && t.replied("plain"),
+           std::format("N={}: on::error(everywhere) failing itself: logged, the bot goes on", n));
+    t.user(3).send("/name");
+    ew::g_log.clear();
+    t.user(3).send("Ann");
+    expect(t.replied("hi Ann") && ew::g_log.size() >= 2 && ew::g_log[0] == "mw1" && ew::g_log[1] == "mw0",
+           std::format("N={}: the answer to ask() passes the everywhere middleware", n));
+  }
+}
+
 bool replied(const std::vector<testing::sent>& out, std::string_view text) {
   return std::ranges::any_of(out, [&](auto& s) { return s.json.contains(text); });
 }
@@ -606,5 +685,6 @@ int main() {
   bench();
   roles();
   managers();
+  everywhere_tests();
   return finish();
 }

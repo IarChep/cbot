@@ -34,12 +34,29 @@ consteval std::vector<handler_info> handlers_of(std::span<const info> list) {
   return out;
 }
 
+// The module's own on::middleware / on::error (not the `everywhere` ones), or ^^void.
 consteval info method_of_kind(info m, kind k) {
   for (auto f : std::meta::members_of(m, std::meta::access_context::unchecked()))
     if (std::meta::is_function(f))
-      if (auto ons = on_of(f); !ons.empty() && kind_of(ons[0]) == k) return f;
+      if (auto ons = on_of(f); !ons.empty() && kind_of(ons[0]) == k && !is_everywhere(ons[0])) return f;
   return ^^void;
 }
+
+struct everywhere_info {
+  std::uint32_t module;  // index in the rule-ordered module list
+  info method;
+};
+// The modules' on::middleware(everywhere) or on::error(everywhere), in module order.
+consteval std::vector<everywhere_info> everywhere_of(std::span<const info> list, kind k) {
+  std::vector<everywhere_info> out;
+  for (std::size_t i = 0; i < list.size(); ++i)
+    for (auto f : std::meta::members_of(list[i], std::meta::access_context::unchecked()))
+      if (std::meta::is_function(f))
+        if (auto ons = on_of(f); !ons.empty() && kind_of(ons[0]) == k && is_everywhere(ons[0]))
+          out.push_back({std::uint32_t(i), f});
+  return out;
+}
+
 
 // [[=cbot::timeout(d)]] on a handler, in ms; -1 = none.
 consteval std::int64_t timeout_of(info f) {
@@ -210,6 +227,16 @@ task<void> body(M& m, context& c) {
   } else {
     co_await cbot::detail::deliver(c, [&] { return m.[:F:](c); });
   }
+}
+
+// A module's on::middleware(everywhere) / on::error(everywhere), called by the router for every handler.
+template <class Set, class M, info F>
+task<void> call_everywhere_mw(void* s, context& c, next n) {
+  return self<Set, M>(s).[:F:](c, std::move(n));
+}
+template <class Set, class M, info F>
+task<void> call_everywhere_error(void* s, context& c, std::exception_ptr e) {
+  return self<Set, M>(s).[:F:](c, std::move(e));
 }
 
 // One handler: the module's on::middleware around it, the module's on::error after a failure.
@@ -426,6 +453,8 @@ struct tables {
     return a;
   }();
 
+  static constexpr auto error_list = std::define_static_array(detail::everywhere_of(list, kind::error));
+
   // Two modules with one command, button type or state: the first such pair.
   static constexpr std::string_view clash = []() -> std::string_view {
     auto dup = [](std::string_view what, const module_rules::entry& a, const module_rules::entry& b) {
@@ -440,6 +469,9 @@ struct tables {
     for (std::size_t i = 1; i < states.size(); ++i)
       if (states[i].key == states[i - 1].key)
         return std::define_static_string(dup("state '" + detail::str(states[i].key) + "'", states[i - 1], states[i]));
+    if (error_list.size() > 1)
+      return std::define_static_string("on::error(cbot::everywhere) in two modules: " + detail::str(names[error_list[0].module]) +
+                                       " and " + detail::str(names[error_list[1].module]) + " (one for the whole bot)");
     return std::string_view();
   }();
 
@@ -458,7 +490,24 @@ struct tables {
     return a;
   }();
 
-  static constexpr module_rules rules{commands, buttons, states, others, names, &enabled, interrupted};
+  static constexpr auto mw_list = std::define_static_array(detail::everywhere_of(list, kind::middleware));
+  static constexpr auto middleware = [] {
+    std::array<module_rules::everywhere_mw, mw_list.size()> a{};
+    [[maybe_unused]] std::size_t j = 0;
+    template for (constexpr auto e : mw_list) {
+      a[j++] = {e.module, &detail::call_everywhere_mw<set_type, typename[:list[e.module]:], e.method>};
+    }
+    return a;
+  }();
+  static constexpr module_rules::error_fn everywhere_error = [] -> module_rules::error_fn {
+    if constexpr (error_list.empty())
+      return nullptr;
+    else
+      return &detail::call_everywhere_error<set_type, typename[:list[error_list[0].module]:], error_list[0].method>;
+  }();
+
+  static constexpr module_rules rules{commands, buttons, states, others, names, &enabled, interrupted, middleware,
+                                      everywhere_error, error_list.empty() ? 0u : error_list[0].module};
 };
 
 }  // namespace cbot::modules

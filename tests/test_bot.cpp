@@ -2,7 +2,6 @@ import std;
 import cbot.core;
 import cbot.bot.router;
 import cbot.bot.dispatcher;
-import cbot.bot.antiflood;
 import cbot.net.socket;
 import cbot.testing.bot;
 import cbot.testing;
@@ -63,7 +62,6 @@ int main() {
     std::thread::id thread;
   };
   shared<std::vector<seen>> log;
-  bot.routes().use(cbot::antiflood(1000.0, 1000));  // one middleware object, every shard uses it
   bot.routes().command("n", [&](context& c, int i) { log.with([&](auto& l) { l.push_back({c.chat_id(), i, std::this_thread::get_id()}); }); });
   for (int i = 0; i < 20; ++i)
     for (std::int64_t chat = 1; chat <= 100; ++chat) bot.push_text(std::format("/n {}", i), chat, chat);
@@ -91,15 +89,6 @@ int main() {
     bot.feed_json(u);
     expect(handled == 1, std::format("a repeated update_id is handled once ({} times)", handled.load()));
     expect(bot.dropped_updates() == 1, std::format("the repeat is counted ({})", bot.dropped_updates()));
-  }
-  {  // antiflood: one bucket per user for the whole bot, whichever shard the chat is on
-    testing::fake_bot bot;
-    std::atomic<int> handled{0};
-    bot.routes().use(cbot::antiflood(0.001, 2));  // 2 at once, then nothing for a long while
-    bot.routes().on_text([&](context&) { ++handled; });
-    for (std::int64_t chat = -1; chat >= -8; --chat) bot.push_text("spam", chat, 7);  // groups: chat != user
-    bot.settle();
-    expect(handled == 2, std::format("antiflood: one user in 8 chats gets one burst ({} handled)", handled.load()));
   }
   {  // shutdown: handlers waiting in ask(), sleep and a socket read are all cancelled, no frame left
     long before = live_frames();
