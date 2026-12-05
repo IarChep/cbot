@@ -18,6 +18,9 @@ using job_store = storage::collection<std::string, job_record>;
 
 // Next `time_of_day` (UTC) strictly after `now`.
 std::chrono::sys_seconds next_daily(std::chrono::sys_seconds now, std::chrono::seconds time_of_day);
+// Ticks 1, 2, 3, ... at `utc_time_of_day` (seconds after midnight UTC) every day — as every(), for a
+// service's run(): while (co_await ticks.next()) ...
+async_generator<std::size_t> daily(std::chrono::seconds utc_time_of_day);
 
 // Scheduled work on the event loop (reminders, mailings, cleanups). A job that throws is logged;
 // repeating jobs keep their schedule.
@@ -69,9 +72,17 @@ class jobs_t {
   inline task<std::string> after(std::chrono::seconds delay, const T& payload) {
     return at(std::chrono::system_clock::now() + delay, payload);
   }
+  // A persistent job type's handler that takes only the job (a module's on::job, registered on
+  // every shard's own scheduler: not copied by fork_of, so a shard registering its handlers never
+  // races another shard forking the prototype); registering a type again replaces its handler.
+  template <json::serializable T, class Fn>
+  jobs_t& on_job(Fn handler);
   template <json::serializable T>
   inline task<std::string> at(std::chrono::system_clock::time_point when, const T& payload) {
     if (!store_) throw cbot::error("jobs are available after the bot has started");
+    if (!handles(std::string(json::qualified_name<T>())))  // refused now, not lost when it is due
+      throw cbot::error(std::format("jobs: no handler for job type {} (mark a module method [[=cbot::on::job]])",
+                                    json::qualified_name<T>()));
     return schedule(std::string(json::qualified_name<T>()), json::serialize(payload),
                     std::chrono::duration_cast<std::chrono::seconds>(when.time_since_epoch()).count());
   }
@@ -112,6 +123,19 @@ class jobs_t {
   using key_fn = std::optional<std::int64_t> (*)(const std::string& payload);
   std::unordered_map<std::string, typed_handler> typed_;  // qualified type name -> handler
   std::unordered_map<std::string, key_fn> keys_;          // qualified type name -> its shard key
+  std::unordered_map<std::string, typed_handler> module_typed_;  // on_job: this scheduler's own, not forked
+  std::unordered_map<std::string, key_fn> module_keys_;
+  bool handles(const std::string& type) const { return module_typed_.contains(type) || typed_.contains(type); }
+  const key_fn* key_of(const std::string& type) const {
+    if (auto k = module_keys_.find(type); k != module_keys_.end()) return &k->second;
+    if (auto k = keys_.find(type); k != keys_.end()) return &k->second;
+    return nullptr;
+  }
+  typed_handler* handler_of(const std::string& type) {
+    if (auto h = module_typed_.find(type); h != module_typed_.end()) return &h->second;
+    if (auto h = typed_.find(type); h != typed_.end()) return &h->second;
+    return nullptr;
+  }
   std::any owner_;
   job_store* store_ = nullptr;
   shards* runtime_ = nullptr;  // set by attach() under shards
@@ -135,6 +159,27 @@ consteval std::meta::info shard_key_of() {
 template <class M> struct job_owner;
 template <class C, class R, class O, class... A> struct job_owner<R (C::*)(O, A...)> { using type = O; };
 template <class C, class R, class O, class... A> struct job_owner<R (C::*)(O, A...) const> { using type = O; };
+
+template <json::serializable T, class Fn>
+jobs_t& jobs_t::on_job(Fn handler) {
+  auto key = std::string(json::qualified_name<T>());
+  module_typed_.insert_or_assign(key, [f = std::move(handler)](std::any&, std::string payload) mutable {
+    auto v = json::parse<T>(payload);
+    if (!v) throw storage_error(std::format("job {}: {}", json::qualified_name<T>(), v.error()));
+    return f(std::move(*v));
+  });
+  module_keys_.insert_or_assign(key, [](const std::string& payload) -> std::optional<std::int64_t> {
+    constexpr auto m = shard_key_of<T>();
+    if constexpr (m == std::meta::info{}) {
+      return std::nullopt;
+    } else {
+      auto v = json::parse<T>(payload);
+      if (!v) return std::nullopt;
+      return std::int64_t((*v).[:m:]);
+    }
+  });
+  return *this;
+}
 
 template <json::serializable T, class Fn>
 jobs_t& jobs_t::on(Fn handler) {

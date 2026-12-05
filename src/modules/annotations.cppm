@@ -120,6 +120,11 @@ consteval update_t<P> update(P field) {
 // on::middleware: f(context&, next) wraps this module's handlers; on::middleware(cbot::everywhere):
 // every handler of the bot (and the answers to ask()), in module order (priority, then name),
 // outside the modules' own.
+// on::job: f(cbot::job_context&, T) -> task<> runs a persistent job of type T scheduled with
+// c.jobs().after(delay, T{...}) (one handler per job type in the bot).
+struct job_t {};
+inline constexpr job_t job{};
+
 struct middleware_t {
   bool everywhere = false;
   consteval middleware_t operator()(cbot::everywhere_t) const { return {true}; }

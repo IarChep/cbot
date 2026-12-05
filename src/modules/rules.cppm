@@ -10,7 +10,7 @@ export import cbot.modules.annotations;
 
 export namespace cbot::modules {
 
-enum class kind { command, button, state, text, media, edited, channel_post, inline_query, update, middleware, error };
+enum class kind { command, button, state, text, media, edited, channel_post, inline_query, update, middleware, error, job };
 
 }  // namespace cbot::modules
 
@@ -66,6 +66,7 @@ consteval kind kind_of(info a) {
   if (t == ^^cbot::on::channel_post_t) return kind::channel_post;
   if (t == ^^cbot::on::inline_query_t) return kind::inline_query;
   if (t == ^^cbot::on::middleware_t) return kind::middleware;
+  if (t == ^^cbot::on::job_t) return kind::job;
   return kind::error;
 }
 
@@ -79,7 +80,7 @@ consteval bool is_everywhere(info a) {
 
 consteval std::string_view kind_name(kind k) {
   constexpr std::array names{"on::command", "on::button", "on::state", "on::text", "on::media", "on::edited",
-                             "on::channel_post", "on::inline_query", "on::update", "on::middleware", "on::error"};
+                             "on::channel_post", "on::inline_query", "on::update", "on::middleware", "on::error", "on::job"};
   return names[std::size_t(k)];
 }
 
@@ -209,6 +210,10 @@ consteval std::string rules_error_of() {
         auto got = detail::signature(m);
         if (ons.size() > 1) {
           err = h + "more than one cbot::on:: annotation";
+        } else if (k == kind::job) {
+          if (!is_public(m) || is_static_member(m) || params.size() != 2 || type_of(params[0]) != ^^cbot::job_context& ||
+              r != ^^cbot::task<void> || !std::meta::is_class_type(detail::plain(remove_reference(type_of(params[1])))))
+            err = h + "on::job takes (job_context&, T) with T a job struct and returns task<>; a public, non-static method, got " + got;
         } else if (!is_public(m)) {
           err = h + "a handler must be public";
         } else if (is_static_member(m)) {

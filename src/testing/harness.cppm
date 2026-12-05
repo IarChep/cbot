@@ -46,6 +46,7 @@ class harness {
             .shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .modules_json = json, .services_json = sjson,
             .provided = &provided_});
         s.modules = sets_[i].get();
+        modules::register_module_jobs(*sets_[i], s);
         return sets_[i]->start();
       });
       return modules::detail::run_steps(std::move(steps));

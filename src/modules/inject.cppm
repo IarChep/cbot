@@ -225,6 +225,20 @@ std::vector<detail::step> entity_openers(manager_set& managers) {
   return out;
 }
 
+namespace detail {
+// A module's on::job handler running one job on this shard (the module switched off: logged, the job
+// is dropped — it was taken from the store when it fired).
+template <class M, std::meta::info F, class T>
+task<void> run_module_job(M* m, services* s, T v) {
+  if (!m) {
+    log::warn("job {}: its module '{}' is switched off on this shard", json::qualified_name<T>(), module_name_of(^^M));
+    co_return;
+  }
+  job_context jc(*s);
+  co_await m->[:F:](jc, std::move(v));
+}
+}  // namespace detail
+
 // Why the modules cannot be made in some order ("" if they can): a dependency cycle.
 template <auto... Roots>
 consteval std::string_view cycle_error() {
@@ -516,5 +530,24 @@ class shard_set {
   modules_t mods_;
   std::optional<scope> runs_;  // the services' run(); made by the first one
 };
+
+
+// The modules' [[=cbot::on::job]] handlers on this shard's scheduler (cbot::bot and the test harness,
+// once the shard's set is made): the jobs of each type run its module's method on their shard.
+template <auto... Roots>
+void register_module_jobs(shard_set<Roots...>& set, services& s) {
+  if (!s.jobs) return;
+  template for (constexpr auto m : shard_set<Roots...>::modules()) {
+    using M = typename[:m:];
+    template for (constexpr auto f : std::define_static_array(std::meta::members_of(m, std::meta::access_context::unchecked()))) {
+      if constexpr (std::meta::is_function(f) && !detail::on_of(f).empty()) {
+        if constexpr (detail::kind_of(detail::on_of(f)[0]) == kind::job) {
+          using T = std::remove_cvref_t<typename[:std::meta::type_of(std::meta::parameters_of(f)[1]):]>;
+          s.jobs->template on_job<T>([mod = set.template get<M>(), sp = &s](T v) { return detail::run_module_job<M, f, T>(mod, sp, std::move(v)); });
+        }
+      }
+    }
+  }
+}
 
 }  // namespace cbot::modules

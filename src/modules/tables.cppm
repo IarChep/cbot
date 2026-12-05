@@ -356,7 +356,7 @@ consteval module_rules::entry make_entry() {
   return e;
 }
 
-consteval bool is_rule(kind k) { return k != kind::middleware && k != kind::error; }
+consteval bool is_rule(kind k) { return k != kind::middleware && k != kind::error && k != kind::job; }
 consteval bool keyed(kind k) { return k == kind::command || k == kind::button || k == kind::state; }
 
 }  // namespace cbot::modules::detail
@@ -469,6 +469,15 @@ struct tables {
     for (std::size_t i = 1; i < states.size(); ++i)
       if (states[i].key == states[i - 1].key)
         return std::define_static_string(dup("state '" + detail::str(states[i].key) + "'", states[i - 1], states[i]));
+    for (std::size_t a = 0; a < handlers.size(); ++a)
+      for (std::size_t b = a + 1; b < handlers.size(); ++b)
+        if (handlers[a].k == kind::job && handlers[b].k == kind::job &&
+            detail::plain(std::meta::remove_reference(std::meta::type_of(std::meta::parameters_of(handlers[a].method)[1]))) ==
+                detail::plain(std::meta::remove_reference(std::meta::type_of(std::meta::parameters_of(handlers[b].method)[1]))))
+          return std::define_static_string("job type '" +
+                                           std::string(std::meta::display_string_of(std::meta::type_of(std::meta::parameters_of(handlers[a].method)[1]))) +
+                                           "' has two on::job handlers: " + detail::str(names[handlers[a].index]) + " and " +
+                                           detail::str(names[handlers[b].index]));
     if (error_list.size() > 1)
       return std::define_static_string("on::error(cbot::everywhere) in two modules: " + detail::str(names[error_list[0].module]) +
                                        " and " + detail::str(names[error_list[1].module]) + " (one for the whole bot)");

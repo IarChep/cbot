@@ -215,6 +215,31 @@ struct services {
   std::chrono::milliseconds handler_timeout{60'000};  // active time of one handler; 0 = no limit
 };
 
+// What a module's on::job handler gets (a job has no chat and no user): this shard's API, storage,
+// managers and scheduler.
+class job_context {
+ public:
+  inline explicit job_context(services& s) noexcept : s_(&s) {}
+  inline tg::api& api() noexcept { return s_->api; }
+  inline storage::database& db() {
+    if (!s_->db) throw cbot::error("job_context::db(): the bot has no storage");
+    return *s_->db;
+  }
+  template <entity_type E>
+  inline cbot::manager<E>& manager() {
+    if (!s_->managers) throw cbot::error("job_context::manager<E>(): the bot has no storage");
+    return s_->managers->template get<E>();
+  }
+  inline jobs_t& jobs() {
+    if (!s_->jobs) throw cbot::error("job_context::jobs(): no scheduler here");
+    return *s_->jobs;
+  }
+  inline std::size_t shard() const noexcept { return shard_id(); }
+
+ private:
+  services* s_;
+};
+
 // What reply() can show under a message; keyboard / reply_keyboard / remove_keyboard() convert.
 using markup = std::variant<std::monostate, tg::inline_keyboard_markup, tg::reply_keyboard_markup,
                             tg::reply_keyboard_remove, tg::force_reply>;
@@ -327,6 +352,11 @@ class context {
   }
   inline fsm state() { return fsm(*this); }
   inline services& env() noexcept { return *s_; }
+  // This shard's scheduler: co_await c.jobs().after(10min, reminder{c.chat_id(), "tea"}).
+  inline jobs_t& jobs() {
+    if (!s_->jobs) throw cbot::error("c.jobs(): no scheduler here");
+    return *s_->jobs;
+  }
 
   // --- sending to this chat ---
   task<tg::sent_message> reply(std::string text, markup m = {});

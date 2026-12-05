@@ -86,6 +86,7 @@ class bot : public detail::runtime {
                                                                       .services_json = settings().services.text,
                                                                       .provided = &provided_});
         s.modules = sets_[i].get();  // the router finds this shard's modules here
+        modules::register_module_jobs(*sets_[i], s);  // the modules' on::job handlers on this shard
         return sets_[i]->start();
       });
       return modules::detail::run_steps(std::move(steps));
