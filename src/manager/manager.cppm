@@ -91,7 +91,23 @@ class manager final : public detail::manager_base {
     auto done = opening_;
     std::exception_ptr failed;
     try {
-      col_ = co_await st_->cols().template open<key_type, T>(std::string(policy.name));
+      auto* col = co_await st_->cols().template open<key_type, T>(std::string(policy.name));
+      if constexpr (policy.preload) {  // this shard's entities only: the others are their owners'
+        auto all = co_await col->scan();
+        for (auto& [k, v] : all)
+          if (owner_of(k) == shard_id() && !cache_.peek(k)) {
+            entry fresh;
+            fresh.value = std::move(v);
+            fresh.loaded = now();
+            cache_.insert(k, std::move(fresh));
+          }
+      }
+      col_ = col;
+      if constexpr (policy.write_behind.count() > 0) {
+        if (shard_id() == 0)
+          log::warn("manager '{}': write_behind {} — a crash loses up to that much of its changes", policy.name, policy.write_behind);
+        tasks_.spawn(flush_loop());
+      }
     } catch (...) {
       failed = std::current_exception();
     }
@@ -103,8 +119,10 @@ class manager final : public detail::manager_base {
   // A copy of the entity, or nullopt. A cache hit is ready at once (no frame).
   storage::op<std::optional<T>> get(const key_type& k) {
     if (auto o = owner_of(k); o != shard_id()) return remote_get(o, k);
-    if (col_)
-      if (auto* e = cache_.find(k)) return storage::op<std::optional<T>>(std::in_place, e->value);
+    if constexpr (policy.cache > 0) {
+      if (col_)
+        if (auto* e = cache_.find(k); e && !expired(k, *e)) return storage::op<std::optional<T>>(std::in_place, e->value);
+    }
     return load_copy(k);
   }
 
@@ -120,7 +138,9 @@ class manager final : public detail::manager_base {
     if (created) {
       entry fresh;
       fresh.value = std::move(v);
+      fresh.loaded = now();
       cache_.insert(k, std::move(fresh));
+      settle(k);
     }
     co_return created;
   }
@@ -151,37 +171,25 @@ class manager final : public detail::manager_base {
     co_await lock_turn(hold);
     entry* e = co_await load(k);
     if (!e) throw storage_error(storage_errc::not_found, std::format("manager '{}': no entity {}", policy.name, k));
-    pin_hold pin(cache_, k);
-    for (int attempt = 0;; ++attempt) {
-      if constexpr (policy.versioned) {
-        if (!e->version_known) e = co_await refresh(k);
-      }
-      T copy = e->value;
-      if constexpr (std::is_void_v<R>)
-        f(copy);
-      else
-        co_await timeout(policy.turn_timeout, f(copy));
-      if constexpr (policy.versioned) {
-        bool written = co_await detail::unstoppable(write_replace(k, copy, e->db_version));
-        if (written) {
-          e->value = std::move(copy);
-          e->version_known = false;  // replace does not say the new version: the next update reads it
-          ++e->turn;
-          break;
+    {
+      pin_hold pin(cache_, k);
+      for (int attempt = 0;; ++attempt) {
+        if constexpr (policy.versioned) {
+          if (!e->version_known) e = co_await refresh(k);
         }
+        T copy = e->value;
+        if constexpr (std::is_void_v<R>)
+          f(copy);
+        else
+          co_await timeout(policy.turn_timeout, f(copy));
+        if (co_await commit(k, std::move(copy))) break;
         e = co_await refresh(k);
         if (attempt == 2)
           throw storage_error(storage_errc::conflict,
                               std::format("manager '{}': entity {} changed past the manager 3 times in a row", policy.name, k));
-      } else {
-        auto version = co_await detail::unstoppable(write_put(k, copy));
-        e->value = std::move(copy);
-        e->db_version = version;
-        e->version_known = true;
-        ++e->turn;
-        break;
       }
     }
+    settle(k);
   }
 
   // Deletes the entity; false if it was absent.
@@ -193,6 +201,7 @@ class manager final : public detail::manager_base {
     co_await open();
     bool removed = co_await col_->remove(k);
     cache_.erase(k);
+    dirty_.erase(k);
     co_return removed;
   }
 
@@ -202,8 +211,16 @@ class manager final : public detail::manager_base {
   // The bot stops: remote turns still leased are given back (their callers get timeout_error).
   task<void> close() override {
     while (!leases_.empty()) end_lease(leases_.begin()->first, lease_end::closing);
-    co_return;
+    tasks_.request_stop();
+    co_await tasks_.join();
+    co_await write_dirty(true);
+    if (!dirty_.empty())
+      log::error("manager '{}': {} change(s) the storage refused to the end are lost", policy.name, dirty_.size());
   }
+
+  // write_behind: writes every changed entity now (the last value of each); one that fails stays
+  // changed for the next flush (logged).
+  task<void> flush() { co_await write_dirty(true); }
   ~manager() override {
     if (auto* loop = event_loop::try_current())
       for (auto& [id, l] : leases_)
@@ -211,12 +228,107 @@ class manager final : public detail::manager_base {
   }
 
  private:
+  // Each write holds the entity's turn, so a remove cannot run between the copy and the write (the
+  // write would bring the entity back). wait_turns = false (the periodic flush): an entity in a turn
+  // is left for the next flush instead of holding up the others.
+  task<void> write_dirty(bool wait_turns) {
+    if constexpr (policy.write_behind.count() > 0) {
+      std::vector<key_type> keys(dirty_.begin(), dirty_.end());
+      for (auto& k : keys) {
+        if (!wait_turns && turns_.contains(k)) continue;
+        turn_hold hold(*this, k);
+        co_await lock_turn(hold);
+        auto* e = cache_.peek(k);
+        if (!e || !e->dirty) continue;
+        T value = e->value;
+        std::exception_ptr failed;
+        try {
+          (void)co_await col_->put(k, value);
+        } catch (...) {
+          failed = std::current_exception();
+        }
+        if (failed) {
+          try {
+            std::rethrow_exception(failed);
+          } catch (const std::exception& x) {
+            log::warn("manager '{}': entity {} not written yet ({}): tried again at the next flush", policy.name, k, x.what());
+          }
+          continue;
+        }
+        e = cache_.peek(k);
+        if (e && e->dirty) {  // the turn was held: nothing changed it meanwhile
+          e->dirty = false;
+          dirty_.erase(k);
+          cache_.unpin(k);
+          settle(k);
+        }
+      }
+    }
+    co_return;
+  }
+
   struct entry {
     T value{};
     std::uint64_t db_version = 0;  // the record's version in storage, when version_known
     bool version_known = false;
     std::uint64_t turn = 0;  // commits made through this manager
+    clock::time_point loaded{};  // read or committed (ttl)
+    bool dirty = false;  // write_behind: changed, not written yet (pinned meanwhile)
   };
+
+  // ttl: read again once older (not while pinned: a turn or an unwritten change holds it)
+  bool expired(const key_type& k, const entry& e) const noexcept {
+    if constexpr (policy.ttl.count() > 0)
+      return !e.dirty && !cache_.pinned(k) && now() - e.loaded > policy.ttl;
+    else
+      return false;
+  }
+  // cache(0): an entry lives only while something holds it.
+  void settle(const key_type& k) {
+    if constexpr (policy.cache == 0)
+      if (!cache_.pinned(k)) cache_.erase(k);
+  }
+
+  // A turn's result into the cache and the storage (write_behind: only the cache, marked to write).
+  // False: a versioned write lost to a change past the manager.
+  task<bool> commit(key_type k, T v) {
+    if constexpr (policy.write_behind.count() > 0) {
+      auto* e = cache_.peek(k);
+      e->value = std::move(v);
+      e->loaded = now();
+      ++e->turn;
+      if (!e->dirty) {
+        e->dirty = true;
+        cache_.pin(k);
+        dirty_.insert(k);
+      }
+      co_return true;
+    } else if constexpr (policy.versioned) {
+      bool written = co_await detail::unstoppable(write_replace(k, v, cache_.peek(k)->db_version));
+      if (!written) co_return false;
+      auto* e = cache_.peek(k);
+      e->value = std::move(v);
+      e->version_known = false;  // replace does not say the new version: the next update reads it
+      e->loaded = now();
+      ++e->turn;
+      co_return true;
+    } else {
+      auto version = co_await detail::unstoppable(write_put(k, v));
+      auto* e = cache_.peek(k);
+      e->value = std::move(v);
+      e->db_version = version;
+      e->version_known = true;
+      e->loaded = now();
+      ++e->turn;
+      co_return true;
+    }
+  }
+  task<void> flush_loop() {
+    for (;;) {
+      co_await sleep(policy.write_behind);
+      co_await write_dirty(false);
+    }
+  }
 
   // One key's queue of turns; erased when nobody waits.
   struct turn_state {
@@ -277,7 +389,7 @@ class manager final : public detail::manager_base {
     T value{};
     std::uint64_t lease = 0;
   };
-  enum commit_result : int { committed = 0, expired = 1, conflicted = 2 };
+  enum commit_result : int { committed = 0, lease_gone = 1, conflicted = 2 };
   enum class lease_end { commit, abort, timer, closing };
   struct lease_state {
     key_type key;
@@ -319,8 +431,10 @@ class manager final : public detail::manager_base {
     if (it->second.committing && why != lease_end::commit && why != lease_end::closing) return;
     if (it->second.timer && why != lease_end::timer)
       if (auto* loop = event_loop::try_current()) loop->cancel_timer(it->second.timer);
-    cache_.unpin(it->second.key);
+    key_type k = it->second.key;
+    cache_.unpin(k);
     leases_.erase(it);  // the turn_hold gives the key's turn to the next in line
+    settle(k);
   }
   struct commit_end {
     manager& self;
@@ -329,28 +443,14 @@ class manager final : public detail::manager_base {
   };
   task<int> commit_remote(key_type k, std::uint64_t lease, T v) {
     auto it = leases_.find(lease);
-    if (it == leases_.end()) co_return expired;
+    if (it == leases_.end()) co_return lease_gone;
     it->second.committing = true;
     commit_end ending{*this, lease};
-    entry* e = cache_.peek(k);
-    if (!e) co_return expired;
-    if constexpr (policy.versioned) {
-      bool written = co_await detail::unstoppable(write_replace(k, v, e->db_version));
-      if (!written) {
-        (void)co_await refresh(k);
-        co_return conflicted;
-      }
-      e = cache_.peek(k);
-      e->value = std::move(v);
-      e->version_known = false;
-    } else {
-      auto version = co_await detail::unstoppable(write_put(k, v));
-      e = cache_.peek(k);
-      e->value = std::move(v);
-      e->db_version = version;
-      e->version_known = true;
+    if (!cache_.peek(k)) co_return lease_gone;
+    if (!co_await commit(k, std::move(v))) {
+      (void)co_await refresh(k);
+      co_return conflicted;
     }
-    ++e->turn;
     co_return committed;
   }
   // The caller's side: gives the lease back unless the owner has taken the commit.
@@ -379,7 +479,7 @@ class manager final : public detail::manager_base {
       int r = co_await on_shard(o, [](key_type x, std::uint64_t lease, T v) { return owner_commit(std::move(x), lease, std::move(v)); }, k,
                                 snap->lease, std::move(copy));
       if (r == committed) co_return;
-      if (r == expired) throw timeout_error{};
+      if (r == lease_gone) throw timeout_error{};
       if (attempt == 2)
         throw storage_error(storage_errc::conflict,
                             std::format("manager '{}': entity {} changed past the manager 3 times in a row", policy.name, k));
@@ -410,7 +510,10 @@ class manager final : public detail::manager_base {
   task<entry*> load(key_type k) {
     co_await open();
     for (;;) {
-      if (auto* e = cache_.peek(k)) co_return e;
+      if (auto* e = cache_.peek(k)) {
+        if (!expired(k, *e)) co_return e;
+        cache_.erase(k);
+      }
       auto it = loads_.find(k);
       if (it == loads_.end()) break;
       auto st = it->second;  // shared: the reader erases its entry before the waiters run
@@ -448,12 +551,15 @@ class manager final : public detail::manager_base {
       fresh.value = std::move(*r);
     }
     if (auto* e = cache_.peek(k)) co_return e;
+    fresh.loaded = now();
     co_return &cache_.insert(k, std::move(fresh));
   }
   task<std::optional<T>> load_copy(key_type k) {
     auto* e = co_await load(k);
     if (!e) co_return std::nullopt;
-    co_return e->value;
+    T copy = e->value;
+    settle(k);
+    co_return copy;
   }
   // The entity as storage has it now (a versioned write lost to a change past the manager).
   task<entry*> refresh(key_type k) {
@@ -463,9 +569,14 @@ class manager final : public detail::manager_base {
       throw storage_error(storage_errc::not_found, std::format("manager '{}': entity {} was removed past the manager", policy.name, k));
     }
     auto* e = cache_.peek(k);
+    if (!e) {  // evicted while the read was out (unpinned: begin_remote pins after this)
+      entry fresh;
+      e = &cache_.insert(k, std::move(fresh));
+    }
     e->value = std::move(r->value);
     e->db_version = r->version;
     e->version_known = true;
+    e->loaded = now();
     co_return e;
   }
   // A write whose outcome is unknown drops the cached entry: the next read asks the storage.
@@ -510,6 +621,8 @@ class manager final : public detail::manager_base {
   std::unordered_map<key_type, std::shared_ptr<load_state>> loads_;
   std::unordered_map<std::uint64_t, lease_state> leases_;  // after turns_: a lease's turn_hold uses it
   std::uint64_t next_lease_ = 1;
+  std::unordered_set<key_type> dirty_;  // write_behind
+  scope tasks_{scope::errors::log};     // the flush loop; joined by close()
 };
 
 template <class M>

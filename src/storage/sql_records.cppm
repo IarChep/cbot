@@ -181,7 +181,7 @@ class sql_table {
     std::from_chars(text.data(), text.data() + text.size(), n);
     co_return n;
   }
-  // Rows whose text key starts with `prefix`, by key.
+  // Rows whose text key starts with `prefix`, by key (an integer key: every row, its key as decimal text; collection::scan(prefix) needs a text key).
   task<std::vector<std::pair<std::string, row>>> scan(std::string prefix) {
     std::vector<sql_value> params(std::size_t(st().scan_prefix_args), sql_value(prefix));
     params.push_back(unix_ms_now());
@@ -189,7 +189,7 @@ class sql_table {
     std::vector<std::pair<std::string, row>> out;
     out.reserve(r.rows.size());
     for (auto& rw : r.rows) {
-      auto k = std::get<std::string>(rw[0]);
+      auto k = std::holds_alternative<std::int64_t>(rw[0]) ? std::to_string(std::get<std::int64_t>(rw[0])) : std::get<std::string>(rw[0]);
       out.emplace_back(std::move(k), to_row(std::move(rw), 1));
     }
     co_return out;

@@ -66,6 +66,10 @@ class sieve_cache {
     if (auto it = map_.find(k); it != map_.end() && it->second.pins > 0) --it->second.pins;
   }
 
+  inline bool pinned(const K& k) const noexcept {
+    auto it = map_.find(k);
+    return it != map_.end() && it->second.pins > 0;
+  }
   std::size_t size() const noexcept { return map_.size(); }
   std::size_t capacity() const noexcept { return capacity_; }
 

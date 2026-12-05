@@ -121,6 +121,9 @@ consteval std::string error_of() {
   if (versions.size() > 1) return pre + "at most one [[=cbot::version]] field";
   if (versions.size() == 1 && !std::meta::is_integral_type(std::meta::remove_cv(std::meta::type_of(versions[0]))))
     return pre + "the [[=cbot::version]] field must be an integer";
+  if (versions.size() == 1 && !annotations<cbot::write_behind_t>(t).empty())
+    return pre + "write_behind and a [[=cbot::version]] field together: a conflict found at the flush could not run the update "
+                 "again (drop one of them)";
   if (!shard_transferable<T>)
     return pre + "an entity crosses shards, so it must be shard_transferable (owning fields: no views, pointers or references)";
   if (!json::serializable<T>) return pre + "its fields must be JSON-serializable";

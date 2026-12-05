@@ -110,7 +110,9 @@ table_statements build_table_statements(const sql_dialect& d, std::string_view t
   auto prefix = replace_all(replace_all(std::string(d.prefix_match), "{col}", k), "{arg}", "?");
   s.scan_prefix_args = 0;
   replace_all(std::string(d.prefix_match), "{arg}", "?", &s.scan_prefix_args);
-  s.scan = std::format("SELECT {}, {}, {} FROM {} WHERE {} AND {} ORDER BY {}{}", k, vlist, ver, t, prefix, live, k, d.order_bytes);
+  s.scan = s.text_key ? std::format("SELECT {}, {}, {} FROM {} WHERE {} AND {} ORDER BY {}{}", k, vlist, ver, t, prefix, live, k, d.order_bytes)
+                      : std::format("SELECT {}, {}, {} FROM {} WHERE {} ORDER BY {}", k, vlist, ver, t, live, k);  // an integer key: no prefix
+  if (!s.text_key) s.scan_prefix_args = 0;
   s.purge = std::format("DELETE FROM {} WHERE {} <= ?", t, e);
   s.read_version = std::format("SELECT {} FROM {} WHERE {} = ?", ver, t, k);
   if (values.size() == 1) {

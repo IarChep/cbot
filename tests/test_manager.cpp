@@ -26,7 +26,7 @@ struct [[=cbot::entity("users")]] user {
 struct [[=cbot::entity("tuned"), =cbot::cache(5), =cbot::ttl(std::chrono::hours(1)), =cbot::write_behind(2s), =cbot::preload,
          =cbot::turn_timeout(10s)]] tuned {
   [[=cbot::key]] std::string id;
-  [[=cbot::version]] std::uint64_t version = 0;
+  int v = 0;
 };
 struct no_annotation {
   [[=cbot::key]] std::int64_t id = 0;
@@ -51,6 +51,30 @@ struct [[=cbot::entity("vusers")]] vuser {
 struct [[=cbot::entity("slow"), =cbot::turn_timeout(std::chrono::milliseconds(50))]] slow {
   [[=cbot::key]] std::int64_t id = 0;
   int points = 0;
+};
+struct [[=cbot::entity("small"), =cbot::cache(3)]] small {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
+struct [[=cbot::entity("nocache"), =cbot::cache(0)]] nocache {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
+struct [[=cbot::entity("fresh"), =cbot::ttl(std::chrono::milliseconds(50))]] fresh {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
+struct [[=cbot::entity("pre"), =cbot::preload]] pre {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
+struct [[=cbot::entity("wb"), =cbot::write_behind(std::chrono::milliseconds(50)), =cbot::cache(1)]] wb {
+  [[=cbot::key]] std::int64_t id = 0;
+  int v = 0;
+};
+struct [[=cbot::entity("wbv"), =cbot::write_behind(std::chrono::milliseconds(50))]] wb_versioned {
+  [[=cbot::key]] std::int64_t id = 0;
+  [[=cbot::version]] std::uint64_t version = 0;
 };
 struct [[=cbot::entity("fusers")]] fuser {
   [[=cbot::key]] std::int64_t id = 0;
@@ -104,13 +128,14 @@ static_assert(policy_of<ents::user>.name == "users" && policy_of<ents::user>.cac
               policy_of<ents::user>.write_behind.count() == 0 && policy_of<ents::user>.turn_timeout == 30s);
 static_assert(policy_of<ents::tuned>.cache == 5 && policy_of<ents::tuned>.ttl == std::chrono::hours(1) &&
               policy_of<ents::tuned>.write_behind == 2s && policy_of<ents::tuned>.preload && policy_of<ents::tuned>.turn_timeout == 10s &&
-              policy_of<ents::tuned>.versioned);
+              !policy_of<ents::tuned>.versioned && policy_of<ents::vuser>.versioned);
 static_assert(std::same_as<entity_key_t<ents::user>, std::int64_t> && std::same_as<entity_key_t<ents::tuned>, std::string>);
 static_assert(contains(entity_error<ents::no_annotation>(), "[[=cbot::entity(\"name\")]]"));
 static_assert(contains(entity_error<ents::two_keys>(), "exactly one [[=cbot::key]]"));
 static_assert(contains(entity_error<ents::holds_view>(), "shard_transferable"));
 static_assert(contains(entity_error<ents::bad_name>(), "[A-Za-z0-9_]"));
 static_assert(entity_type<ents::user> && !entity_type<ents::two_keys>);
+static_assert(contains(entity_error<ents::wb_versioned>(), "write_behind and a [[=cbot::version]] field"));
 
 void entity_tests() {
   expect(owner_shard(std::int64_t(7), 4) == shard_of(7, 4), "owner shard: an integer key");
@@ -390,6 +415,146 @@ task<void> turns_suite() {
   }
 }
 
+// The collection "wb", replaced: counts puts, fails them on demand.
+struct counting_wb {
+  using key_type = std::int64_t;
+  using value_type = ents::wb;
+  static inline std::map<std::int64_t, ents::wb> data;
+  static inline int puts = 0;
+  static inline bool fail_put = false;
+  static inline std::chrono::milliseconds put_delay{0};  // a write that takes a while (a real suspension)
+  explicit counting_wb(storage::role_handle&) {}
+  task<std::optional<ents::wb>> get(const std::int64_t& k) {
+    auto it = data.find(k);
+    co_return it == data.end() ? std::nullopt : std::optional(it->second);
+  }
+  task<std::uint64_t> put(const std::int64_t& k, const ents::wb& v) {
+    ++puts;
+    if (put_delay.count() > 0) co_await sleep(put_delay);
+    if (fail_put) throw storage_error(storage_errc::unavailable, "down");
+    data[k] = v;
+    co_return 1;
+  }
+  task<bool> create(const std::int64_t& k, const ents::wb& v) { co_return data.try_emplace(k, v).second; }
+  task<bool> replace(const std::int64_t& k, const ents::wb& v, std::uint64_t) {
+    data[k] = v;
+    co_return true;
+  }
+  task<bool> remove(const std::int64_t& k, std::optional<std::uint64_t>) { co_return data.erase(k) > 0; }
+};
+
+// The bot's hard stop: the stop is intercepted and close() runs shielded (bot.cpp, serve()).
+task<void> close_on_stop(manager<ents::wb>& m) {
+  if (!co_await stopped_as_optional(sleep(std::chrono::hours(1)))) {
+    co_await detail::unstoppable(m.close());
+    co_await just_stopped();
+  }
+}
+
+// ---- policies (task 8) ----
+task<void> policy_suite(std::string sqlite_url) {
+  std::map<std::string, std::string> roles{{"default", "memory"}};
+  auto st = co_await storage::shard_storage::open(std::move(roles), {});
+  auto& cols = st->cols();
+  {  // cache(3): never more than 3; an entity with an open turn is not evicted
+    manager<ents::small> m(*st);
+    auto* col = co_await cols.open<std::int64_t, ents::small>("small");
+    for (std::int64_t k = 1; k <= 20; ++k) (void)co_await col->put(k, ents::small{k, 0});
+    for (std::int64_t k = 1; k <= 5; ++k) (void)co_await m.get(k);
+    expect(m.cached() == 3, std::format("cache(3): {} cached", m.cached()));
+    co_await scope::run([&](scope& sc) -> task<void> {
+      sc.spawn(m.update(1, [](ents::small& x) -> task<void> {
+        co_await sleep(std::chrono::milliseconds(30));
+        x.v = 1;
+      }));
+      co_await sleep(std::chrono::milliseconds(5));
+      for (std::int64_t k = 6; k <= 15; ++k) (void)co_await m.get(k);
+    });
+    auto hit = m.get(1);
+    expect(hit.await_ready() && m.cached() <= 4, "cache(3): an entity in a turn is pinned, not evicted");
+    (void)co_await std::move(hit);
+  }
+  {  // cache(0): nothing kept; update still works
+    manager<ents::nocache> m(*st);
+    (void)co_await m.insert(ents::nocache{1, 0});
+    (void)co_await m.get(1);
+    co_await m.update(1, [](ents::nocache& x) { x.v = 5; });
+    auto got = co_await m.get(1);
+    expect(m.cached() == 0 && got && got->v == 5, "cache(0): nothing cached, every get reads the storage");
+  }
+  {  // ttl: a write past the manager is seen after the ttl
+    manager<ents::fresh> m(*st);
+    auto* col = co_await cols.open<std::int64_t, ents::fresh>("fresh");
+    (void)co_await col->put(1, ents::fresh{1, 1});
+    (void)co_await m.get(1);
+    (void)co_await col->put(1, ents::fresh{1, 2});
+    auto before = co_await m.get(1);
+    co_await sleep(std::chrono::milliseconds(60));
+    auto after = co_await m.get(1);
+    expect(before->v == 1 && after->v == 2, "ttl: cached until the ttl, read again after it");
+  }
+  {  // preload: the whole collection in the cache at open
+    std::map<std::string, std::string> file_roles{{"default", sqlite_url}};
+    auto fst = co_await storage::shard_storage::open(std::move(file_roles), {});
+    auto* col = co_await fst->cols().open<std::int64_t, ents::pre>("pre");
+    for (std::int64_t k = 1; k <= 10; ++k) (void)co_await col->put(k, ents::pre{k, int(k)});
+    manager<ents::pre> m(*fst);
+    co_await m.open();
+    auto hit = m.get(7);
+    expect(m.cached() == 10 && hit.await_ready(), std::format("preload: {} cached at open, a get is a hit", m.cached()));
+    (void)co_await std::move(hit);
+  }
+  {  // write_behind: update returns before the write; one write per interval; a failed one is retried; close flushes
+    manager<ents::wb> m(*st);
+    counting_wb::data.clear();
+    counting_wb::puts = 0;
+    (void)co_await m.insert(ents::wb{1, 0});
+    for (int i = 0; i < 3; ++i) co_await m.update(1, [](ents::wb& x) { ++x.v; });
+    expect(counting_wb::data[1].v == 0 && counting_wb::puts == 0, "write_behind: update returns, the storage has the old value");
+    co_await sleep(std::chrono::milliseconds(80));
+    expect(counting_wb::data[1].v == 3 && counting_wb::puts == 1, std::format("write_behind: 3 updates, {} write(s) of the last value", counting_wb::puts));
+    (void)co_await m.insert(ents::wb{2, 0});
+    co_await m.update(2, [](ents::wb& x) { x.v = 7; });
+    for (std::int64_t k = 3; k <= 6; ++k) counting_wb::data[k] = ents::wb{k, 0};
+    for (std::int64_t k = 3; k <= 6; ++k) (void)co_await m.get(k);  // cache(1): a dirty entity is not evicted
+    expect(m.cached() >= 2, std::format("write_behind: dirty entities stay cached under cache(1) ({} cached)", m.cached()));
+    counting_wb::fail_put = true;
+    co_await sleep(std::chrono::milliseconds(80));
+    counting_wb::fail_put = false;
+    expect(counting_wb::data[2].v == 0, "write_behind: a failed write leaves the entity dirty");
+    co_await m.update(1, [](ents::wb& x) { x.v = 9; });
+    co_await m.close();
+    expect(counting_wb::data[2].v == 7 && counting_wb::data[1].v == 9, "write_behind: close() writes every dirty entity");
+  }
+  {  // a remove waits for the entity's write in flight: the entity does not come back
+    manager<ents::wb> m(*st);
+    counting_wb::data.clear();
+    (void)co_await m.insert(ents::wb{4, 0});
+    co_await m.update(4, [](ents::wb& x) { x.v = 1; });
+    counting_wb::put_delay = std::chrono::milliseconds(40);
+    co_await sleep(std::chrono::milliseconds(60));  // the flush (at 50 ms) is writing now
+    bool removed = co_await m.remove(4);
+    co_await sleep(std::chrono::milliseconds(40));
+    counting_wb::put_delay = {};
+    co_await m.close();
+    expect(removed && !counting_wb::data.contains(4), "write_behind: a remove during the entity's write leaves no entity");
+  }
+  {  // a stopped shard: close() (shielded, as the bot runs it) still writes the dirty entity
+    manager<ents::wb> m(*st);
+    counting_wb::data.clear();
+    (void)co_await m.insert(ents::wb{5, 0});
+    co_await m.update(5, [](ents::wb& x) { x.v = 3; });
+    counting_wb::put_delay = std::chrono::milliseconds(20);
+    scope sc;
+    sc.spawn(close_on_stop(m));
+    co_await sleep(std::chrono::milliseconds(5));
+    sc.request_stop();
+    co_await sc.join();
+    counting_wb::put_delay = {};
+    expect(counting_wb::data[5].v == 3, "write_behind: close() during a stop writes the dirty entity");
+  }
+}
+
 // ask() inside update (storage spec 7.2), through a bot
 void ask_inside_update() {
   testing::fake_bot bot({.threads = 1});
@@ -556,11 +721,15 @@ int main() {
   entity_tests();
   sieve_tests();
   storage::register_collection_impl<failing_users>("fusers");
+  storage::register_collection_impl<counting_wb>("wb");
   {
     event_loop loop;
     loop.run(local_suite("memory"));
     loop.run(local_suite("sqlite::memory:"));
     loop.run(turns_suite());
+    auto file = std::filesystem::temp_directory_path() / std::format("cbot-pre-{}.db", std::random_device{}());
+    loop.run(policy_suite("sqlite:" + file.string()));
+    for (auto ext : {"", "-wal", "-shm"}) std::filesystem::remove(file.string() + ext);
   }
   ask_inside_update();
   wiring_tests();
