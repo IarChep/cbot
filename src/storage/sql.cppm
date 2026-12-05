@@ -227,7 +227,7 @@ class any_sql {
     virtual task<independent_results> pipeline_independent(std::vector<sql_statement> statements) = 0;
     virtual void set_busy_timeout(std::chrono::milliseconds t) noexcept = 0;
   };
-  explicit any_sql(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
+  inline explicit any_sql(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
 
   inline const sql_dialect& dialect() const noexcept { return i_->dialect(); }
   inline task<sql_result> query(std::string sql, std::vector<sql_value> params = {}, std::uint32_t id = 0) {
@@ -252,19 +252,19 @@ template <sql_provider P>
 any_sql make_any_sql(sql_engine<P>& e) {
   struct impl final : any_sql::iface {
     sql_engine<P>& e;
-    explicit impl(sql_engine<P>& en) : e(en) {}
-    const sql_dialect& dialect() const noexcept override { return P::dialect; }
-    task<sql_result> query(std::string sql, std::vector<sql_value> params, std::uint32_t id) override {
+    inline explicit impl(sql_engine<P>& en) : e(en) {}
+    inline const sql_dialect& dialect() const noexcept override { return P::dialect; }
+    inline task<sql_result> query(std::string sql, std::vector<sql_value> params, std::uint32_t id) override {
       return e.query(std::move(sql), std::move(params), id);
     }
-    task<void> transaction(tx_body body) override { return e.transaction(std::move(body)); }
-    task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
+    inline task<void> transaction(tx_body body) override { return e.transaction(std::move(body)); }
+    inline task<std::vector<sql_result>> pipeline(std::vector<sql_statement> statements) override {
       return e.pipeline(std::move(statements));
     }
-    task<independent_results> pipeline_independent(std::vector<sql_statement> statements) override {
+    inline task<independent_results> pipeline_independent(std::vector<sql_statement> statements) override {
       return e.pipeline_independent(std::move(statements));
     }
-    void set_busy_timeout(std::chrono::milliseconds t) noexcept override { e.connections().busy_timeout = t; }
+    inline void set_busy_timeout(std::chrono::milliseconds t) noexcept override { e.connections().busy_timeout = t; }
   };
   return any_sql(std::make_unique<impl>(e));
 }

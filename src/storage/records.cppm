@@ -22,7 +22,7 @@ class any_records {
     virtual op<std::int64_t> add(std::string key, std::int64_t delta, record_opts o) = 0;
     virtual op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o) = 0;
   };
-  explicit any_records(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
+  inline explicit any_records(std::unique_ptr<iface> i) noexcept : i_(std::move(i)) {}
 
   inline capabilities caps() const noexcept { return i_->caps(); }
   inline op<std::optional<record>> get(std::string_view key, record_opts o = {}) { return i_->get(key, o); }
@@ -56,31 +56,31 @@ any_records make_any_records_of(S space, capabilities space_caps) {
   struct impl final : any_records::iface {
     S s;
     capabilities c;
-    impl(S sp, capabilities cs) : s(std::move(sp)), c(cs) {}
-    capabilities caps() const noexcept override { return c; }
-    op<std::optional<record>> get(std::string_view key, record_opts o) override {
+    inline impl(S sp, capabilities cs) : s(std::move(sp)), c(cs) {}
+    inline capabilities caps() const noexcept override { return c; }
+    inline op<std::optional<record>> get(std::string_view key, record_opts o) override {
       if constexpr (requires { s.get(key, o); })
         return s.get(key, o);  // a space that reads by view (memory): no copy of the key
       else
         return s.get(std::string(key), o);
     }
-    op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
+    inline op<std::uint64_t> put(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
       return s.put(std::move(key), std::move(value), ttl, o);
     }
-    op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
+    inline op<bool> create(std::string key, std::string value, std::chrono::milliseconds ttl, record_opts o) override {
       return s.create(std::move(key), std::move(value), ttl, o);
     }
     op<bool> replace(std::string key, std::string value, std::uint64_t expected, std::chrono::milliseconds ttl,
                      record_opts o) override {
       return s.replace(std::move(key), std::move(value), expected, ttl, o);
     }
-    op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts o) override {
+    inline op<bool> remove(std::string key, std::optional<std::uint64_t> expected, record_opts o) override {
       return s.remove(std::move(key), expected, o);
     }
-    op<std::int64_t> add(std::string key, std::int64_t delta, record_opts o) override {
+    inline op<std::int64_t> add(std::string key, std::int64_t delta, record_opts o) override {
       return s.add(std::move(key), delta, o);
     }
-    op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o) override {
+    inline op<std::vector<std::pair<std::string, record>>> scan(std::string prefix, record_opts o) override {
       return s.scan(std::move(prefix), o);
     }
   };

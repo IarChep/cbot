@@ -114,10 +114,5 @@ std::string tiered_unpart(std::string_view part) {
   return out;
 }
 
-std::uint64_t next_version(std::uint64_t old) noexcept {
-  auto now = std::uint64_t(
-      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-  return std::max(old + 1, now);
-}
 
 }  // namespace cbot::storage

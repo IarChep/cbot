@@ -1,5 +1,6 @@
 export module cbot.core.task;
 import std;
+import cbot.core.build_config;
 
 export namespace cbot {
 
@@ -118,10 +119,18 @@ inline bool is_cancelled(const std::exception_ptr& e) noexcept { return std::exc
 
 namespace detail {
 
-// Frame allocation goes through these (core/task.cpp), so the live-frame counter is compiled into one
-// implementation unit only (a -D on module interfaces breaks the std BMI CRC on GCC 16).
-void* frame_alloc(std::size_t n);
-void frame_free(void* p, std::size_t n) noexcept;
+// Every task frame is allocated here, inline: the live-frame counter exists only in CBOT_COUNT_FRAMES
+// builds (a constant of the generated cbot.core.build_config, not a -D: that breaks the std BMI).
+inline std::atomic<long> live_frame_count{0};
+inline void* frame_alloc(std::size_t n) {
+  void* p = ::operator new(n);
+  if constexpr (build::count_frames) live_frame_count.fetch_add(1, std::memory_order_relaxed);
+  return p;
+}
+inline void frame_free(void* p, std::size_t n) noexcept {
+  if constexpr (build::count_frames) live_frame_count.fetch_sub(1, std::memory_order_relaxed);
+  ::operator delete(p, n);
+}
 
 struct promise_base;
 // From `p` up the awaiting chain to the nearest interception point: marks it stopped and returns
@@ -150,7 +159,7 @@ struct promise_base {
     inline bool await_ready() noexcept { return false; }
     // symmetric transfer: jump straight to whoever awaited us, stack stays flat
     template <class P>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    inline std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
       return h.promise().continuation;
     }
     inline void await_resume() noexcept {}
@@ -314,7 +323,7 @@ promise_base* base_of(std::coroutine_handle<P> h) noexcept {
 struct just_stopped_awaiter {
   inline bool await_ready() const noexcept { return false; }
   template <class P>
-  std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+  inline std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
     auto r = stopped_unwind(base_of(h));
     return r ? r : std::noop_coroutine();
   }
@@ -355,7 +364,7 @@ struct in_transaction_awaiter {
   bool found = false;
   inline bool await_ready() const noexcept { return false; }
   template <class P>
-  bool await_suspend(std::coroutine_handle<P> h) noexcept {
+  inline bool await_suspend(std::coroutine_handle<P> h) noexcept {
     for (auto* p = base_of(h); p && !found; p = p->parent) found = p->in_transaction;
     return false;
   }
@@ -366,7 +375,7 @@ struct in_transaction_awaiter {
 struct mark_transaction_awaiter {
   inline bool await_ready() const noexcept { return false; }
   template <class P>
-  bool await_suspend(std::coroutine_handle<P> h) noexcept {
+  inline bool await_suspend(std::coroutine_handle<P> h) noexcept {
     if (auto* p = base_of(h)) p->in_transaction = true;
     return false;
   }
@@ -377,7 +386,7 @@ struct stop_token_awaiter {
   stop_token tok;
   inline bool await_ready() const noexcept { return false; }
   template <class P>
-  bool await_suspend(std::coroutine_handle<P> h) noexcept {
+  inline bool await_suspend(std::coroutine_handle<P> h) noexcept {
     tok = token_of(h);
     return false;  // never actually suspends
   }

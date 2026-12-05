@@ -4,10 +4,10 @@ import cbot.log;
 
 namespace cbot {
 
-namespace {
+constinit thread_local shards* t_shards = nullptr;  // declared in the interface: shard_id() inlines
+constinit thread_local std::size_t t_shard = 0;
 
-thread_local shards* t_shards = nullptr;
-thread_local std::size_t t_shard = 0;
+namespace {
 
 // The calling thread is shard `i` of `s` while this lives (shard 0 is the caller of run()).
 struct shard_binding {
@@ -27,9 +27,6 @@ struct shard_binding {
 
 }  // namespace
 
-std::size_t shard_id() noexcept { return t_shard; }
-std::size_t shard_count() noexcept { return t_shards ? t_shards->size() : 1; }
-shards* shards::current() noexcept { return t_shards; }
 
 shards::shards(shard_options o)
     : n_(o.threads ? o.threads : std::max(1u, std::thread::hardware_concurrency())),

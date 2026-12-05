@@ -84,7 +84,7 @@ class next {
     std::move_only_function<task<void>()> last;
     context* c;
   };
-  next(chain& ch, std::size_t i, bool& called) : ch_(&ch), i_(i), called_(&called) {}
+  inline next(chain& ch, std::size_t i, bool& called) : ch_(&ch), i_(i), called_(&called) {}
   static task<void> run(chain& ch, std::size_t i);
   chain* ch_;
   std::size_t i_;
@@ -115,35 +115,35 @@ class router {
   // (each shard dispatches through its own copy).
   router(const router& o);
   router& operator=(const router& o);
-  router clone() const { return *this; }
+  inline router clone() const { return *this; }
   ~router();
 
   template <class Fn>
-  router& command(command_name name, Fn f, predicate p = {}) {
+  inline router& command(command_name name, Fn f, predicate p = {}) {
     set_usage(std::string(name.value), detail::usage_parts<Fn>());
     return add_command(std::string(name.value), {}, make_command_handler(name.value, std::move(f)), std::move(p));
   }
   // Same, listed in the Telegram command menu and in /help.
   template <class Fn>
-  router& command(command_name name, std::string description, Fn f, predicate p = {}) {
+  inline router& command(command_name name, std::string description, Fn f, predicate p = {}) {
     set_usage(std::string(name.value), detail::usage_parts<Fn>());
     return add_command(std::string(name.value), std::move(description), make_command_handler(name.value, std::move(f)),
                        std::move(p));
   }
   template <class Fn>
-  router& on_text(Fn f, predicate p = {}) {
+  inline router& on_text(Fn f, predicate p = {}) {
     return add(F::new_message() && F::text() && std::move(p), make_handler(std::move(f)));
   }
   template <class Fn>
-  router& on_media(Fn f, predicate p = {}) {
+  inline router& on_media(Fn f, predicate p = {}) {
     return add(F::new_message() && any_media() && std::move(p), make_handler(std::move(f)));
   }
   template <class Fn>
-  router& on_media(media_kind kind, Fn f, predicate p = {}) {
+  inline router& on_media(media_kind kind, Fn f, predicate p = {}) {
     return add(F::new_message() && F::media(kind) && std::move(p), make_handler(std::move(f)));
   }
   template <class Fn>
-  router& on_callback(Fn f, predicate p = {}) {
+  inline router& on_callback(Fn f, predicate p = {}) {
     return add(F::callback() && std::move(p), make_handler(std::move(f)));
   }
   // Typed button data (keyboard::button(text, T{...})): f(context&, T). A button of an older schema
@@ -154,30 +154,30 @@ class router {
   // Rules for a chat+user in `state` (c.state()); new messages only, unless `p` says otherwise
   // (F::callback() for buttons).
   template <enumeration E, class Fn>
-  router& on_state(E state, Fn f, predicate p = {}) {
+  inline router& on_state(E state, Fn f, predicate p = {}) {
     add_state_key(json::enum_key(state), typeid(E).name());
     return add_state(json::enum_key(state), p.always() ? F::new_message() : std::move(p), make_handler(std::move(f)));
   }
   template <class Fn>
-  router& on_edited(Fn f, predicate p = {}) {
+  inline router& on_edited(Fn f, predicate p = {}) {
     return add(F::update(&tg::update::edited_message) && std::move(p), make_handler(std::move(f)));
   }
   template <class Fn>
-  router& on_channel_post(Fn f, predicate p = {}) {
+  inline router& on_channel_post(Fn f, predicate p = {}) {
     return add(F::update(&tg::update::channel_post) && std::move(p), make_handler(std::move(f)));
   }
   template <class Fn>
-  router& on_inline(Fn f, predicate p = {}) {
+  inline router& on_inline(Fn f, predicate p = {}) {
     return add(F::update(&tg::update::inline_query) && std::move(p), make_handler(std::move(f)));
   }
   // Any update the filter accepts: on(F::update(&tg::update::my_chat_member), h).
   template <class Fn>
-  router& on(predicate p, Fn f) {
+  inline router& on(predicate p, Fn f) {
     return add(std::move(p), make_handler(std::move(f)));
   }
 
   template <class M>
-  router& use(M m) {
+  inline router& use(M m) {
     static_assert(std::copy_constructible<M>, detail::not_copyable);
     return add_middleware(middleware(std::move(m)));
   }
@@ -196,19 +196,19 @@ class router {
   //   b.on_dialog_interrupted(h);
   // Names are checked at start (check_dialog_hooks). No hook at all: forgotten silently.
   template <class H>
-  router& on_dialog_interrupted(H h) {
+  inline router& on_dialog_interrupted(H h) {
     static_assert(std::copy_constructible<H>, detail::not_copyable);
     ++generation_;
     interrupted_.emplace_back(std::move(h));
     return *this;
   }
   template <class H>
-  router& on_dialog_interrupted(std::string command, H h) {
+  inline router& on_dialog_interrupted(std::string command, H h) {
     static_assert(std::copy_constructible<H>, detail::not_copyable);
     return add_dialog_hook(std::move(command), false, std::move(h));
   }
   template <class H>
-  router& on_dialog_interrupted(dialog_name name, H h) {
+  inline router& on_dialog_interrupted(dialog_name name, H h) {
     static_assert(std::copy_constructible<H>, detail::not_copyable);
     return add_dialog_hook(std::move(name.id), true, std::move(h));
   }
@@ -218,7 +218,7 @@ class router {
   void check_dialog_hooks() const;
 
   template <class H>
-  router& on_error(H h) {
+  inline router& on_error(H h) {
     static_assert(std::copy_constructible<H>, detail::not_copyable);
     return set_error_handler(error_handler(std::move(h)));
   }
@@ -229,11 +229,11 @@ class router {
   router& add_help(std::string name);
 
   // cbot::app: the static rules of its modules, checked before this router's own at every stage.
-  void use_modules(const module_rules* m) noexcept {
+  inline void use_modules(const module_rules* m) noexcept {
     ++generation_;
     modules_ = m;
   }
-  const module_rules* modules() const noexcept { return modules_; }
+  inline const module_rules* modules() const noexcept { return modules_; }
   // A command, button type or state handled both by a module and by this router: std::logic_error
   // naming both (between modules it is a compile error already).
   void check_module_clashes() const;
@@ -254,9 +254,9 @@ class router {
   task<void> dispatch(context& ctx, std::move_only_function<task<void>(context&)> last);
   // Rule selection and the rule's own middleware, without the root's middleware.
   task<void> route(context& ctx);
-  const std::string& bot_username() const noexcept { return username_; }
+  inline const std::string& bot_username() const noexcept { return username_; }
   // Changes with every registration (tests: copy the router to shards only when it changed).
-  std::uint64_t generation() const noexcept { return generation_; }
+  inline std::uint64_t generation() const noexcept { return generation_; }
 
  protected:
   // A command whose name is only known at run time (cbot::bot's cancel command).

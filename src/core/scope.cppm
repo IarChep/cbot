@@ -28,7 +28,7 @@ class scope {
   // s.spawn(sleep(1h)): an awaiter, as a task.
   template <awaitable A>
     requires std::is_void_v<await_result_t<A>>
-  void spawn(A a) {
+  inline void spawn(A a) {
     spawn(detail::as_task(std::move(a)));
   }
   // Waits until every child finished. If the joining coroutine is stopped, the children are

@@ -52,7 +52,7 @@ class global_rate {
     }
   }
   // The process-wide instance every api uses by default.
-  static global_rate& process() noexcept {
+  inline static global_rate& process() noexcept {
     static global_rate r;
     return r;
   }
@@ -93,7 +93,7 @@ class api : public api_methods {
 
   // Typed call by params struct; serialized before this returns.
   template <api_params P>
-  task<typename P::result_type> operator()(const P& params) {
+  inline task<typename P::result_type> operator()(const P& params) {
     return call<typename P::result_type>(P::method, params);
   }
 
@@ -103,20 +103,20 @@ class api : public api_methods {
   task<std::string> download(std::string file_id);
   task<void> download(std::string file_id, std::filesystem::path to);
 
-  const std::string& token() const noexcept { return token_; }
+  inline const std::string& token() const noexcept { return token_; }
 
   rate_limits limits;
   // Chats the limiter currently remembers (for tests: it forgets the ones whose slot has passed).
-  std::size_t tracked_chats() const noexcept { return chat_next_.size(); }
+  inline std::size_t tracked_chats() const noexcept { return chat_next_.size(); }
   // Filled into every method that has an unset `parse_mode` ("HTML", "MarkdownV2"; "" = none).
   std::string default_parse_mode;
   // Direct access to the transport (file downloads).
-  task<http::response> raw_request(http::request r) { return transport_(std::move(r)); }
+  inline task<http::response> raw_request(http::request r) { return transport_(std::move(r)); }
 
  private:
   friend class api_methods;
   template <api_params P>
-  task<sent_message> send_impl(const P& params) {
+  inline task<sent_message> send_impl(const P& params) {
     return wrap_sent(call<message>(P::method, params));
   }
   template <class R>

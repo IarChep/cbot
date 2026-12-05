@@ -56,7 +56,7 @@ struct storage_error : error {
       : error(msg, std::move(t)) {}
   storage_error(storage_errc c, const std::string& msg, std::stacktrace t = std::stacktrace::current())
       : error(msg, std::move(t)), code_(c) {}
-  storage_errc code() const noexcept { return code_; }
+  inline storage_errc code() const noexcept { return code_; }
 
  private:
   storage_errc code_ = storage_errc::other;

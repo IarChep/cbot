@@ -14,10 +14,10 @@ class handler {
   template <class F>
     requires(!std::same_as<std::decay_t<F>, handler>) && std::copy_constructible<std::decay_t<F>> &&
             std::is_invocable_r_v<task<void>, std::decay_t<F>&, context&>
-  handler(F&& f) : f_(std::forward<F>(f)) {}
+  inline handler(F&& f) : f_(std::forward<F>(f)) {}
 
-  task<void> operator()(context& c) { return f_(c); }
-  explicit operator bool() const noexcept { return bool(f_); }
+  inline task<void> operator()(context& c) { return f_(c); }
+  inline explicit operator bool() const noexcept { return bool(f_); }
 
  private:
   std::copyable_function<task<void>(context&)> f_;

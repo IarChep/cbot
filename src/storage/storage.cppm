@@ -89,7 +89,11 @@ std::string tiered_part(std::string_view url);
 std::string tiered_unpart(std::string_view part);
 
 // The version a write gives a key whose version was `old` (0: absent).
-std::uint64_t next_version(std::uint64_t old) noexcept;
+inline std::uint64_t next_version(std::uint64_t old) noexcept {
+  auto now = std::uint64_t(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+  return std::max(old + 1, now);
+}
 
 using sql_value = std::variant<std::monostate, std::int64_t, double, std::string>;  // NULL / int / real / text
 

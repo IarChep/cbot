@@ -279,7 +279,6 @@ void event_loop::fire_timers() {
   }
 }
 
-clock::time_point now() noexcept { return t_current ? t_current->now() : clock::now(); }
 
 void event_loop::run_once() { turn(next_timeout()); }
 

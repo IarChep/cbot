@@ -44,7 +44,7 @@ class jobs_t {
   //   jobs_t mine(bot.jobs, jobs_t::fork_of);
   static constexpr struct fork_t {
   } fork_of{};
-  jobs_t(const jobs_t& proto, fork_t) : typed_(proto.typed_), keys_(proto.keys_), owner_(proto.owner_) {}
+  inline jobs_t(const jobs_t& proto, fork_t) : typed_(proto.typed_), keys_(proto.keys_), owner_(proto.owner_) {}
   jobs_t(const jobs_t&) = delete;
   jobs_t& operator=(const jobs_t&) = delete;
   ~jobs_t();
@@ -66,11 +66,11 @@ class jobs_t {
   template <json::serializable T, class Fn>
   jobs_t& on(Fn handler);
   template <json::serializable T>
-  task<std::string> after(std::chrono::seconds delay, const T& payload) {
+  inline task<std::string> after(std::chrono::seconds delay, const T& payload) {
     return at(std::chrono::system_clock::now() + delay, payload);
   }
   template <json::serializable T>
-  task<std::string> at(std::chrono::system_clock::time_point when, const T& payload) {
+  inline task<std::string> at(std::chrono::system_clock::time_point when, const T& payload) {
     if (!store_) throw cbot::error("jobs are available after the bot has started");
     return schedule(std::string(json::qualified_name<T>()), json::serialize(payload),
                     std::chrono::duration_cast<std::chrono::seconds>(when.time_since_epoch()).count());
@@ -80,14 +80,14 @@ class jobs_t {
 
   // Loads stored jobs and schedules them (overdue ones run now); bot::run calls it.
   template <class Owner>
-  task<void> start(Owner& owner, job_store& store) {
+  inline task<void> start(Owner& owner, job_store& store) {
     set_owner(owner);
     attach(store);
     return resume_stored();
   }
   // start() in steps, for shards: owner and storage first, stored jobs once every shard is up.
   template <class Owner>
-  void set_owner(Owner& owner) {
+  inline void set_owner(Owner& owner) {
     owner_ = &owner;
   }
   void attach(job_store& store);  // this shard's job collection; this becomes the shard's scheduler

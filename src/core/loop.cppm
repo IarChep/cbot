@@ -100,7 +100,7 @@ class blocking_pool {
   blocking_pool& operator=(const blocking_pool&) = delete;
 
   void submit(std::move_only_function<void()> job);  // any thread
-  std::size_t size() const noexcept { return size_; }
+  inline std::size_t size() const noexcept { return size_; }
 
  private:
   std::size_t size_;
@@ -120,7 +120,7 @@ class event_loop {
 
   // run(sleep(1ms)), run(ev.wait()): an awaiter, run as a task.
   template <awaitable A>
-  await_result_t<A> run(A a) {
+  inline await_result_t<A> run(A a) {
     return run(detail::as_task(std::move(a)));
   }
   // Runs until `t` completes (returns its result / rethrows) or stop() is called.
@@ -131,7 +131,7 @@ class event_loop {
 
   inline void stop() noexcept { stopped_ = true; }
   // Like stop(), but safe from a signal handler or another thread.
-  void interrupt() noexcept {
+  inline void interrupt() noexcept {
     interrupted_.store(true);
     wake_platform();
   }
@@ -139,7 +139,7 @@ class event_loop {
   void stop_on_interrupt();
   // Graceful mode: the first interrupt runs `fn` on the loop thread instead of stopping;
   // the next one stops at once.
-  void on_interrupt(std::move_only_function<void()> fn) { interrupt_handler_ = std::move(fn); }
+  inline void on_interrupt(std::move_only_function<void()> fn) { interrupt_handler_ = std::move(fn); }
   // Thread-safe: queue `fn` to run on the loop thread.
   void post(std::move_only_function<void()> fn);
   // Loop thread only: resume `h` on the next iteration.
@@ -151,7 +151,7 @@ class event_loop {
   // Drops the timer (its callback never runs); unknown or already fired ids are ignored.
   void cancel_timer(timer_id id);
   // Timer entries held right now, cancelled ones not yet compacted included (tests).
-  std::size_t pending_timers() const noexcept { return timers_.size(); }
+  inline std::size_t pending_timers() const noexcept { return timers_.size(); }
   // Coroutines resumed from the ready queue so far (tests: wake-up counts).
   inline std::uint64_t resumed() const noexcept { return resumed_; }
 
@@ -169,10 +169,10 @@ class event_loop {
   void poll(std::chrono::milliseconds max_wait);
 
   // Shards: queues of jobs from the other shards, drained every iteration. Loop thread, before use.
-  void set_inbox(std::vector<detail::spsc_queue*> in) { inbox_ = std::move(in); }
+  inline void set_inbox(std::vector<detail::spsc_queue*> in) { inbox_ = std::move(in); }
   // Shards: before sleeping, poll the inbox for up to `d` (Seastar's idle polling): a message that
   // arrives meanwhile costs no wake-up system call. 0 = sleep at once.
-  void set_idle_poll(std::chrono::microseconds d) noexcept { idle_poll_ = d; }
+  inline void set_idle_poll(std::chrono::microseconds d) noexcept { idle_poll_ = d; }
   // Any thread, after pushing to one of this loop's inbox queues: wakes the loop only if it is
   // blocked waiting (no system call while it is busy).
   // Dekker with turn(): push (seq_cst store) then load the flag here; turn() stores the flag, then
@@ -182,7 +182,7 @@ class event_loop {
   }
 
   // Platform handle (IOCP HANDLE / epoll fd) for the socket layer.
-  void* native_handle() const noexcept { return native_; }
+  inline void* native_handle() const noexcept { return native_; }
 
   inline static event_loop& current();
   inline static event_loop* try_current() noexcept;  // nullptr if this thread has no loop
@@ -190,7 +190,7 @@ class event_loop {
   // Time for timers: steady_clock, or the manual clock after use_manual_time().
   inline clock::time_point now() const noexcept { return manual_ ? *manual_ : clock::now(); }
   // Tests: freeze time on this loop; from now on it only moves with advance().
-  void use_manual_time() { manual_ = clock::now(); }
+  inline void use_manual_time() { manual_ = clock::now(); }
   // Tests: move manual time forward by `d`, stopping at each timer's due time in order, and run
   // due timers and ready coroutines until nothing is left to do (I/O is polled, never waited for).
   void advance(std::chrono::nanoseconds d) pre(manual_.has_value());
@@ -199,7 +199,7 @@ class event_loop {
   // share one), else the loop's own, started on first use.
   void submit_blocking(std::move_only_function<void()> job);
   // Before the first offload. `p` must outlive this loop.
-  void use_pool(blocking_pool* p) noexcept { pool_ = p; }
+  inline void use_pool(blocking_pool* p) noexcept { pool_ = p; }
 
  private:
   struct timer {
@@ -224,8 +224,8 @@ class event_loop {
   std::chrono::milliseconds next_timeout() const;
   void fire_timers();
   friend class detail::task_set;
-  void adopt(detail::task_set* s) { sets_.push_back(s); }
-  void forget(detail::task_set* s) noexcept { std::erase(sets_, s); }
+  inline void adopt(detail::task_set* s) { sets_.push_back(s); }
+  inline void forget(detail::task_set* s) noexcept { std::erase(sets_, s); }
 
   void* native_ = nullptr;
   std::intptr_t wake_fd_ = -1;  // Linux eventfd for post(); unused on Windows
@@ -276,7 +276,7 @@ inline event_loop& event_loop::current() {
 }
 
 // Time on the calling thread's loop (manual in tests); steady_clock::now() if the thread has no loop.
-clock::time_point now() noexcept;
+inline clock::time_point now() noexcept { return t_current ? t_current->now() : clock::now(); }
 
 // Fire-and-forget: starts on the next loop turn; exceptions are logged, the loop keeps running.
 void spawn(task<void> t);
@@ -326,7 +326,7 @@ struct yield_awaiter {
   }
   inline bool await_ready() const noexcept { return false; }
   template <class P>
-  bool await_suspend(std::coroutine_handle<P> hh) {
+  inline bool await_suspend(std::coroutine_handle<P> hh) {
     h = hh;
     if (stop_requested(hh)) {
       stopped = true;
@@ -363,7 +363,7 @@ struct [[nodiscard]] sleep_awaiter {
   }
   inline bool await_ready() const noexcept { return false; }
   template <class P>
-  void await_suspend(std::coroutine_handle<P> hh) {
+  inline void await_suspend(std::coroutine_handle<P> hh) {
     h = hh;
     if (stop_requested(hh)) {
       stopped = true;
@@ -534,15 +534,15 @@ task<std::invoke_result_t<F>> offload(F f) {
   struct awaiter {
     std::shared_ptr<state> st;
     bool resumed = false;
-    ~awaiter() {
+    inline ~awaiter() {
       if (!st->h || resumed) return;
       // The frame is being destroyed while the job runs (scope or loop teardown): the job may read
       // this frame, so block until it is done. Rare and only on shutdown paths.
       st->abandoned = true;
       st->finished.wait(false, std::memory_order_acquire);
     }
-    bool await_ready() const noexcept { return false; }
-    void await_suspend(std::coroutine_handle<> h) {
+    inline bool await_ready() const noexcept { return false; }
+    inline void await_suspend(std::coroutine_handle<> h) {
       st->h = h;
       auto* loop = &event_loop::current();
       loop->submit_blocking([st = st, loop] {
@@ -562,7 +562,7 @@ task<std::invoke_result_t<F>> offload(F f) {
         st->finished.notify_one();
       });
     }
-    R await_resume() {
+    inline R await_resume() {
       resumed = true;
       if (st->exc) std::rethrow_exception(st->exc);
       if constexpr (!std::is_void_v<R>) return std::move(*st->result);

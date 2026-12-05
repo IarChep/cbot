@@ -29,10 +29,10 @@ class tcp_socket {
   static constexpr std::uintptr_t invalid = ~std::uintptr_t{0};
 
   tcp_socket() = default;
-  explicit tcp_socket(std::uintptr_t native) noexcept : s_(native) {}
+  inline explicit tcp_socket(std::uintptr_t native) noexcept : s_(native) {}
   tcp_socket(tcp_socket&& o) noexcept
       : s_(std::exchange(o.s_, invalid)), timeout_(o.timeout_) {}
-  tcp_socket& operator=(tcp_socket&& o) noexcept {
+  inline tcp_socket& operator=(tcp_socket&& o) noexcept {
     if (this != &o) {
       close();
       s_ = std::exchange(o.s_, invalid);
@@ -40,7 +40,7 @@ class tcp_socket {
     }
     return *this;
   }
-  ~tcp_socket() { close(); }
+  inline ~tcp_socket() { close(); }
 
   // Tries every resolved address in turn; throws net_error with the last failure.
   static task<tcp_socket> connect(std::string host, std::uint16_t port);
@@ -50,13 +50,13 @@ class tcp_socket {
   task<void> write_all(std::string_view data);
 
   // Applies to subsequent read/write; 0 = no timeout. Expiry throws net_error(errc::timed_out).
-  void set_timeout(std::chrono::milliseconds t) noexcept { timeout_ = t; }
+  inline void set_timeout(std::chrono::milliseconds t) noexcept { timeout_ = t; }
   void close() noexcept;
-  bool is_open() const noexcept { return s_ != invalid; }
+  inline bool is_open() const noexcept { return s_ != invalid; }
   // For an idle keep-alive connection: true if nothing is pending (no data, EOF or error),
   // i.e. the peer has not closed it. Never blocks.
   bool idle_alive() const noexcept;
-  std::uintptr_t native() const noexcept { return s_; }
+  inline std::uintptr_t native() const noexcept { return s_; }
 
  private:
   std::uintptr_t s_ = invalid;
@@ -66,8 +66,8 @@ class tcp_socket {
 class tcp_listener {
  public:
   tcp_listener() = default;
-  tcp_listener(tcp_listener&& o) noexcept : s_(std::move(o.s_)), family_(o.family_) {}
-  tcp_listener& operator=(tcp_listener&& o) noexcept {
+  inline tcp_listener(tcp_listener&& o) noexcept : s_(std::move(o.s_)), family_(o.family_) {}
+  inline tcp_listener& operator=(tcp_listener&& o) noexcept {
     s_ = std::move(o.s_);
     family_ = o.family_;
     return *this;

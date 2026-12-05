@@ -124,7 +124,7 @@ struct dialog_cancelled : error {
 // A handler ran longer than its limit of active time (spec I.5): it was stopped, and on_error gets
 // this. Time waiting in ask() does not count.
 struct handler_timeout : error {
-  handler_timeout() : error("the handler ran out of time") {}
+  inline handler_timeout() : error("the handler ran out of time") {}
 };
 
 // How ask() waits for the next update of its (chat, user); implemented by the dispatcher.
@@ -180,7 +180,7 @@ class bot_base {
   bot_data& data();              // the calling shard's library collections; after start
   // The calling shard's manager of entity T (jobs, on_startup); after start.
   template <entity_type T>
-  cbot::manager<T>& manager() {
+  inline cbot::manager<T>& manager() {
     auto i = shard_id();
     if (i >= managers_.size() || !managers_[i]) throw cbot::error("b.manager<T>() is there once the bot runs");
     return managers_[i]->template get<T>();
@@ -251,7 +251,7 @@ class fsm {
 
  private:
   friend class context;
-  explicit fsm(context& c) : c_(&c) {}
+  inline explicit fsm(context& c) : c_(&c) {}
   task<void> load();
   task<void> save();
   template <json::serializable T>
@@ -271,35 +271,35 @@ class context {
   context& operator=(const context&) = delete;
   ~context();
 
-  const tg::update& update() const noexcept { return upd_.back(); }
-  std::string_view raw() const noexcept { return raw_; }  // the update as Telegram sent it
-  std::string_view kind() const noexcept { return info_.kind; }  // "message", "callback_query", ...
+  inline const tg::update& update() const noexcept { return upd_.back(); }
+  inline std::string_view raw() const noexcept { return raw_; }  // the update as Telegram sent it
+  inline std::string_view kind() const noexcept { return info_.kind; }  // "message", "callback_query", ...
 
-  bool has_msg() const noexcept { return info_.message != nullptr; }
-  bool has_user() const noexcept { return info_.from != nullptr; }
-  bool has_chat() const noexcept { return info_.chat != nullptr; }
+  inline bool has_msg() const noexcept { return info_.message != nullptr; }
+  inline bool has_user() const noexcept { return info_.from != nullptr; }
+  inline bool has_chat() const noexcept { return info_.chat != nullptr; }
   // The message (new, edited, channel post, or the one a button sits on), who sent / pressed it and
   // the chat. They throw cbot::error when the update has none; check has_*() in generic code.
   const tg::message& msg() const;
   const tg::user& user() const;
   const tg::chat& chat() const;
-  std::int64_t chat_id() const { return chat().id; }
-  const tg::callback_query* callback() const noexcept {
+  inline std::int64_t chat_id() const { return chat().id; }
+  inline const tg::callback_query* callback() const noexcept {
     return upd_.back().callback_query ? &*upd_.back().callback_query : nullptr;
   }
   std::string_view text() const noexcept;     // message text, else caption; "" for a button press
-  std::string_view command() const noexcept { return command_; }  // "ping" for "/ping@me a b"
-  std::string_view args() const noexcept { return args_; }        // "a b"
+  inline std::string_view command() const noexcept { return command_; }  // "ping" for "/ping@me a b"
+  inline std::string_view args() const noexcept { return args_; }        // "a b"
   // The rule the router chose: the command ("signup"), a module's method ("shop::quiz"), else "<lambda>".
-  std::string_view handler_name() const noexcept { return handler_; }
+  inline std::string_view handler_name() const noexcept { return handler_; }
   // Names this handler's dialog for its own on_dialog_interrupted hook, before the first ask():
   // `id` must be declared by b.on_dialog_interrupted(cbot::dialog_name(id), ...) (std::logic_error
   // otherwise, and after the first ask()). Commands and module handlers are named already.
   void dialog_id(std::string_view id);
   // The name a dialog of this handler is stored under: dialog_id's, else handler_name().
-  std::string_view current_dialog() const noexcept { return dialog_id_.empty() ? handler_ : std::string_view(dialog_id_); }
+  inline std::string_view current_dialog() const noexcept { return dialog_id_.empty() ? handler_ : std::string_view(dialog_id_); }
 
-  tg::api& api() noexcept { return s_->api; }
+  inline tg::api& api() noexcept { return s_->api; }
   storage::database& db() pre(s_->db != nullptr);  // the bot (or fake_bot) has storage
   // A storage role by name ("cache", "persistent", or one of the config's); an unknown one throws
   // storage_error (invalid) naming the configured roles.
@@ -307,7 +307,7 @@ class context {
   // The role bound to provider type P in code: every call a direct call into P (spec 4.5). The
   // role's URL must name P (config_error otherwise).
   template <fixed_name N, class P>
-  storage::static_database<P>& db() {
+  inline storage::static_database<P>& db() {
     return storage_of().template bound<P>(N.view());
   }
   // Runs f(db) once with the role's facade of its actual provider type: f is instantiated for every
@@ -315,18 +315,18 @@ class context {
   // is direct; a provider outside that set (a user's) gets the config facade (storage::database&).
   // f(auto& db) -> task<void>.
   template <class F>
-  task<void> with_db(std::string_view role, F f) {
+  inline task<void> with_db(std::string_view role, F f) {
     co_await with_db_in(role, f, storage::builtin_providers{});
   }
   bot_base& bot();             // throws cbot::error outside a running bot
   // This shard's manager of entity T (spec F; made on first use).
   template <entity_type T>
-  cbot::manager<T>& manager() {
+  inline cbot::manager<T>& manager() {
     if (!s_->managers) throw cbot::error("c.manager<T>() needs a running bot (or testing::fake_bot)");
     return s_->managers->template get<T>();
   }
-  fsm state() { return fsm(*this); }
-  services& env() noexcept { return *s_; }
+  inline fsm state() { return fsm(*this); }
+  inline services& env() noexcept { return *s_; }
 
   // --- sending to this chat ---
   task<tg::sent_message> reply(std::string text, markup m = {});
@@ -335,7 +335,7 @@ class context {
   // Anything that returns a Message, chat_id filled in: reply(tg::send_dice{}).
   template <tg::api_params P>
     requires std::same_as<typename P::result_type, tg::message>
-  task<tg::sent_message> reply(P params) {
+  inline task<tg::sent_message> reply(P params) {
     params.chat_id = chat_id();
     return api().send(std::move(params));  // serialized before returning: nothing dangles
   }
@@ -355,9 +355,9 @@ class context {
   task<void> edit(std::string text, tg::keyboard kb);
   // Stops a button's spinner (optionally with a toast / alert); done automatically if not called.
   task<void> answer(std::string toast = {}, bool alert = false);
-  bool answered() const noexcept { return answered_; }
+  inline bool answered() const noexcept { return answered_; }
   // This handler's limit of active time, counted from now (instead of config handler_timeout_s).
-  void set_time_limit(std::chrono::milliseconds limit) {
+  inline void set_time_limit(std::chrono::milliseconds limit) {
     if (dialog_) dialog_->set_time_limit(limit);
   }
 
@@ -374,14 +374,14 @@ class context {
 
   // Text in the user's language: the bot's texts, then cbot's built-in ones.
   template <class... A>
-  std::string tr(std::string_view key, A&&... args) const {
+  inline std::string tr(std::string_view key, A&&... args) const {
     return texts().tr(language(), key, std::forward<A>(args)...);
   }
   // A module text (spec I.2): c.tr(&texts::title, n). The field's default value is the English text
   // and is checked against the arguments at compile time; a translation under the key
   // "<module>.<field>" is used when the user's language has one (checked at start).
   template <class... A>
-  std::string tr(detail::text_ref<std::type_identity_t<A>...> k, A&&... args) const {
+  inline std::string tr(detail::text_ref<std::type_identity_t<A>...> k, A&&... args) const {
     if (auto t = texts().find(language(), k.key)) {
       try {
         return std::vformat(*t, std::make_format_args(args...));
@@ -393,34 +393,34 @@ class context {
 
   // Per-user / per-chat data: collections "user_data" / "chat_data", key (qualified T, id).
   template <json::serializable T>
-  task<T> user_data() {
+  inline task<T> user_data() {
     co_return data_of<T>(co_await own_data().user_data->get({type_key<T>(), user().id}));
   }
   template <json::serializable T>
-  task<void> set_user_data(const T& v) {
+  inline task<void> set_user_data(const T& v) {
     (void)co_await own_data().user_data->put({type_key<T>(), user().id}, json::raw_json{json::serialize(v)});
   }
   template <json::serializable T>
-  task<T> chat_data() {
+  inline task<T> chat_data() {
     co_return data_of<T>(co_await own_data().chat_data->get({type_key<T>(), chat_id()}));
   }
   template <json::serializable T>
-  task<void> set_chat_data(const T& v) {
+  inline task<void> set_chat_data(const T& v) {
     (void)co_await own_data().chat_data->put({type_key<T>(), chat_id()}, json::raw_json{json::serialize(v)});
   }
 
   // Values passed from middleware to handlers, one per type.
   template <class T>
-  void set(T value) {
+  inline void set(T value) {
     data_.insert_or_assign(std::type_index(typeid(T)), std::any(std::move(value)));
   }
   template <class T>
-  T* find() noexcept {
+  inline T* find() noexcept {
     auto it = data_.find(std::type_index(typeid(T)));
     return it == data_.end() ? nullptr : std::any_cast<T>(&it->second);
   }
   template <class T>
-  T& get() {
+  inline T& get() {
     if (auto* v = find<T>()) return *v;
     throw cbot::error(std::format("context has no {} (set it in a middleware with c.set(...))", typeid(T).name()));
   }
@@ -440,29 +440,29 @@ class context {
   bot_data& own_data();  // throws cbot::error without storage
   storage::shard_storage& storage_of();  // throws cbot::error without storage
   template <class F, class... P>
-  task<void> with_db_in(std::string_view role, F& f, storage::type_list<P...>) {
+  inline task<void> with_db_in(std::string_view role, F& f, storage::type_list<P...>) {
     co_await with_db_step<F, P...>(role, storage_of().role(role), f);
   }
   template <class F>
-  task<void> with_db_step(std::string_view role, storage::role_handle&, F& f) {
+  inline task<void> with_db_step(std::string_view role, storage::role_handle&, F& f) {
     co_await f(db(role));  // a provider outside the closed set: the config binding
   }
   template <class F, class P, class... R>
-  task<void> with_db_step(std::string_view role, storage::role_handle& h, F& f) {
+  inline task<void> with_db_step(std::string_view role, storage::role_handle& h, F& f) {
     if (h.as<P>())
       co_await f(storage_of().template bound<P>(role));
     else
       co_await with_db_step<F, R...>(role, h, f);
   }
   template <class T>
-  static std::string type_key() {
+  inline static std::string type_key() {
     if constexpr (std::is_class_v<T> || std::is_enum_v<T>)
       return std::string(json::qualified_name<T>());
     else
       return typeid(T).name();
   }
   template <class T>
-  static T data_of(const std::optional<json::raw_json>& r) {
+  inline static T data_of(const std::optional<json::raw_json>& r) {
     if (!r) return T{};
     auto v = json::parse<T>(r->text);
     if (!v) throw storage_error(storage_errc::invalid, std::format("{} data: {}", type_key<T>(), v.error()));
@@ -491,11 +491,11 @@ class context {
 namespace detail {
 // What the router and the dispatcher do to a context; not for handlers.
 struct context_access {
-  static void parse_command(context& c, std::string_view bot_username) { c.parse_command(bot_username); }
-  static void replace_update(context& c, tg::update u, std::string raw) { c.replace_update(std::move(u), std::move(raw)); }
-  static void set_dialog(context& c, dialog_hooks* d) { c.dialog_ = d; }
-  static void set_answered(context& c, bool a) { c.answered_ = a; }
-  static void set_handler(context& c, std::string_view name, const std::set<std::string, std::less<>>* named) {
+  inline static void parse_command(context& c, std::string_view bot_username) { c.parse_command(bot_username); }
+  inline static void replace_update(context& c, tg::update u, std::string raw) { c.replace_update(std::move(u), std::move(raw)); }
+  inline static void set_dialog(context& c, dialog_hooks* d) { c.dialog_ = d; }
+  inline static void set_answered(context& c, bool a) { c.answered_ = a; }
+  inline static void set_handler(context& c, std::string_view name, const std::set<std::string, std::less<>>* named) {
     c.handler_ = name;
     c.named_dialogs_ = named;
   }

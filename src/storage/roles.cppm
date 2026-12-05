@@ -25,20 +25,20 @@ class role_handle {
     virtual bool records_over_sql() const noexcept = 0;
   };
 
-  role_handle(std::string scheme, std::unique_ptr<holder> h) noexcept : scheme_(std::move(scheme)), h_(std::move(h)) {}
+  inline role_handle(std::string scheme, std::unique_ptr<holder> h) noexcept : scheme_(std::move(scheme)), h_(std::move(h)) {}
 
-  std::string_view scheme() const noexcept { return scheme_; }
+  inline std::string_view scheme() const noexcept { return scheme_; }
   // The SQL of the role (nullptr: the provider has none).
-  any_sql* sql() noexcept { return h_->sql(); }
+  inline any_sql* sql() noexcept { return h_->sql(); }
   // A record space, opened once per name: the provider's own, or built over its SQL.
   task<any_records*> records(space_spec s);
   // Its record spaces are tables of its SQL (no records of the provider's own): a transaction of
   // the role can hold them.
-  bool records_over_sql() const noexcept { return h_->records_over_sql(); }
+  inline bool records_over_sql() const noexcept { return h_->records_over_sql(); }
   // The provider itself, for what it offers beyond the facets (Lua, LISTEN, aggregations); nullptr
   // if the role is another provider (the "As" of Go CDK).
   template <class P>
-  P* as() noexcept {
+  inline P* as() noexcept {
     return h_->type() == std::type_index(typeid(P)) ? static_cast<P*>(h_->provider()) : nullptr;
   }
   // What the role holds for provider type P (its engine, its records over SQL); nullptr if it is

@@ -311,10 +311,10 @@ class database : public db_api<database> {
   // (table cbot_schema). Only ever append steps: fewer steps than the stored version throws.
   task<void> migrate(std::vector<std::string> steps);
 
-  bool has_sql() const noexcept { return sql_ != nullptr; }
+  inline bool has_sql() const noexcept { return sql_ != nullptr; }
   // The role's SQL binding, outside transactions; storage_error (unsupported) for a role without SQL.
   any_sql& sql();
-  role_handle& role() noexcept { return *role_; }
+  inline role_handle& role() noexcept { return *role_; }
 
   inline any_records& kv() {
     if (!kv_) [[unlikely]]
@@ -413,11 +413,11 @@ class shard_storage {
   // An unknown role throws storage_error (invalid) naming the configured ones.
   database& db(std::string_view role = "default");
   role_handle& role(std::string_view role);
-  collections& cols() noexcept { return *cols_; }
+  inline collections& cols() noexcept { return *cols_; }
   // The role bound to provider type P in code, made once per (role, P); config_error if the role's
   // URL names another provider.
   template <class P>
-  static_database<P>& bound(std::string_view role) {
+  inline static_database<P>& bound(std::string_view role) {
     auto key = std::pair(std::string(role), std::type_index(typeid(P)));
     auto it = bound_.find(key);
     if (it == bound_.end()) it = bound_.emplace(key, std::make_shared<static_database<P>>(role, db(role))).first;

@@ -14,7 +14,7 @@ class update_queue {
   void push(std::optional<std::int64_t> key, job j);
 
   // Jobs queued or running.
-  std::size_t in_flight() const noexcept { return in_flight_; }
+  inline std::size_t in_flight() const noexcept { return in_flight_; }
   // Waits until nothing is in flight; false if `timeout` passed first.
   task<bool> idle(std::chrono::milliseconds timeout);
 
@@ -23,7 +23,7 @@ class update_queue {
 
   // The tasks running jobs (and whatever the owner spawns alongside): cancel and join them on
   // shutdown, before the services they use go away.
-  scope& tasks() noexcept { return tasks_; }
+  inline scope& tasks() noexcept { return tasks_; }
 
  private:
   task<void> drain(std::int64_t key, job first);

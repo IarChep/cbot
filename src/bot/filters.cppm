@@ -16,9 +16,9 @@ std::optional<media_kind> kind_of(const tg::message& m);
 class predicate {
  public:
   predicate() = default;
-  explicit predicate(std::function<bool(const context&)> f) : f_(std::move(f)) {}
-  bool operator()(const context& c) const { return !f_ || f_(c); }
-  bool always() const noexcept { return !f_; }
+  inline explicit predicate(std::function<bool(const context&)> f) : f_(std::move(f)) {}
+  inline bool operator()(const context& c) const { return !f_ || f_(c); }
+  inline bool always() const noexcept { return !f_; }
 
   friend predicate operator&&(predicate a, predicate b) {
     if (a.always()) return b;
@@ -56,7 +56,7 @@ struct F {
   static predicate callback_data_starts_with(std::string prefix);
   // Any update kind: F::update(&tg::update::my_chat_member).
   template <class M>
-  static predicate update(cbot::boxed<M> tg::update::* field) {
+  inline static predicate update(cbot::boxed<M> tg::update::* field) {
     return predicate([field](const context& c) { return (c.update().*field).has_value(); });
   }
 };

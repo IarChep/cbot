@@ -11,7 +11,7 @@ class update_dedup {
   explicit update_dedup(std::size_t window = 4096) : ring_(std::max<std::size_t>(window, 1)) {}
 
   // false for an id seen among the last `window` ones
-  bool first_time(std::int64_t update_id) {
+  inline bool first_time(std::int64_t update_id) {
     if (update_id <= 0) return true;
     if (seen_.contains(update_id)) {
       ++dropped_;
@@ -23,7 +23,7 @@ class update_dedup {
     seen_.insert(update_id);
     return true;
   }
-  std::uint64_t dropped() const noexcept { return dropped_; }
+  inline std::uint64_t dropped() const noexcept { return dropped_; }
 
  private:
   std::vector<std::int64_t> ring_;  // oldest is overwritten first

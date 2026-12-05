@@ -15,8 +15,17 @@ option(CBOT_BUILD_TESTS "Build the library's tests" ${PROJECT_IS_TOP_LEVEL})
 add_library(cbot_lib STATIC)
 target_link_libraries(cbot_lib PUBLIC cbot_std cbot_tls_deps yyjson)
 cbot_warnings(cbot_lib)
-if(CBOT_COUNT_FRAMES)  # see CbotToolchain.cmake: only on the implementation unit that counts frames
-  set_source_files_properties(src/core/task.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_COUNT_FRAMES)
+# Build switches as constants of a generated module (cbot.core.build_config): the frame counter of
+# CBOT_COUNT_FRAMES is compiled into the inline frame allocation, and out of it in release builds.
+if(CBOT_COUNT_FRAMES)
+  set(CBOT_COUNT_FRAMES_VALUE true)
+else()
+  set(CBOT_COUNT_FRAMES_VALUE false)
+endif()
+configure_file(src/core/build_config.cppm.in ${CMAKE_CURRENT_BINARY_DIR}/generated/build_config.cppm @ONLY)
+target_sources(cbot_lib PUBLIC FILE_SET cbot_generated TYPE CXX_MODULES BASE_DIRS ${CMAKE_CURRENT_BINARY_DIR}/generated
+               FILES ${CMAKE_CURRENT_BINARY_DIR}/generated/build_config.cppm)
+if(CBOT_COUNT_FRAMES)
   # debug builds: CBOT_TEST_SHUFFLE shuffles the ready queue (cbot_test ... CHAOS)
   set_source_files_properties(src/core/loop.cpp PROPERTIES COMPILE_DEFINITIONS CBOT_CHAOS)
 endif()

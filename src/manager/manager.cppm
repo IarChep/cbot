@@ -48,7 +48,7 @@ class manager_set {
   manager_set& operator=(const manager_set&) = delete;
 
   template <entity_type T>
-  manager<T>& get() {
+  inline manager<T>& get() {
     auto& slot = made_[std::type_index(typeid(T))];
     if (!slot) slot = std::make_unique<manager<T>>(*st_);
     return static_cast<manager<T>&>(*slot);

@@ -23,9 +23,9 @@ class dispatcher {
 
   void push(tg::update u, std::string raw);
   // Updates queued or being handled; parked dialogs do not count.
-  std::size_t in_flight() const noexcept { return queue_.in_flight(); }
+  inline std::size_t in_flight() const noexcept { return queue_.in_flight(); }
   // Waits until nothing is in flight; false if `timeout` passed first.
-  task<bool> idle(std::chrono::milliseconds timeout) { return queue_.idle(timeout); }
+  inline task<bool> idle(std::chrono::milliseconds timeout) { return queue_.idle(timeout); }
   // Stops taking updates and cancels parked dialogs (dialog_cancelled{shutdown}).
   void shutdown();
   // shutdown(), then waits up to `grace` for running handlers, then cancels the rest (their waits

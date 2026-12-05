@@ -19,10 +19,24 @@ if(NOT CBOT_CONTRACTS STREQUAL "off")
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fcontracts>
                       $<$<COMPILE_LANGUAGE:CXX>:-fcontract-evaluation-semantic=${CBOT_CONTRACTS}>)
 endif()
-# Live coroutine frame counter (cbot::live_frames); off in release builds. Applied to the one
-# implementation file that counts (lib/CMakeLists.txt), never globally: a -D on module interfaces or on
-# the std module makes GCC 16 reject the std BMI ("import std has CRC mismatch", seen 2026-11-19).
+# Live coroutine frame counter (cbot::live_frames); off in release builds. Passed to the code as a
+# constant of the generated module cbot.core.build_config (lib/CMakeLists.txt), never as a -D: a -D on
+# module interfaces or on the std module makes GCC 16 reject the std BMI ("import std has CRC mismatch",
+# seen 2026-11-19).
 option(CBOT_COUNT_FRAMES "Count live coroutine frames (debug aid, see cbot::live_frames)" ON)
+# Link-time optimization of cbot and of every target of the project that includes this file (a bot):
+# GCC then inlines across translation units, the functions defined in implementation files included.
+# Off by default: measured 2026-12-05 (plan 4d journal) it is up to 15 % on core micro-operations,
+# about 0 on a whole update, and a few rows got slower; the release build takes longer to link.
+option(CBOT_LTO "Link-time optimization (-flto) of cbot and the project using it" OFF)
+if(CBOT_LTO)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT _cbot_ipo OUTPUT _cbot_ipo_why LANGUAGES CXX)
+  if(NOT _cbot_ipo)
+    message(FATAL_ERROR "CBOT_LTO: this compiler or linker has no LTO: ${_cbot_ipo_why}")
+  endif()
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
 # Warnings for cbot's own targets only (not deps/, not the std module): cbot_warnings(<target>).
 option(CBOT_WERROR "Treat warnings in cbot's own code as errors" OFF)
 # -Wno-missing-field-initializers: designated initializers that leave optional fields at their defaults

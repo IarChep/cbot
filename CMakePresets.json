@@ -80,6 +80,13 @@
         "CBOT_CONTRACTS": "observe",
         "CBOT_COUNT_FRAMES": "OFF"
       }
+    },
+    {
+      "name": "openssl-release-lto",
+      "inherits": "openssl-release",
+      "cacheVariables": {
+        "CBOT_LTO": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -114,6 +121,10 @@
     {
       "name": "openssl-release",
       "configurePreset": "openssl-release"
+    },
+    {
+      "name": "openssl-release-lto",
+      "configurePreset": "openssl-release-lto"
     }
   ],
   "testPresets": [
@@ -178,6 +189,13 @@
     {
       "name": "openssl-release",
       "configurePreset": "openssl-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "openssl-release-lto",
+      "configurePreset": "openssl-release-lto",
       "output": {
         "outputOnFailure": true
       }

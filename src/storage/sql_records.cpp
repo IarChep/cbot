@@ -6,9 +6,6 @@ import cbot.storage;
 
 namespace cbot::storage {
 
-std::int64_t unix_ms_now() noexcept {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
 
 bool integer_text(std::string_view v) noexcept {
   std::int64_t n = 0;

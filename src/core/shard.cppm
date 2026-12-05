@@ -17,9 +17,9 @@ constexpr std::size_t shard_of(std::int64_t key, std::size_t n) noexcept {
   return std::size_t(mix(std::uint64_t(key)) % n);
 }
 
-// The calling thread's shard: 0 and 1 outside shards::run().
-std::size_t shard_id() noexcept;
-std::size_t shard_count() noexcept;
+// The calling thread's shard: 0 and 1 outside shards::run() (inline: defined after `shards`).
+inline std::size_t shard_id() noexcept;
+inline std::size_t shard_count() noexcept;
 
 // Annotation for types whose values must stay on their shard: [[=cbot::shard_local{}]].
 struct shard_local {};
@@ -67,7 +67,7 @@ class shards {
   void send(std::size_t to, std::move_only_function<void()> fn);
 
   // The runtime the calling thread is a shard of, or nullptr.
-  static shards* current() noexcept;
+  inline static shards* current() noexcept;
 
  private:
   using body_fn = std::function<task<void>(std::size_t)>;
@@ -89,6 +89,21 @@ class shards {
   std::atomic<std::size_t> drained_{0};
   std::size_t done_ = 0;                                 // shard 0's thread only
 };
+
+}  // namespace cbot
+
+namespace cbot {
+// The calling thread's shard (module linkage, not exported) so that shard_id(), which the dispatch and
+// every manager call ask, inlines into importers; constinit: no TLS wrapper call.
+extern constinit thread_local shards* t_shards;
+extern constinit thread_local std::size_t t_shard;
+}  // namespace cbot
+
+export namespace cbot {
+
+inline std::size_t shard_id() noexcept { return t_shard; }
+inline std::size_t shard_count() noexcept { return t_shards ? t_shards->size() : 1; }
+inline shards* shards::current() noexcept { return t_shards; }
 
 }  // namespace cbot
 

@@ -39,7 +39,9 @@ table_statements build_table_statements(const sql_dialect& d, std::string_view t
                                         std::string_view key_type, std::span<const column_def> values);
 // A records table: (key TEXT, value TEXT, expires_at, version).
 table_statements build_record_statements(const sql_dialect& d, std::string_view table);
-std::int64_t unix_ms_now() noexcept;
+inline std::int64_t unix_ms_now() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 // ---- schema from types (spec 6) ----
 

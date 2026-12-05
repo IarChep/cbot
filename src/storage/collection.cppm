@@ -483,17 +483,17 @@ class collections {
       : roles_(std::move(roles)), settings_(std::move(settings)) {}
   collections(const collections&) = delete;
   collections& operator=(const collections&) = delete;
-  ~collections() { tasks_.request_stop(); }
+  inline ~collections() { tasks_.request_stop(); }
 
   // The role a collection is in: collections.<name>.role, else "default".
-  std::string role_of(const std::string& name) const {
+  inline std::string role_of(const std::string& name) const {
     auto it = settings_.find(name);
     return it != settings_.end() && it->second.role ? *it->second.role : std::string("default");
   }
 
   // `defaults`: the library's own settings of a collection (the FSM's TTL); the config's win.
   template <class K, class T>
-  task<collection<K, T>*> open(std::string name, collection_settings defaults = {}) {
+  inline task<collection<K, T>*> open(std::string name, collection_settings defaults = {}) {
     if (auto it = open_.find(name); it != open_.end()) co_return checked<K, T>(name, it->second);
     auto s = settings_.contains(name) ? settings_.at(name) : collection_settings{};
     if (!s.role) s.role = std::move(defaults.role);
@@ -541,7 +541,7 @@ class collections {
     std::unique_ptr<collection_base> c;
   };
   template <class K, class T>
-  static collection<K, T>* checked(const std::string& name, entry& e) {
+  inline static collection<K, T>* checked(const std::string& name, entry& e) {
     if (e.key != std::type_index(typeid(K)) || e.value != std::type_index(typeid(T)))
       throw config_error(std::format("collections.{}: opened before with another key or value type", name));
     return static_cast<collection<K, T>*>(e.c.get());
