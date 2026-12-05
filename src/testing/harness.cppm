@@ -23,6 +23,8 @@ struct harness_options {
   std::string storage = "memory";  // the default and persistent roles (fake_bot_options::storage)
   std::string modules_json = {};  // config.json "modules": {...}
   std::string services_json = {};  // config.json "services": {...}
+  std::string bot_username = {};   // "/cmd@other" is not this bot's command when set (getMe's username)
+  std::chrono::seconds dialog_timeout{600};  // ask(), and the FSM's TTL
   bool virtual_time = false;      // one thread only: time moves with advance()
 };
 
@@ -34,12 +36,13 @@ class harness {
   // `provided`: the test's own objects for the constructors (as cbot::bot::provide): a copy per shard.
   template <class... P>
     requires(std::copy_constructible<P> && ...)
-  explicit harness(harness_options o = {}, P... provided) : bot_(fake_bot_options{.threads = o.threads, .storage = o.storage}) {
+  explicit harness(harness_options o = {}, P... provided) : bot_(fake_bot_options{.threads = o.threads, .dialog_timeout = o.dialog_timeout, .storage = o.storage}) {
     (provided_.template add<P>([v = std::move(provided)] { return v; }), ...);
     if (o.virtual_time) bot_.loop().use_manual_time();
     sets_.resize(bot_.threads());
     bot_.routes().use_modules(&modules::tables<Roots...>::rules);
     if (!bot_.routes().has_command("help")) bot_.routes().add_help("help");  // as cbot::bot does (config help_command)
+    if (!o.bot_username.empty()) bot_.routes().set_bot_username(o.bot_username);
     bot_.on_each_shard([this, json = o.modules_json, sjson = o.services_json](std::size_t i, services& s) -> task<void> {
       auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::app: entities, then modules
       steps.emplace_back([this, i, &s, json, sjson] {
