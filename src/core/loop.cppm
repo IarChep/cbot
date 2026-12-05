@@ -110,6 +110,29 @@ class blocking_pool {
   std::vector<std::jthread> threads_;
 };
 
+class event_loop;
+
+namespace detail {
+// What loop_handles share: the loop, until ~event_loop clears it under the mutex.
+struct loop_anchor {
+  std::mutex m;
+  event_loop* loop = nullptr;
+};
+}  // namespace detail
+
+// A loop's address that may outlive the loop (event_loop::handle()): post() from any thread queues
+// `fn` on the loop's thread, or returns false (and drops `fn`) once the loop is gone or going.
+class loop_handle {
+ public:
+  loop_handle() = default;
+  bool post(std::move_only_function<void()> fn) const;
+
+ private:
+  friend class event_loop;
+  inline explicit loop_handle(std::shared_ptr<detail::loop_anchor> a) noexcept : a_(std::move(a)) {}
+  std::shared_ptr<detail::loop_anchor> a_;
+};
+
 // Single-threaded event loop: IOCP on Windows (win/loop_iocp.cpp), epoll on Linux (linux/loop_epoll.cpp).
 class event_loop {
  public:
@@ -117,6 +140,9 @@ class event_loop {
   ~event_loop();
   event_loop(const event_loop&) = delete;
   event_loop& operator=(const event_loop&) = delete;
+
+  // Loop thread: a handle other threads may post through, safe after this loop is gone.
+  loop_handle handle();
 
   // run(sleep(1ms)), run(ev.wait()): an awaiter, run as a task.
   template <awaitable A>
@@ -251,6 +277,7 @@ class event_loop {
 
   mutable std::mutex posted_mtx_;
   std::vector<std::move_only_function<void()>> posted_;
+  std::shared_ptr<detail::loop_anchor> anchor_;  // made by the first handle(), cleared first by ~event_loop
 
   blocking_pool* pool_ = nullptr;
   std::unique_ptr<blocking_pool> own_pool_;  // when no shared pool was given
@@ -453,6 +480,10 @@ auto stopped_as_optional(A a) {
 
 // co_await sleep(d): resumes after `d` (an awaiter, no coroutine frame); d <= 0 is yield().
 [[nodiscard]] inline detail::sleep_awaiter sleep(std::chrono::milliseconds d) noexcept { return detail::sleep_awaiter(d); }
+// co_await sleep_until(t): resumes at loop time `t` (now(), manual in tests); a past time is a yield().
+[[nodiscard]] inline detail::sleep_awaiter sleep_until(clock::time_point t) noexcept {
+  return detail::sleep_awaiter(std::chrono::ceil<std::chrono::milliseconds>(t - now()));
+}
 
 // Runs `f` on the thread pool and resumes on the loop thread with its result (or exception).
 template <class F>

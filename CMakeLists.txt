@@ -43,6 +43,7 @@ cbot_add(cbot_lib
           src/core/sync.cppm
           src/core/scope.cppm
           src/core/gen.cppm
+          src/core/callback.cppm
           src/core/shard.cppm
           src/core/core.cppm
           src/net/socket.cppm
@@ -225,6 +226,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_stopped CHAOS)
   cbot_test(test_sync CHAOS)
   cbot_test(test_gen CHAOS)
+  cbot_test(test_callback CHAOS)
   cbot_test(test_shard CHAOS)
   cbot_test(test_transfer CHAOS)
   cbot_test(test_button)
@@ -277,6 +279,9 @@ if(CBOT_BUILD_TESTS)
   cbot_warnings(test_storage_example)
   add_test(NAME test_storage_example COMMAND test_storage_example)
   cbot_compile_fail(sql_count EXPECT "SQL has 1 placeholder\\(s\\), 0 argument\\(s\\) given")
+  # plan 4e probe P1 (tools/probes/phase4e/README.md): built on demand
+  add_executable(probe_4e_method_ref EXCLUDE_FROM_ALL tools/probes/phase4e/method_ref.cpp)
+  target_link_libraries(probe_4e_method_ref PRIVATE cbot_lib)
   cbot_compile_fail(manager_no_key EXPECT "exactly one \\[\\[=cbot::key\\]\\]")
   cbot_compile_fail(manager_query_count EXPECT "SQL has 1 placeholder\\(s\\), 0 argument\\(s\\) given")
   cbot_compile_fail(text_args EXPECT "invalid_arg_id_in_format_string")

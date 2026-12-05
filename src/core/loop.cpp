@@ -203,6 +203,10 @@ std::size_t event_loop::live_tasks() const noexcept {
 }
 
 event_loop::~event_loop() {
+  if (anchor_) {  // from here on a loop_handle drops what it is given: this loop is going
+    std::lock_guard lock(anchor_->m);
+    anchor_->loop = nullptr;
+  }
   try {
     // let every task (root and scopes) unwind through its cancellation, bounded
     cancel_all();
@@ -225,6 +229,22 @@ event_loop::~event_loop() {
   t_current = nullptr;
 }
 
+
+loop_handle event_loop::handle() {
+  if (!anchor_) {
+    anchor_ = std::make_shared<detail::loop_anchor>();
+    anchor_->loop = this;
+  }
+  return loop_handle(anchor_);
+}
+
+bool loop_handle::post(std::move_only_function<void()> fn) const {
+  if (!a_) return false;
+  std::lock_guard lock(a_->m);  // ~event_loop clears the loop under it: never a post into a dead loop
+  if (!a_->loop) return false;
+  a_->loop->post(std::move(fn));
+  return true;
+}
 
 void event_loop::post(std::move_only_function<void()> fn) {
   {
