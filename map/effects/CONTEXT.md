@@ -39,6 +39,7 @@ not repeat the waterfalls; if this list and a card disagree, fix the card.
 | Consumer | What it depends on |
 |---|---|
 | `../../bot/` (the literature bot, `add_subdirectory` of `lib/`) | the public API (`import cbot;`), [harness](../objects/testing/harness.md) in `bot/tests/test_lit.cpp`, the stored formats of [collection](../objects/storage/collection.md), [jobs](../objects/dispatch/jobs.md), [button-codec](../objects/buttons/button-codec.md) |
+| `../examples/` (one bot per feature, the showcase; ctest label `examples`) | the public API (`import cbot;`): [module-annotations](../objects/modules/module-annotations.md), [handler-context](../objects/dispatch/handler-context.md), [dialog](../objects/dispatch/dialog.md), [button-codec](../objects/buttons/button-codec.md), [fsm](../objects/dispatch/fsm.md), [manager](../objects/managers/manager.md), [jobs](../objects/dispatch/jobs.md), [injection](../objects/modules/injection.md), [harness](../objects/testing/harness.md); their comments describe these: keep them true |
 | deployed databases (`bot/config.json` storage, the `litbot` Postgres) | tables and rows made by [records](../objects/storage/records.md) and [collection](../objects/storage/collection.md) |
 | `lib/build/<preset>`, `bot/build/<preset>` | symlinks to `/mnt/pmb/cbot-build` (`../../docs/dev/build.md`) |
 | `../../docs/*.md` user guides | the APIs on [bot-entry](../objects/modules/bot-entry.md), [manager](../objects/managers/manager.md), [injection](../objects/modules/injection.md), [provider](../objects/storage/provider.md) |

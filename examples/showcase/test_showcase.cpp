@@ -30,5 +30,13 @@ int main() {
     t.user(6).send(cmd);
     expect(!t.silent(), std::format("{} answers inside the showcase", cmd));
   }
+  t.user(7).send("/order");
+  t.user(7).press(topic{2});
+  expect(t.replied("Try: /") && !t.replied("S, M or L"), "a menu press while an order's state is set opens the menu item");
+  t.user(7).send("/start");
+  expect(t.replied("/cancel to stop"), "a command while an order's state is set: the state's rule answers, naming the way out");
+  t.user(7).send("/cancel");
+  t.user(7).send("/start");
+  expect(t.replied("pick a feature"), "after /cancel the menu works again");
   return finish();
 }

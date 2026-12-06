@@ -114,6 +114,9 @@ class router {
   // A command `name` that lists the commands with a description, and with an argument shows one
   // command's usage: /help, /help ban (spec I.1). cbot::bot adds it from config help_command.
   router& add_help(std::string name);
+  // A command `name` that leaves the FSM state: "cancelled", or "nothing to cancel" without one.
+  // (A running ask() is ended by the dispatcher before routing.) cbot::bot adds it as cancel_command.
+  router& add_cancel(std::string name);
   // The static rules of the bot's modules.
   inline void use_modules(const module_rules* m) noexcept { modules_ = m; }
   inline const module_rules* modules() const noexcept { return modules_; }

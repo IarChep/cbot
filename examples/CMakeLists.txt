@@ -12,7 +12,9 @@ function(cbot_example name)
   else()
     cbot_add(example_${name}_mod MODULES ${dir}/${name}.cppm SOURCES ${dir}/${name}.cpp LIBS cbot_lib ${E_LIBS})
   endif()
-  add_executable(example_${name} ${dir}/main.cpp)
+  # The bots themselves are built on request (cmake --build ... --target example_<name>): with debug
+  # info each is ~300 MB (more under sanitizers), and ctest needs only their tests.
+  add_executable(example_${name} EXCLUDE_FROM_ALL ${dir}/main.cpp)
   target_link_libraries(example_${name} PRIVATE example_${name}_mod)
   add_executable(test_example_${name} ${dir}/test_${name}.cpp)
   target_link_libraries(test_example_${name} PRIVATE example_${name}_mod cbot_testing)
@@ -31,6 +33,7 @@ function(cbot_example name)
 endfunction()
 
 cbot_example(hello NO_SOURCES)
+set_target_properties(example_hello PROPERTIES EXCLUDE_FROM_ALL OFF)  # example_hello_no_token runs it
 cbot_example(dialogs)
 cbot_example(buttons)
 cbot_example(states)

@@ -67,13 +67,6 @@ log::level level_of(std::string_view s) {
   return log::level::info;
 }
 
-// /cancel outside a dialog: forget the FSM state (a running ask() is cancelled by the dispatcher).
-task<void> cancel_state(context& c) {
-  bool had = c.has_chat() && c.has_user() && c.env().db && !(co_await c.state().current()).empty();
-  if (had) co_await c.state().clear();
-  co_await c.reply(c.plain(c.tr(had ? "cbot.cancelled" : "cbot.nothing_to_cancel")));
-}
-
 }  // namespace
 
 int detail::runtime::run() {
@@ -213,7 +206,7 @@ task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) 
     me_ = std::make_shared<const tg::user>(co_await api.get_me());
     routes_.set_bot_username(me_->username.value_or(""));
     if (!cancel_command.empty() && !routes_.has_command(cancel_command))
-      routes_.add_command(cancel_command, [](context& c) { return cancel_state(c); });
+      routes_.add_cancel(cancel_command);
     if (!cfg.help_command.empty() && !routes_.has_command(cfg.help_command)) routes_.add_help(cfg.help_command);
     for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: the others read it
   }

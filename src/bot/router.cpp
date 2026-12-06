@@ -82,6 +82,14 @@ router& router::add_command(std::string name, command_fn f) {
   return *this;
 }
 
+router& router::add_cancel(std::string name) {
+  return add_command(std::move(name), [](context& c) -> task<void> {
+    bool had = c.has_chat() && c.has_user() && c.env().db && !(co_await c.state().current()).empty();
+    if (had) co_await c.state().clear();
+    co_await c.reply(c.plain(c.tr(had ? "cbot.cancelled" : "cbot.nothing_to_cancel")));
+  });
+}
+
 router& router::add_help(std::string name) {
   const module_rules* mods = modules_;
   auto show = [mods](context& c) -> task<void> {

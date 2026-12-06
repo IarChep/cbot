@@ -136,6 +136,7 @@ struct fake_bot::impl {
       : n(std::max<std::size_t>(o.threads, 1)), dialog_timeout(o.dialog_timeout), storage(o.storage), started(std::ptrdiff_t(n)) {
     routes.use_modules(o.modules);
     routes.set_bot_username(o.bot_username);
+    if (!routes.has_command("cancel")) routes.add_cancel("cancel");  // as cbot::bot (cancel_command)
     if (!o.help_command.empty() && !routes.has_command(o.help_command)) routes.add_help(o.help_command);
     if (n == 1) {
       loop.emplace();
