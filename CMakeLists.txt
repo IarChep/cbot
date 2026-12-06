@@ -215,6 +215,13 @@ add_library(cbot_testing STATIC EXCLUDE_FROM_ALL)
 cbot_add(cbot_testing MODULES tests/testing.cppm tests/tg_fake.cppm tests/mod_fixture.cppm LIBS cbot_lib)
 cbot_warnings(cbot_testing)
 
+# --- examples: one short bot per feature and a showcase (examples/README.md) ---
+option(CBOT_BUILD_EXAMPLES "Build lib/examples" ${PROJECT_IS_TOP_LEVEL})
+if(CBOT_BUILD_EXAMPLES)
+  enable_testing()
+  add_subdirectory(examples)
+endif()
+
 # --- tests ---
 if(CBOT_BUILD_TESTS)
   enable_testing()

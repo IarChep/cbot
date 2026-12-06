@@ -32,6 +32,7 @@ Before a change: [map/](map/AGENTS.md), a card per noun and process with what a 
 | `tests/` | one `test_<area>.cpp` per area; `compile_fail/` "does not compile" cases |
 | `bench/` | `bench_*` targets (not in ctest); `compare/`: Tokio and Go counterparts |
 | `cmake/` | presets' toolchain, targets (`_n4`/`_chaos` test variants in `CbotTargets.cmake`), TLS |
+| [examples/](examples/README.md) | one short bot per feature and the showcase; built with `CBOT_BUILD_EXAMPLES`, ctest label `examples` |
 | `tools/` | build scripts, `gen_botapi.py`, `migrate_cbot_kv.sql`, `probes/` (evidence per phase) |
 
 ## Process

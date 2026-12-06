@@ -1,0 +1,38 @@
+# One short bot per feature of cbot, and a showcase made of their modules (README.md).
+#   cbot_example(<name> [NO_SOURCES] [LIBS <targets>...])
+# <name>/<name>.cppm (module examples.<name>), <name>/<name>.cpp (its coroutine bodies; not with
+# NO_SOURCES), <name>/main.cpp -> example_<name>, <name>/test_<name>.cpp -> test_example_<name>, run
+# by ctest on one shard and on four (_n4), label "examples".
+function(cbot_example name)
+  cmake_parse_arguments(E "NO_SOURCES" "" "LIBS" ${ARGN})
+  set(dir ${CMAKE_CURRENT_SOURCE_DIR}/${name})
+  add_library(example_${name}_mod STATIC)
+  if(E_NO_SOURCES)
+    cbot_add(example_${name}_mod MODULES ${dir}/${name}.cppm LIBS cbot_lib ${E_LIBS})
+  else()
+    cbot_add(example_${name}_mod MODULES ${dir}/${name}.cppm SOURCES ${dir}/${name}.cpp LIBS cbot_lib ${E_LIBS})
+  endif()
+  add_executable(example_${name} ${dir}/main.cpp)
+  target_link_libraries(example_${name} PRIVATE example_${name}_mod)
+  add_executable(test_example_${name} ${dir}/test_${name}.cpp)
+  target_link_libraries(test_example_${name} PRIVATE example_${name}_mod cbot_testing)
+  foreach(t example_${name}_mod example_${name} test_example_${name})
+    cbot_warnings(${t})
+    # GCC 16 with -fsanitize: a false -Wuninitialized in the generated contract handler (as ../../bot)
+    if(CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+      target_compile_options(${t} PRIVATE -Wno-error=uninitialized)
+    endif()
+  endforeach()
+  add_test(NAME test_example_${name} COMMAND test_example_${name})
+  set_tests_properties(test_example_${name} PROPERTIES WORKING_DIRECTORY ${dir} LABELS examples)
+  add_test(NAME test_example_${name}_n4 COMMAND test_example_${name})
+  set_tests_properties(test_example_${name}_n4 PROPERTIES WORKING_DIRECTORY ${dir} LABELS "examples;shards"
+                       ENVIRONMENT "CBOT_TEST_THREADS=4")
+endfunction()
+
+cbot_example(hello NO_SOURCES)
+
+# Without a token and a config file the bot says what is missing and exits 1.
+add_test(NAME example_hello_no_token COMMAND env -u CBOT_TOKEN $<TARGET_FILE:example_hello>)
+set_tests_properties(example_hello_no_token PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+                     LABELS examples PASS_REGULAR_EXPRESSION "CBOT_TOKEN")
