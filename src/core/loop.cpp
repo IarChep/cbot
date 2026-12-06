@@ -324,13 +324,22 @@ bool event_loop::busy() const {
 void event_loop::advance(std::chrono::nanoseconds d) {
   if (!manual_) throw std::logic_error("event_loop::advance needs use_manual_time()");
   auto target = *manual_ + std::chrono::duration_cast<clock::duration>(d);
+  // Run what is due; blocking jobs on the pool (a database statement) take no virtual time: wait
+  // for them in real time, their post wakes the loop.
+  auto settle = [this] {
+    for (;;) {
+      while (busy()) turn(std::chrono::milliseconds(0));
+      if (blocking_ == 0) return;
+      turn(std::chrono::milliseconds(100));
+    }
+  };
   for (;;) {
-    while (busy()) turn(std::chrono::milliseconds(0));
+    settle();
     if (timers_.empty() || timers_.front().when > target) break;
     *manual_ = std::max(*manual_, timers_.front().when);  // step to the next due timer, in order
   }
   *manual_ = target;
-  while (busy()) turn(std::chrono::milliseconds(0));
+  settle();
 }
 
 void event_loop::turn(std::chrono::milliseconds wait) {
@@ -409,6 +418,7 @@ void event_loop::submit_blocking(std::move_only_function<void()> job) {
     pool_ = own_pool_.get();
   }
   pool_->submit(std::move(job));
+  ++blocking_;  // after submit: a submit that throws leaves no job out
 }
 
 void spawn(task<void> t) { event_loop::current().root().spawn(std::move(t)); }

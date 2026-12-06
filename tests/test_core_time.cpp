@@ -27,6 +27,21 @@ int main() {
     expect(std::chrono::steady_clock::now() - wall < 1s, "manual_time: no real waiting");
     expect(cbot::now() == loop.now(), "free now() follows the thread's loop");
   }
+  {  // blocking work on the pool takes no virtual time: advance() waits for it before moving on
+    event_loop loop;
+    loop.use_manual_time();
+    bool offloaded = false, seen = false;
+    spawn([&]() -> task<> {
+      co_await offload([] { std::this_thread::sleep_for(50ms); });  // a database statement, real time
+      offloaded = true;
+    });
+    spawn([&]() -> task<> {
+      co_await sleep(1s);  // a pool's busy timeout
+      seen = offloaded;
+    });
+    loop.advance(10s);
+    expect(offloaded && seen, "manual_time: a timer after an offload fires after the offload returned");
+  }
   {  // frames are counted and freed
     long before = live_frames();
     if (before >= 0) {

@@ -223,7 +223,10 @@ class event_loop {
 
   // Thread pool for blocking work (DNS, DB drivers, file IO): the one given to use_pool (shards
   // share one), else the loop's own, started on first use.
+  // The job posts its result back and calls blocking_returned() on this loop's thread (offload):
+  // advance() waits in real time for jobs still out, as blocking work takes no virtual time.
   void submit_blocking(std::move_only_function<void()> job);
+  inline void blocking_returned() noexcept { --blocking_; }
   // Before the first offload. `p` must outlive this loop.
   inline void use_pool(blocking_pool* p) noexcept { pool_ = p; }
 
@@ -268,6 +271,7 @@ class event_loop {
   static constexpr std::uint64_t io_poll_interval = 61;
   std::uint64_t polled_at_ = 0;  // resumed_ at the last I/O poll
   std::optional<clock::time_point> manual_;  // set by use_manual_time()
+  std::size_t blocking_ = 0;                 // submit_blocking jobs not yet returned
   std::atomic<bool> interrupted_{false};
   std::move_only_function<void()> interrupt_handler_;
   std::deque<std::coroutine_handle<>> ready_;
@@ -585,7 +589,8 @@ task<std::invoke_result_t<F>> offload(F f) {
         } catch (...) {
           st->exc = std::current_exception();
         }
-        loop->post([st] {
+        loop->post([st, loop] {
+          loop->blocking_returned();
           if (!st->abandoned) st->h.resume();
         });
         // the last touch of the loop and of `f`'s captures: a destroyed frame may go now

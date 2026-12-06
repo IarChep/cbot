@@ -123,10 +123,7 @@ int main() {
     }
     expect(jb::g_fired.load() == 0, "a job not due yet when the bot stops: not run");
     {
-      testing::harness<^^jb> t({.threads = 1, .storage = url});
-      t.bot().on_each_shard([](std::size_t i, services& s) -> task<void> {
-        if (i == 0) co_await s.jobs->resume_stored();  // as cbot::bot does at start
-      });
+      testing::harness<^^jb> t({.threads = 1, .storage = url});  // resumes stored jobs, as cbot::bot does at start
       for (int i = 0; i < 300 && jb::g_fired.load() == 0; ++i) t.bot().run(cbot::sleep(10ms));  // one thread: drive its loop
       expect(jb::g_fired.load() == 1 && jb::g_text == "later",
              std::format("a stored job runs after the bot is made again (fired {}, text '{}')", jb::g_fired.load(), jb::g_text));

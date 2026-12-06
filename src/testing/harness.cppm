@@ -24,7 +24,10 @@ struct harness_options {
   std::string services_json = {};  // config.json "services": {...}
   std::string bot_username = {};   // "/cmd@other" is not this bot's command when set (getMe's username)
   std::chrono::seconds dialog_timeout{600};  // ask(), and the FSM's TTL
-  bool virtual_time = false;      // one thread only: time moves with advance()
+  // One thread only: time moves with advance(), timer by timer; blocking work (a SQLite statement)
+  // takes none. SQL storage purges expired rows every 60 s, each a real statement: advance days on
+  // it, not years.
+  bool virtual_time = false;
 };
 
 template <auto... Roots>
@@ -56,6 +59,11 @@ class harness {
         return sets_[i]->start();
       });
       return modules::detail::run_steps(std::move(steps));
+    });
+    // as cbot::bot once every shard is ready: stored jobs are armed, overdue ones run now (not a
+    // coroutine lambda: GCC 16 in an interface)
+    bot_.on_each_shard([](std::size_t i, services& s) -> task<void> {
+      return i == 0 && s.jobs ? s.jobs->resume_stored() : modules::detail::run_steps({});
     });
   }
   // Stops as the bot does (app/bot.cpp): every other shard first, shard 0 last, so a [[=cbot::single]]
