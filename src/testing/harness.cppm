@@ -1,7 +1,7 @@
-// A test bench for an app's modules and the simple API next to them (spec I.4), on fake_bot: a fake
-// Bot API that records what the bot sends, memory storage, one shard or several.
+// A test bench for a bot's modules (spec I.4; phase 5 B.2), on fake_bot: a fake Bot API that records
+// what the bot sends, memory storage, one shard or several. It takes the steps of cbot::bot's run()
+// without the network.
 //   cbot::testing::harness<^^shop> t;
-//   t.bot().routes().command("ping", ...);       // the simple API, as on cbot::app
 //   auto out = t.user(1).send("/catalog");
 //   expect(t.replied("Books"));
 //   t.user(1).press(open_book{.book = 7});       // a button by its data (the codec of part D)
@@ -12,7 +12,6 @@ import std;
 import cbot.core;
 import cbot.button;
 import cbot.bot.context;
-import cbot.bot.router;
 import cbot.modules;
 export import cbot.testing.bot;
 
@@ -36,15 +35,18 @@ class harness {
   // `provided`: the test's own objects for the constructors (as cbot::bot::provide): a copy per shard.
   template <class... P>
     requires(std::copy_constructible<P> && ...)
-  explicit harness(harness_options o = {}, P... provided) : bot_(fake_bot_options{.threads = o.threads, .dialog_timeout = o.dialog_timeout, .storage = o.storage}) {
+  explicit harness(harness_options o = {}, P... provided)
+      : bot_(fake_bot_options{.threads = o.threads,
+                              .dialog_timeout = o.dialog_timeout,
+                              .storage = o.storage,
+                              .modules = &modules::tables<Roots...>::rules,
+                              .help_command = "help",  // as cbot::bot does (config help_command)
+                              .bot_username = o.bot_username}) {
     (provided_.template add<P>([v = std::move(provided)] { return v; }), ...);
     if (o.virtual_time) bot_.loop().use_manual_time();
     sets_.resize(bot_.threads());
-    bot_.routes().use_modules(&modules::tables<Roots...>::rules);
-    if (!bot_.routes().has_command("help")) bot_.routes().add_help("help");  // as cbot::bot does (config help_command)
-    if (!o.bot_username.empty()) bot_.routes().set_bot_username(o.bot_username);
     bot_.on_each_shard([this, json = o.modules_json, sjson = o.services_json](std::size_t i, services& s) -> task<void> {
-      auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::app: entities, then modules
+      auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::bot: entities, then modules
       steps.emplace_back([this, i, &s, json, sjson] {
         sets_[i] = std::make_unique<set_type>(modules::shard_env{
             .shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .modules_json = json, .services_json = sjson,
@@ -72,12 +74,11 @@ class harness {
   harness(const harness&) = delete;
   harness& operator=(const harness&) = delete;
 
-  // The fake bot: routes() for the simple API, run(), configure(), language(), reply_with().
+  // The fake bot: run(), configure(), language(), reply_with().
   fake_bot& bot() noexcept { return bot_; }
   // setMyCommands as cbot::bot sends it at start (the modules' commands with a description); one thread.
   std::vector<sent> publish_commands() {
-    bot_.loop().run(bot_.routes().publish_commands(bot_.env().api, sets_.at(0).get()));
-    return bot_.settle();
+    return bot_.publish_commands(sets_.at(0).get());
   }
   // Shard i's modules.
   set_type& modules(std::size_t i = 0) { return *sets_.at(i); }
@@ -124,7 +125,7 @@ class harness {
     std::vector<modules::detail::step> steps;
     steps.emplace_back([this, i] { return sets_[i]->stop(); });
     steps.emplace_back([this, i] {
-      sets_[i].reset();  // in the shard's thread, as cbot::app does
+      sets_[i].reset();  // in the shard's thread, as cbot::bot does
       return modules::detail::run_steps({});
     });
     return modules::detail::run_steps(std::move(steps));

@@ -22,40 +22,6 @@ std::int64_t unix_now() {
   return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-using job_state = std::shared_ptr<jobs_t::state>;
-
-task<void> run_safely(jobs_t::state& s) {
-  try {
-    co_await s.fn();
-  } catch (...) {
-    log::exception(std::current_exception());
-  }
-}
-
-task<void> once_runner(job_state s, std::chrono::milliseconds delay) {
-  co_await sleep(delay);
-  if (!s->cancelled) co_await run_safely(*s);
-  s->done = true;
-}
-
-task<void> repeating_runner(job_state s, std::chrono::milliseconds interval, std::chrono::milliseconds first) {
-  co_await sleep(first);
-  while (!s->cancelled) {
-    co_await run_safely(*s);
-    co_await sleep(interval);
-  }
-  s->done = true;
-}
-
-task<void> daily_runner(job_state s, std::chrono::seconds tod) {
-  while (!s->cancelled) {
-    auto now = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now());
-    co_await sleep(std::chrono::duration_cast<std::chrono::milliseconds>(next_daily(now, tod) - now));
-    if (!s->cancelled) co_await run_safely(*s);
-  }
-  s->done = true;
-}
-
 }  // namespace
 
 async_generator<std::size_t> daily(std::chrono::seconds utc_time_of_day) {
@@ -99,43 +65,6 @@ task<void> jobs_t::close() {
   co_await tasks_.join();
 }
 
-jobs_t::id jobs_t::add(std::shared_ptr<state> s) {
-  std::erase_if(jobs_, [](const auto& kv) { return kv.second->done; });
-  auto i = next_id_++;
-  jobs_.emplace(i, std::move(s));
-  return i;
-}
-
-jobs_t::id jobs_t::run_once(std::chrono::milliseconds delay, job j) {
-  if (auto* here = elsewhere()) return here->run_once(delay, std::move(j));
-  auto s = std::make_shared<state>(std::move(j));
-  tasks_.spawn(once_runner(s, delay));
-  return add(std::move(s));
-}
-
-jobs_t::id jobs_t::run_repeating(std::chrono::milliseconds interval, job j, std::optional<std::chrono::milliseconds> first) {
-  if (auto* here = elsewhere()) return here->run_repeating(interval, std::move(j), first);
-  auto s = std::make_shared<state>(std::move(j));
-  tasks_.spawn(repeating_runner(s, interval, first.value_or(interval)));
-  return add(std::move(s));
-}
-
-jobs_t::id jobs_t::run_daily(std::chrono::seconds utc_time_of_day, job j) {
-  if (auto* here = elsewhere()) return here->run_daily(utc_time_of_day, std::move(j));
-  auto s = std::make_shared<state>(std::move(j));
-  tasks_.spawn(daily_runner(s, utc_time_of_day));
-  return add(std::move(s));
-}
-
-bool jobs_t::cancel(id job_id) {
-  if (auto* here = elsewhere()) return here->cancel(job_id);
-  auto it = jobs_.find(job_id);
-  if (it == jobs_.end() || it->second->done) return false;
-  it->second->cancelled = true;
-  jobs_.erase(it);
-  return true;
-}
-
 // ---- persistent jobs ----
 
 task<std::string> jobs_t::schedule(std::string type, std::string payload, std::int64_t run_at) {
@@ -152,8 +81,8 @@ void jobs_t::arm_for(const std::string& type, const std::string& payload, std::s
   auto* s = shards::current();
   std::size_t target = fallback;
   if (s && s->size() > 1)
-    if (auto* k = key_of(type))
-      if (auto key = (*k)(payload)) target = shard_of(*key, s->size());
+    if (auto k = keys_.find(type); k != keys_.end())
+      if (auto key = k->second(payload)) target = shard_of(*key, s->size());
   if (!s || target == shard_id()) {
     arm(std::move(job_id), run_at);
     return;
@@ -188,10 +117,10 @@ task<void> jobs_t::fire(std::string job_id, std::int64_t run_at) {
   try {
     auto r = co_await store_->get(job_id);
     if (!r) co_return;  // cancelled
-    auto* h = handler_of(r->type);
-    if (!h) co_return;  // no handler: stays stored (warned at start)
+    auto h = handlers_.find(r->type);
+    if (h == handlers_.end()) co_return;  // no handler: stays stored (warned at start)
     try {
-      co_await (*h)(owner_, std::move(r->payload.text));
+      co_await h->second(std::move(r->payload.text));
     } catch (...) {
       log::exception(std::current_exception());  // no retries: the record goes
     }

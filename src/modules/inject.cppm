@@ -1,12 +1,12 @@
 // The modules of one shard (spec C.5, C.8, B.7): made in that shard's thread, in dependency order,
 // from their constructors' parameters, which are read by reflection:
 //   another module of the app   -> that module on the same shard
-//   tg::api&, bot_base&, storage::database& -> the shard's (database: the default role)
+//   tg::api&, storage::database& -> the shard's (database: the default role)
 //   storage::role<"cache">&, storage::role<"cache", P>& -> that role of the shard (P: bound in code)
 //   cbot::manager<E>&           -> this shard's manager of entity E (spec F)
 //   const M::config&            -> config.json "modules": {"<name>": {...}} (defaults when absent)
 //   a service S&                -> this shard's S (spec G.1; services are made first, in their order)
-//   anything else, T&           -> what b.provide<T>(factory) made on this shard
+//   anything else, const T&     -> this shard's copy of what bot.provide(obj) got
 // Services take the same parameters (but no module) and read "services": {"<name>": {...}}. A
 // service's start() runs before the modules', its run() is spawned then and cancelled when the bot
 // stops, after the modules' stop(); then its stop().
@@ -54,7 +54,6 @@ struct shard_env {
   storage::database* db = nullptr;
   storage::shard_storage* storage = nullptr;  // every role (storage::role<"name">&)
   manager_set* managers = nullptr;            // cbot::manager<E>&
-  bot_base* bot = nullptr;
   std::string modules_json = {};   // config "modules": {...}, raw
   std::string services_json = {};  // config "services": {...}, raw
   const providers* provided = nullptr;
@@ -421,14 +420,11 @@ class shard_set {
     } else if constexpr (is_manager<T>) {
       if (!env_.managers) throw config_error(std::format("{} needs a manager, and the bot has no storage", owner));
       return env_.managers->template get<typename T::value_type>();
-    } else if constexpr (std::same_as<T, bot_base>) {
-      if (!env_.bot) throw config_error(std::format("{} needs the bot, and there is none here", owner));
-      return *env_.bot;
     } else {
       auto& made = provided_[std::type_index(typeid(T))];  // one per shard, shared by the modules that ask
       if (!made && env_.provided) made = env_.provided->make(std::type_index(typeid(T)));
       if (!made)
-        throw config_error(std::format("{} needs {}: give it with b.provide<{}>(factory)", owner,
+        throw config_error(std::format("{} needs {}: give it with bot.provide({}{{...}})", owner,
                                        std::meta::display_string_of(^^T), std::meta::display_string_of(^^T)));
       return *static_cast<T*>(made.get());
     }
@@ -524,7 +520,7 @@ class shard_set {
   std::map<std::string, std::string, std::less<>> sections_;
   std::map<std::string, std::string, std::less<>> svc_sections_;  // config "services"
   std::map<std::string, std::shared_ptr<void>> configs_;  // each module's config, alive as long as it
-  std::map<std::type_index, std::shared_ptr<void>> provided_;  // what provide<T> made for this shard
+  std::map<std::type_index, std::shared_ptr<void>> provided_;  // what provide(obj) gave, copied for this shard
   std::vector<bool> enabled_ = std::vector<bool>(count);  // (std::array<bool, count> here: GCC 16 "Bad file data")
   services_t svcs_;  // before mods_: destroyed after them, also when a constructor throws
   modules_t mods_;

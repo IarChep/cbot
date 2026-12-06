@@ -117,7 +117,7 @@ thread_local dispatcher* t_dispatcher = nullptr;
 thread_local std::size_t t_round_robin = 0;
 }  // namespace
 
-dispatcher::dispatcher(router& root, services& s) : root_(&root), s_(&s) { t_dispatcher = this; }
+dispatcher::dispatcher(detail::router& root, services& s) : root_(&root), s_(&s) { t_dispatcher = this; }
 
 dispatcher::~dispatcher() {
   shutdown();
@@ -237,7 +237,6 @@ task<void> dispatcher::forget_dialog(key k) {
 }
 
 task<void> dispatcher::report_interrupted_dialogs() {
-  root_->check_dialog_hooks();  // a misspelt name is a start error, not a hook that never runs
   if (!s_->data || !s_->data->dialogs) co_return;
   auto marks = co_await s_->data->dialogs->scan();
   auto* sh = shards::current();

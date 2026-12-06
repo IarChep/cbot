@@ -20,7 +20,6 @@ struct reminder {
 struct boom {
   int x = 0;
 };
-struct job_owner_t {};
 // ---- the modules of the sections below ----
 namespace menu {
 struct [[=cbot::module("menu")]] menu {
@@ -94,7 +93,6 @@ int main() {
     auto& loop = b.loop();
     auto& store = *b.data().jobs;
     cbot::jobs_t j;
-    job_owner_t owner;
     std::vector<std::string> got;
     j.on_job<reminder>([&](reminder r) -> task<> {
       got.push_back(r.text);
@@ -116,7 +114,7 @@ int main() {
         which = 2;
         co_return;
       });
-      loop.run(k.start(owner, store));
+      k.attach(store);
       loop.run(store.put("twice", cbot::job_record{std::string(cbot::json::qualified_name<boom>()), cbot::json::raw_json{R"({"x":0})"}, 1}));
       loop.run(k.resume_stored());
       loop.run(cbot::sleep(30ms));
@@ -125,7 +123,8 @@ int main() {
     }
     loop.run(store.put("old", cbot::job_record{"reminder", cbot::json::raw_json{R"({"chat":1,"text":"overdue"})"}, 1}));
     loop.run(store.put("alien", cbot::job_record{"nobody::knows", cbot::json::raw_json{"{}"}, 1}));
-    loop.run(j.start(owner, store));
+    j.attach(store);
+    loop.run(j.resume_stored());
     loop.run(cbot::sleep(30ms));
     expect(got == std::vector<std::string>{"overdue"}, "a job overdue while stopped runs at start");
     expect(!loop.run(store.get("old")), "done job removed");
@@ -150,7 +149,8 @@ int main() {
       got.push_back("again:" + r.text);
       co_return;
     });
-    loop.run(again.start(owner, store));
+    again.attach(store);
+    loop.run(again.resume_stored());
     loop.run(cbot::sleep(30ms));
     expect(got.back() == "again:restart", "pending job survives a restart");
   }

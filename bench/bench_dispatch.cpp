@@ -1,9 +1,13 @@
-// Dispatch cost per update kind through the real dispatcher + router (fake Bot API, memory storage).
-// Updates are parsed once up front; the timed part is dispatcher::push + running the loop until idle.
-//   bench_dispatch [updates_per_kind]   (default 16000; prints ns/update per kind; CBOT_BENCH_TRACE=1: per-batch times)
+// Dispatch speed per kind of update (command, typed button, FSM state, text after 20 catch-all rules
+// that do not match), one shard, through the static tables of one module. Until plan 5a the same
+// rules were also registered through the simple API (the old bench_dispatch); the kinds, updates and
+// rule order are the same.
+//   bench_dispatch [updates_per_kind]   (default 16000; prints ns/update per kind)
+//   CBOT_BENCH_KIND=button bench_dispatch   (one kind, for perf)
 import cbot;
 import cbot.json;
 import cbot.testing.bot;
+import cbot.modules;
 
 using namespace cbot;
 
@@ -15,6 +19,66 @@ struct b1 { int v = 0; };
 struct b2 { int v = 0; };
 struct b3 { int v = 0; };
 struct b4 { int v = 0; };
+
+template <int N>
+bool is_nomatch(const context& c) {
+  static const std::string text = std::format("nomatch{}", N);  // made once
+  return c.text() == text;
+}
+bool is_hello(const context& c) { return c.text() == "hello"; }
+bool is_in_state(const context& c) { return c.text() == "in_state"; }
+
+struct [[=cbot::module("bench")]] rules {
+  [[=cbot::on::command("c00")]] void c00(context&) {}
+  [[=cbot::on::command("c01")]] void c01(context&) {}
+  [[=cbot::on::command("c02")]] void c02(context&) {}
+  [[=cbot::on::command("c03")]] void c03(context&) {}
+  [[=cbot::on::command("c04")]] void c04(context&) {}
+  [[=cbot::on::command("c05")]] void c05(context&) {}
+  [[=cbot::on::command("c06")]] void c06(context&) {}
+  [[=cbot::on::command("c07")]] void c07(context&) {}
+  [[=cbot::on::command("c08")]] void c08(context&) {}
+  [[=cbot::on::command("c09")]] void c09(context&) {}
+  [[=cbot::on::command("c10")]] void c10(context&) {}
+  [[=cbot::on::command("c11")]] void c11(context&) {}
+  [[=cbot::on::command("c12")]] void c12(context&) {}
+  [[=cbot::on::command("c13")]] void c13(context&) {}
+  [[=cbot::on::command("c14")]] void c14(context&) {}
+  [[=cbot::on::command("c15")]] void c15(context&) {}
+  [[=cbot::on::command("c16")]] void c16(context&) {}
+  [[=cbot::on::command("c17")]] void c17(context&) {}
+  [[=cbot::on::command("c18")]] void c18(context&) {}
+  [[=cbot::on::command("c19")]] void c19(context&) {}
+  [[=cbot::on::button]] void p0(context&, b0) {}
+  [[=cbot::on::button]] void p1(context&, b1) {}
+  [[=cbot::on::button]] void p2(context&, b2) {}
+  [[=cbot::on::button]] void p3(context&, b3) {}
+  [[=cbot::on::button]] void p4(context&, b4) {}
+  [[=cbot::on::command("enter")]] task<> enter(context& c);
+  [[=cbot::on::state(bench_state::browsing), =cbot::guard<&is_in_state>{}]] void browsing(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<0>>{}]] void t00(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<1>>{}]] void t01(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<2>>{}]] void t02(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<3>>{}]] void t03(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<4>>{}]] void t04(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<5>>{}]] void t05(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<6>>{}]] void t06(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<7>>{}]] void t07(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<8>>{}]] void t08(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<9>>{}]] void t09(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<10>>{}]] void t10(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<11>>{}]] void t11(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<12>>{}]] void t12(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<13>>{}]] void t13(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<14>>{}]] void t14(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<15>>{}]] void t15(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<16>>{}]] void t16(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<17>>{}]] void t17(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<18>>{}]] void t18(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_nomatch<19>>{}]] void t19(context&) {}
+  [[=cbot::on::text, =cbot::guard<&is_hello>{}]] void hello(context&) {}
+};
+task<> rules::enter(context& c) { co_await c.state().set(bench_state::browsing); }
 }  // namespace bench
 using namespace bench;
 
@@ -67,27 +131,10 @@ double run_kind(testing::fake_bot& b, const std::vector<tg::update>& pool, std::
 }  // namespace
 
 int main(int argc, char** argv) {
-  const int n = argc > 1 ? std::atoi(argv[1]) : 16000;  // phase-3 code stalls past ~30 s of load (plan journal D1/D2)
-  testing::fake_bot b;
-  auto& r = b.routes();
-  // 20 distinct commands (command_name is consteval, so they are spelled out)
-  r.command("c00", [](context&) {}).command("c01", [](context&) {}).command("c02", [](context&) {})
-      .command("c03", [](context&) {}).command("c04", [](context&) {}).command("c05", [](context&) {})
-      .command("c06", [](context&) {}).command("c07", [](context&) {}).command("c08", [](context&) {})
-      .command("c09", [](context&) {}).command("c10", [](context&) {}).command("c11", [](context&) {})
-      .command("c12", [](context&) {}).command("c13", [](context&) {}).command("c14", [](context&) {})
-      .command("c15", [](context&) {}).command("c16", [](context&) {}).command("c17", [](context&) {})
-      .command("c18", [](context&) {}).command("c19", [](context&) {});
-  r.on_callback<b0>([](context&, b0) {});
-  r.on_callback<b1>([](context&, b1) {});
-  r.on_callback<b2>([](context&, b2) {});
-  r.on_callback<b3>([](context&, b3) {});
-  r.on_callback<b4>([](context&, b4) {});
-  r.command("enter", [](context& c) -> task<> { co_await c.state().set(bench_state::browsing); });
-  r.on_state(bench_state::browsing, [](context&) {}, F::text_is("in_state"));
-  for (int i = 0; i < 20; ++i) r.on_text([](context&) {}, F::text_is(std::format("nomatch{}", i)));
-  r.on_text([](context&) {}, F::text_is("hello"));
-
+  const int n = argc > 1 ? std::atoi(argv[1]) : 16000;
+  testing::fake_bot b({.modules = &modules::tables<^^bench>::rules});
+  modules::shard_set<^^bench> set(modules::shard_env{.api = &b.env().api, .db = &b.db()});
+  b.configure([&](services& s) { s.modules = &set; });
   std::int64_t id = 1;
   std::vector<std::string> cmd_raw, btn_raw, state_raw, text_raw, enter_raw;
   for (int i = 0; i < chats; ++i) {  // pool: one update per chat and kind

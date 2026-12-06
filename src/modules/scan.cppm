@@ -1,4 +1,4 @@
-// Finding the modules of an app (spec C.8): cbot::app<^^shop> scans namespace shop and the
+// Finding the modules of an app (spec C.8): cbot::bot<^^shop> scans namespace shop and the
 // namespaces in it for classes marked [[=cbot::module]]; a class root is taken as it is. Only what
 // is imported where the app is declared is visible: the usual layout is one project module that
 // `export import`s every bot module. members_of gives no order, so modules are sorted by
@@ -14,7 +14,7 @@ import cbot.manager.entity;
 
 export namespace cbot {
 
-// cbot::app<^^shop, cbot::expect_modules(12)>: a compile error listing what was found unless the
+// cbot::bot<^^shop, cbot::expect_modules(12)>: a compile error listing what was found unless the
 // scan finds exactly n modules (a forgotten import cannot be noticed otherwise).
 struct expect_modules_t {
   std::size_t n;
@@ -71,17 +71,17 @@ consteval found scan_all() {
       expected = root.n;
     } else if constexpr (std::same_as<decltype(root), std::meta::info>) {
       if (root == ^^::) {
-        f.error = "cbot::app: the global namespace cannot be scanned (it holds std and everything else): name your namespace";
+        f.error = "cbot::bot: the global namespace cannot be scanned (it holds std and everything else): name your namespace";
       } else if (std::meta::is_namespace(root)) {
         collect(root, f.modules);
       } else if (std::meta::is_type(root) && std::meta::is_class_type(root) && !module_name_of(root).empty()) {
         if (!is_disabled(root)) f.modules.push_back(root);
       } else {
-        f.error = "cbot::app: '" + std::string(std::meta::display_string_of(root)) +
+        f.error = "cbot::bot: '" + std::string(std::meta::display_string_of(root)) +
                   "' is not a module: a root is a namespace or a class marked [[=cbot::module(\"name\")]]";
       }
     } else {
-      f.error = "cbot::app: a root is a namespace, a module class (^^name) or cbot::expect_modules(n)";
+      f.error = "cbot::bot: a root is a namespace, a module class (^^name) or cbot::expect_modules(n)";
     }
   };
   (take(Roots), ...);
@@ -97,12 +97,12 @@ consteval found scan_all() {
   });
   for (std::size_t i = 1; i < f.modules.size(); ++i)
     if (module_name_of(f.modules[i]) == module_name_of(f.modules[i - 1])) {
-      f.error = "cbot::app: two modules named '" + detail::str(module_name_of(f.modules[i])) +
+      f.error = "cbot::bot: two modules named '" + detail::str(module_name_of(f.modules[i])) +
                 "': " + qualified(f.modules[i - 1]) + " and " + qualified(f.modules[i]);
       return f;
     }
   if (expected && *expected != f.modules.size()) {
-    f.error = "cbot::app: expected " + num(*expected) + " modules, found " + num(f.modules.size()) + ":";
+    f.error = "cbot::bot: expected " + num(*expected) + " modules, found " + num(f.modules.size()) + ":";
     for (std::size_t i = 0; i < f.modules.size(); ++i) f.error += (i ? ", " : " ") + detail::str(module_name_of(f.modules[i]));
   }
   return f;
@@ -178,7 +178,7 @@ consteval std::span<const std::meta::info> scan_providers() {
   return std::define_static_array(detail::providers_of<Roots...>());
 }
 
-// Registers every provider the scan finds for its scheme (cbot::app does this at construction).
+// Registers every provider the scan finds for its scheme (cbot::bot does this at construction).
 template <auto... Roots>
 void register_providers() {
   template for (constexpr auto p : scan_providers<Roots...>()) {
@@ -222,7 +222,7 @@ consteval std::vector<std::meta::info> impls_of() {
 
 export namespace cbot::modules {
 
-// Registers every collection implementation the scan finds (cbot::app does this at construction).
+// Registers every collection implementation the scan finds (cbot::bot does this at construction).
 template <auto... Roots>
 void register_collection_impls() {
   template for (constexpr auto c : std::define_static_array(detail::impls_of<Roots...>())) {
@@ -352,12 +352,12 @@ consteval found_services services_all() {
   for (std::size_t i = 0; i < unique.size(); ++i) {
     auto n = service_name_of(unique[i]);
     if (i > 0 && n == service_name_of(unique[i - 1])) {
-      f.error = "cbot::app: two services named '" + str(n) + "': " + qualified(unique[i - 1]) + " and " + qualified(unique[i]);
+      f.error = "cbot::bot: two services named '" + str(n) + "': " + qualified(unique[i - 1]) + " and " + qualified(unique[i]);
       return f;
     }
     for (auto m : modules)
       if (module_name_of(m) == n) {
-        f.error = "cbot::app: a module and a service are both named '" + str(n) + "': " + qualified(m) + " and " + qualified(unique[i]);
+        f.error = "cbot::bot: a module and a service are both named '" + str(n) + "': " + qualified(m) + " and " + qualified(unique[i]);
         return f;
       }
   }

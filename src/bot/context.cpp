@@ -76,14 +76,6 @@ context::context(services& s, std::int64_t chat, std::int64_t user)
 
 context::~context() = default;
 
-void context::dialog_id(std::string_view id) {
-  if (asked_)
-    throw std::logic_error(std::format("c.dialog_id(\"{}\") after the first ask(): the dialog is stored as \"{}\"", id, current_dialog()));
-  if (!named_dialogs_ || !named_dialogs_->contains(id))
-    throw std::logic_error(
-        std::format("c.dialog_id(\"{}\"): declare it with b.on_dialog_interrupted(cbot::dialog_name(\"{}\"), ...)", id, id));
-  dialog_id_ = id;
-}
 
 void context::replace_update(tg::update u, std::string raw) {
   upd_.push_back(std::move(u));

@@ -13,7 +13,7 @@ export namespace cbot {
 // pair's next update (after the root middleware) instead of the router.
 class dispatcher {
  public:
-  dispatcher(router& root, services& s);
+  dispatcher(detail::router& root, services& s);
   ~dispatcher();
   dispatcher(const dispatcher&) = delete;
   dispatcher& operator=(const dispatcher&) = delete;
@@ -49,7 +49,7 @@ class dispatcher {
   task<void> interrupted(interrupted_dialog d);
   task<void> forget_dialog(key k);
 
-  router* root_;
+  detail::router* root_;
   services* s_;
   update_queue queue_;
   std::map<key, std::shared_ptr<session>> waiters_;

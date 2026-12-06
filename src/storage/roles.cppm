@@ -1,7 +1,7 @@
 // Roles (spec 3, 4.5): a role is the storage one URL opens on one shard — the provider, and what
 // the library builds over it (the SQL engine and its pool, records over SQL), behind the config
 // binding. Providers are registered by type: built-in ones in providers/builtin.cpp (the only
-// place that knows them), others with register_provider<P> or found by cbot::app<^^ns>.
+// place that knows them), others with register_provider<P> or found by cbot::bot<^^ns>.
 export module cbot.storage.roles;
 import std;
 import cbot.error;

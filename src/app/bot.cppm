@@ -10,9 +10,8 @@ export namespace cbot {
 namespace detail {
 
 // What cbot::bot<^^roots> runs (not the user's entry point): event loop, Ctrl+C, HTTP/TLS, storage,
-// getMe, the command menu, polling or webhook, and the per-shard hooks that make the modules. Its
-// router part is the old simple API, kept until plan 5a task 8 removes it.
-class runtime : public router, public bot_base {
+// getMe, the command menu, polling or webhook, and the per-shard hooks that make the modules.
+class runtime : public bot_base {
  public:
   explicit runtime(config cfg);
   explicit runtime(std::string token);  // everything else default: polling, storage "sqlite:cbot.db"
@@ -24,16 +23,10 @@ class runtime : public router, public bot_base {
   // the second stops at once), 1 = error (already logged; a config error as one line).
   int run();
 
-  // Run in the bot's loop after storage is open and before / after updates are handled.
-  runtime& on_startup(std::move_only_function<task<void>(runtime&)> f);
-  runtime& on_shutdown(std::move_only_function<task<void>(runtime&)> f);
-  // SQL migrations applied at start (see database::migrate): only ever append steps.
-  runtime& migrate(std::vector<std::string> steps);
-
   const config& settings() const noexcept;
 
  protected:
-  // Per-shard extension points (cbot::app's modules). Not on the hot path: once per run and shard.
+  // Per-shard extension points (cbot::bot's modules). Not on the hot path: once per run and shard.
   struct shard_hooks {
     std::function<void(std::size_t shards)> prepare;  // before any shard starts
     // in the shard's thread, storage open, before updates come; `services` is the shard's
@@ -41,6 +34,9 @@ class runtime : public router, public bot_base {
     std::function<task<void>(std::size_t shard)> stop;  // before the shard's storage closes
   };
   shard_hooks hooks_;
+  // Final before the shards take updates (shard 0 adds the cancel and help commands, then lets the
+  // others start); read-only afterwards, shared by the shards.
+  router routes_;
 
  private:
   struct impl;

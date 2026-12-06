@@ -21,8 +21,6 @@ namespace cbot {
 
 struct detail::runtime::impl {
   config cfg;
-  std::vector<std::string> migrations;
-  std::vector<std::move_only_function<task<void>(detail::runtime&)>> startup, shutdown;
   event stop;  // shard 0: the first Ctrl+C
   update_dedup dedup;  // shard 0: update ids already taken (webhook retries, polling restarts)
 
@@ -58,18 +56,6 @@ detail::runtime::runtime(config cfg) : p_(std::make_unique<impl>()) { p_->cfg = 
 detail::runtime::runtime(std::string token) : runtime(config{.token = std::move(token)}) {}
 detail::runtime::~runtime() = default;
 
-detail::runtime& detail::runtime::on_startup(std::move_only_function<task<void>(detail::runtime&)> f) {
-  p_->startup.push_back(std::move(f));
-  return *this;
-}
-detail::runtime& detail::runtime::on_shutdown(std::move_only_function<task<void>(detail::runtime&)> f) {
-  p_->shutdown.push_back(std::move(f));
-  return *this;
-}
-detail::runtime& detail::runtime::migrate(std::vector<std::string> steps) {
-  p_->migrations = std::move(steps);
-  return *this;
-}
 const config& detail::runtime::settings() const noexcept { return p_->cfg; }
 
 namespace {
@@ -144,9 +130,7 @@ struct detail::runtime::shard_parts {
   std::unique_ptr<storage::shard_storage> storage;  // every role of the config, opened on this shard
   std::optional<bot_data> data;                     // the library's collections
   std::optional<manager_set> managers;              // c.manager<T>(): closed after the modules, before the storage
-  std::optional<jobs_t> own_jobs;
-  jobs_t* jobs = nullptr;  // this shard's scheduler, once attached
-  std::optional<router> copy;
+  std::optional<jobs_t> jobs;  // this shard's scheduler
   std::optional<services> env;
   std::optional<dispatcher> disp;
   bool hooked = false;  // hooks_.start ran: hooks_.stop is due
@@ -224,33 +208,23 @@ task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) 
     for (auto& [role, url] : storage_roles(cfg))
       if (role != "cache" && (url == "memory" || url.starts_with("memory?")))
         log::warn("storage role '{}' is memory: nothing survives a restart", role);
-    if (!p.migrations.empty()) co_await db.migrate(p.migrations);
-    jobs.set_owner(*this);
-    jobs.attach(*s.data->jobs);  // stored jobs are resumed once every shard has its scheduler
-    s.jobs = &jobs;
     me_ = std::make_shared<const tg::user>(co_await api.get_me());
-    set_bot_username(me_->username.value_or(""));
-    if (!cancel_command.empty() && !has_command(cancel_command))
-      add_command(cancel_command, {}, [](context& c) { return cancel_state(c); }, {});
-    if (!cfg.help_command.empty() && !has_command(cfg.help_command)) add_help(cfg.help_command);
-    check_module_clashes();  // a module and b.command(...) with one command: a start error
-    check_dialog_hooks();    // on_dialog_interrupted("<command>") of a command the bot lacks
-    for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: others clone it
-  } else {
-    s.own_jobs.emplace(jobs, jobs_t::fork_of);
-    s.own_jobs->attach(*s.data->jobs);
-    s.jobs = &*s.own_jobs;
+    routes_.set_bot_username(me_->username.value_or(""));
+    if (!cancel_command.empty() && !routes_.has_command(cancel_command))
+      routes_.add_command(cancel_command, [](context& c) { return cancel_state(c); });
+    if (!cfg.help_command.empty() && !routes_.has_command(cfg.help_command)) routes_.add_help(cfg.help_command);
+    for (std::size_t j = 1; j < p.n; ++j) p.notify(j);  // the router is final: the others read it
   }
+  s.jobs.emplace();
+  s.jobs->attach(*s.data->jobs);  // stored jobs are resumed once every shard has its scheduler
 
-  if (i != 0) s.copy.emplace(static_cast<const router&>(*this).clone());  // shard 0 dispatches through the bot
-  router& routes = s.copy ? *s.copy : *this;
   s.env.emplace(services{.api = api,
                          .db = &db,
                          .managers = &*s.managers,
                          .storage = s.storage.get(),
                          .data = &*s.data,
                          .texts = &texts,
-                         .jobs = s.jobs,
+                         .jobs = &*s.jobs,
                          .owner = this,
                          .dialog_timeout = std::chrono::seconds(cfg.dialog_timeout_s),
                          .cancel_command = cancel_command,
@@ -261,12 +235,12 @@ task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) 
   }
   if (i == 0) {
     try {
-      co_await publish_commands(api, s.env->modules);  // the "/" menu, without switched-off modules
+      co_await routes_.publish_commands(api, s.env->modules);  // the "/" menu, without switched-off modules
     } catch (const std::exception& e) {
       log::warn("setMyCommands failed: {}", e.what());
     }
   }
-  s.disp.emplace(routes, *s.env);
+  s.disp.emplace(routes_, *s.env);
   auto& disp = *s.disp;
 
   if (i != 0) {
@@ -284,9 +258,8 @@ task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) 
   }
 
   if (p.n > 1) co_await p.all_acked.wait();  // every shard has its dispatcher and scheduler
-  co_await jobs.resume_stored();             // persistent jobs: overdue ones run now, each on its shard
+  co_await s.jobs->resume_stored();          // persistent jobs: overdue ones run now, each on its shard
   co_await disp.report_interrupted_dialogs();  // dialogs the last run left: on_dialog_interrupted, each on its shard
-  for (auto& f : p.startup) co_await f(*this);
 
   std::stop_source stop_polling;
   auto sink = [&p](tg::update u, std::string raw) {
@@ -322,8 +295,7 @@ task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) 
   for (std::size_t j = 1; j < p.n; ++j) p.notify(j);
   co_await disp.close(std::chrono::seconds(10));
   if (p.n > 1) co_await p.all_acked.wait();  // every shard has closed its dispatcher and jobs
-  for (auto& f : p.shutdown) co_await f(*this);
-  co_await jobs.close();  // shutdown hooks may still schedule; storage closes after this
+  co_await s.jobs->close();
   if (s.hooked) {
     s.hooked = false;
     co_await hooks_.stop(0);

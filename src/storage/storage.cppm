@@ -210,7 +210,7 @@ concept records_provider = requires(P& p, space_spec sp) {
 
 export namespace cbot {
 
-// [[=cbot::storage_provider("mongo")]] on a provider type: cbot::app<^^ns> finds it by scanning and
+// [[=cbot::storage_provider("mongo")]] on a provider type: cbot::bot<^^ns> finds it by scanning and
 // registers it for that URL scheme (spec 2).
 struct storage_provider_t {
   const char* scheme;  // from std::define_static_string
@@ -233,7 +233,7 @@ inline constexpr key_t key{};
 struct version_t {};
 inline constexpr version_t version{};
 // [[=cbot::collection_impl("fsm")]] on a type of the user's: it implements that collection instead
-// of the library (found by cbot::app<^^ns>; constructed from the role, storage::role_handle&).
+// of the library (found by cbot::bot<^^ns>; constructed from the role, storage::role_handle&).
 struct collection_impl_t {
   const char* name;
 };

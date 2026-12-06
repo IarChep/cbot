@@ -18,7 +18,7 @@ export import cbot.modules.tables;
 export namespace cbot {
 
 template <auto... Roots>
-class bot : public detail::runtime {
+class bot : private detail::runtime {  // spec B.2: no public base
   static_assert(sizeof...(Roots) > 0, "cbot::bot needs a root: cbot::bot<^^your_namespace>");
   static_assert(modules::app_error<Roots...>().empty(), modules::app_error<Roots...>());
   static_assert(modules::cycle_error<Roots...>().empty(), modules::cycle_error<Roots...>());
@@ -34,18 +34,16 @@ class bot : public detail::runtime {
   explicit bot(config cfg) : detail::runtime(std::move(cfg)) { install(); }
   explicit bot(std::string token) : detail::runtime(std::move(token)) { install(); }
 
+  // Runs until Ctrl+C (run order: docs/entry-point.md): 0 = clean stop, 1 = error (already logged).
+  using detail::runtime::run;
+  using detail::runtime::settings;
+
   // The user's own object for the constructors of modules and services (const T& or T&): every shard
   // gets its own copy, made in the shard's thread before the services and modules. Before run().
   template <class T>
     requires std::copy_constructible<std::remove_cvref_t<T>>
   bot& provide(T obj) {
     provided_.template add<std::remove_cvref_t<T>>([o = std::move(obj)] { return o; });
-    return *this;
-  }
-  // (old form, removed by plan 5a task 8) something a constructor takes, made by `factory()`
-  template <class T, class F>
-  bot& provide(F factory) {
-    provided_.template add<T>(std::move(factory));
     return *this;
   }
 
@@ -56,7 +54,7 @@ class bot : public detail::runtime {
   void install() {
     modules::register_providers<Roots...>();  // storage providers found by the scan (spec 2)
     modules::register_collection_impls<Roots...>();  // and users' collection implementations
-    use_modules(&modules::tables<Roots...>::rules);  // checked first at every stage of rule selection
+    routes_.use_modules(&modules::tables<Roots...>::rules);  // checked first at every stage of rule selection
     hooks_.prepare = [this](std::size_t n) {
       auto report = modules::check_texts<Roots...>(texts);  // spec I.2: translations against defaults
       if (!report.errors.empty()) {
@@ -81,7 +79,6 @@ class bot : public detail::runtime {
                                                                       .db = s.db,
                                                                       .storage = s.storage,
                                                                       .managers = s.managers,
-                                                                      .bot = this,
                                                                       .modules_json = settings().modules.text,
                                                                       .services_json = settings().services.text,
                                                                       .provided = &provided_});

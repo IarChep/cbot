@@ -21,7 +21,7 @@ class keyboard {
     return *this;
   }
   // Typed data (spec part D: packed to the limit of 64 bytes), routed back with
-  // router::on_callback<T>. A value that does not fit is stored on the server when the keyboard is
+  // a module method marked [[=cbot::on::button]] taking a T. A value that does not fit is stored on the server when the keyboard is
   // sent through a context (reply, quote, edit) or cbot::store_buttons; [[=cbot::inline_only]] types
   // throw std::length_error instead.
   template <class T>

@@ -435,7 +435,7 @@ struct other_db : mydb {
 }  // namespace t13p
 using namespace t13p;
 
-namespace t13 {  // a provider found by scanning a namespace, as cbot::app<^^t13> does
+namespace t13 {  // a provider found by scanning a namespace, as cbot::bot<^^t13> does
 struct [[=cbot::storage_provider("annot")]] annot_db : mydb {
   static task<annot_db> open(const st::url&) { co_return annot_db{}; }
 };

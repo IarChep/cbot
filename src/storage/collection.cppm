@@ -252,7 +252,7 @@ void register_impl(std::string name, impl_entry e);
 std::optional<impl_entry> find_impl(const std::string& name);
 }  // namespace coll
 
-// C replaces the library's collection `name` (before the shards start; cbot::app registers the
+// C replaces the library's collection `name` (before the shards start; cbot::bot registers the
 // ones its scan finds). C has key_type, value_type, C(role_handle&) and get/put/create/replace/remove.
 template <collection_impl_type C>
 void register_collection_impl(std::string name) {

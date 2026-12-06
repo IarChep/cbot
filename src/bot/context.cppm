@@ -91,8 +91,7 @@ struct text_ref {
 // handler's first ask(), deleted when the dialog ends by itself. One left over at start was cut off
 // by the bot stopping (storage spec 7.4): ask() does not survive a restart.
 struct dialog_mark {
-  // The dialog's name: its command ("signup"), its module handler ("shop::quiz"), the name given by
-  // c.dialog_id("order"), else "<lambda>". It picks the hook at start.
+  // The dialog's name: its module handler ("shop::quiz"). It picks the hook at start.
   std::string name;
   std::int64_t started_unix_ms = 0;  // the first ask()
 };
@@ -104,14 +103,8 @@ struct interrupted_dialog {
   std::chrono::sys_time<std::chrono::milliseconds> started{};
 };
 
-// The name of a dialog of a rule that is not a command (on_text, on_callback, ...):
-//   b.on_dialog_interrupted(cbot::dialog_name("order"), hook);  and in the handler c.dialog_id("order")
-struct dialog_name {
-  std::string id;
-};
-
 // Thrown into a handler waiting in ask() when the dialog ends without an answer. Not an error:
-// uncaught, it just ends the handler (on_error is not called).
+// uncaught, it just ends the handler (on::error is not called).
 struct dialog_cancelled : error {
   enum class why { command, timeout, shutdown } reason;
   explicit dialog_cancelled(why w)
@@ -121,7 +114,7 @@ struct dialog_cancelled : error {
         reason(w) {}
 };
 
-// A handler ran longer than its limit of active time (spec I.5): it was stopped, and on_error gets
+// A handler ran longer than its limit of active time (spec I.5): it was stopped, and on::error gets
 // this. Time waiting in ask() does not count.
 struct handler_timeout : error {
   inline handler_timeout() : error("the handler ran out of time") {}
@@ -171,14 +164,13 @@ task<bot_data> open_bot_data(storage::collections& cols, std::chrono::seconds di
 // cbot.app, which depends on this one.
 class bot_base {
  public:
-  jobs_t jobs;
   i18n texts;
   std::string cancel_command = "cancel";  // ends a dialog (ask) and the FSM state; "" = none
 
   tg::api& api();                // the calling shard's
   storage::database& db();       // the calling shard's default role; after start
   bot_data& data();              // the calling shard's library collections; after start
-  // The calling shard's manager of entity T (jobs, on_startup); after start.
+  // The calling shard's manager of entity T; after start.
   template <entity_type T>
   inline cbot::manager<T>& manager() {
     auto i = shard_id();
@@ -211,7 +203,7 @@ struct services {
   std::chrono::seconds dialog_timeout{600};   // ask(); 0 = forever. The FSM's TTL is set when storage opens
                                               // (config dialog_timeout_s, or collections.fsm.ttl_s)
   std::string cancel_command = "cancel";      // ends a running ask(); "" = only other commands do
-  void* modules = nullptr;                    // this shard's module instances (cbot::app), for the router
+  void* modules = nullptr;                    // this shard's module instances (cbot::bot), for the router
   std::chrono::milliseconds handler_timeout{60'000};  // active time of one handler; 0 = no limit
 };
 
@@ -315,14 +307,10 @@ class context {
   std::string_view text() const noexcept;     // message text, else caption; "" for a button press
   inline std::string_view command() const noexcept { return command_; }  // "ping" for "/ping@me a b"
   inline std::string_view args() const noexcept { return args_; }        // "a b"
-  // The rule the router chose: the command ("signup"), a module's method ("shop::quiz"), else "<lambda>".
+  // The handler the router chose: a module's method ("shop::quiz"), or the library's own command.
   inline std::string_view handler_name() const noexcept { return handler_; }
-  // Names this handler's dialog for its own on_dialog_interrupted hook, before the first ask():
-  // `id` must be declared by b.on_dialog_interrupted(cbot::dialog_name(id), ...) (std::logic_error
-  // otherwise, and after the first ask()). Commands and module handlers are named already.
-  void dialog_id(std::string_view id);
-  // The name a dialog of this handler is stored under: dialog_id's, else handler_name().
-  inline std::string_view current_dialog() const noexcept { return dialog_id_.empty() ? handler_ : std::string_view(dialog_id_); }
+  // The name a dialog of this handler is stored under (its on_dialog_interrupted hook is picked by it).
+  inline std::string_view current_dialog() const noexcept { return handler_; }
 
   inline tg::api& api() noexcept { return s_->api; }
   storage::database& db() pre(s_->db != nullptr);  // the bot (or fake_bot) has storage
@@ -511,9 +499,7 @@ class context {
   std::optional<detail::fsm_record> fsm_;  // loaded once per update
   std::unordered_map<std::type_index, std::any> data_;
   dialog_hooks* dialog_ = nullptr;
-  std::string_view handler_ = "<lambda>";  // static text, or a key of the router's command map
-  std::string dialog_id_;                  // c.dialog_id
-  const std::set<std::string, std::less<>>* named_dialogs_ = nullptr;  // the router's dialog_name ids
+  std::string_view handler_ = "<none>";  // static text, or a key of the router's command map
   bool asked_ = false;                     // ask() was called
   std::unique_ptr<std::pair<tg::chat, tg::user>> origin_;  // a context without an update: its chat and user
 };
@@ -525,10 +511,7 @@ struct context_access {
   inline static void replace_update(context& c, tg::update u, std::string raw) { c.replace_update(std::move(u), std::move(raw)); }
   inline static void set_dialog(context& c, dialog_hooks* d) { c.dialog_ = d; }
   inline static void set_answered(context& c, bool a) { c.answered_ = a; }
-  inline static void set_handler(context& c, std::string_view name, const std::set<std::string, std::less<>>* named) {
-    c.handler_ = name;
-    c.named_dialogs_ = named;
-  }
+  inline static void set_handler(context& c, std::string_view name) { c.handler_ = name; }
 };
 }  // namespace detail
 

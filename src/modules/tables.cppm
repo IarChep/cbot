@@ -1,7 +1,7 @@
-// The dispatch tables of cbot::app (spec C.6): made at compile time from the modules' annotated
+// The dispatch tables of cbot::bot (spec C.6): made at compile time from the modules' annotated
 // methods. Each entry holds a generated function that takes this shard's module instance and calls
 // the method directly; guards are a second generated function, so a refused rule lets selection
-// go on, as a filter of the simple API does. Commands, button types and states are unique across
+// go on to the next rule. Commands, button types and states are unique across
 // modules (a compile error naming both).
 export module cbot.modules.tables;
 import std;

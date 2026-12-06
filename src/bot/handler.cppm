@@ -1,4 +1,4 @@
-// Handler signatures: what the router accepts and how command arguments are parsed.
+// What module handlers return (a text is sent) and how their command arguments are parsed.
 export module cbot.bot.handler;
 import std;
 import cbot.core;
@@ -6,29 +6,9 @@ import cbot.bot.context;
 
 export namespace cbot {
 
-// A rule's handler. Copyable: every shard runs its own copy of the router (spec C.6), so a
-// callable with move-only state is not a handler.
-class handler {
- public:
-  handler() = default;
-  template <class F>
-    requires(!std::same_as<std::decay_t<F>, handler>) && std::copy_constructible<std::decay_t<F>> &&
-            std::is_invocable_r_v<task<void>, std::decay_t<F>&, context&>
-  inline handler(F&& f) : f_(std::forward<F>(f)) {}
-
-  inline task<void> operator()(context& c) { return f_(c); }
-  inline explicit operator bool() const noexcept { return bool(f_); }
-
- private:
-  std::copyable_function<task<void>(context&)> f_;
-};
-
 }  // namespace cbot
 
 export namespace cbot::detail {
-
-inline constexpr std::string_view not_copyable =
-    "handlers must be copyable: every shard runs its own copy (capture shared state via cbot::shared<T>)";
 
 // Runs `call()` and sends a text result as c.reply(...).
 template <class Call>
@@ -225,117 +205,4 @@ std::optional<std::tuple<A...>> parse_args(std::string_view text) {
   return out;
 }
 
-// "<seconds> <text>" from the lambda's parameter names (after context&); "[page]" for optionals.
-template <class Fn>
-std::string param_list() {
-  std::string out;
-  std::size_t i = 0;
-  template for (constexpr auto p : std::define_static_array(std::meta::parameters_of(^^Fn::operator()))) {
-    if (i > 0) {
-      using P = [:std::meta::type_of(p):];
-      using T = std::remove_cvref_t<P>;
-      // an unnamed parameter is shown as arg1, arg2, ...
-      std::string name = std::format("arg{}", i);
-      if constexpr (std::meta::has_identifier(p)) name = std::meta::identifier_of(p);
-      if (!out.empty()) out += ' ';
-      out += is_optional<T> ? std::format("[{}]", name) : std::format("<{}>", name);
-    }
-    ++i;
-  }
-  return out;
-}
-
-template <class Fn, class Args>
-struct command_call;
-template <class Fn, class Ctx, class... A>
-struct command_call<Fn, std::tuple<Ctx, A...>> {
-  static_assert(std::same_as<Ctx, context&>, bad_signature);
-  static constexpr bool by_struct = sizeof...(A) == 1 && (command_struct<std::remove_cvref_t<A>> && ...);
-  static_assert(by_struct || (command_param<std::remove_cvref_t<A>> && ...),
-                "command arguments must be integers, double, std::string or std::optional of those, or one struct of them");
-  using parsed = std::tuple<std::remove_cvref_t<A>...>;
-  static std::optional<parsed> parse(std::string_view text) {
-    if constexpr (by_struct) {
-      auto s = parse_struct<std::remove_cvref_t<A>...>(text);
-      return s ? std::optional<parsed>(std::move(*s)) : std::nullopt;
-    } else {
-      return parse_args<std::remove_cvref_t<A>...>(text);
-    }
-  }
-  // "<s> <text>" from the parameter names, or the struct's fields; then the fields' help lines
-  static std::string params() {
-    if constexpr (by_struct)
-      return struct_params<std::remove_cvref_t<A>...>();
-    else
-      return param_list<Fn>();
-  }
-  static std::string help() {
-    if constexpr (by_struct)
-      return struct_help<std::remove_cvref_t<A>...>();
-    else
-      return {};
-  }
-};
-
-// The usage of a command handler: "<who> [hours]" and the field help lines ("" for (context&)).
-template <class Fn>
-std::pair<std::string, std::string> usage_parts() {
-  if constexpr (std::invocable<Fn&, context&>) {
-    return {};
-  } else {
-    using call = command_call<Fn, typename call_traits<decltype(&Fn::operator())>::args>;
-    return {call::params(), call::help()};
-  }
-}
-
 }  // namespace cbot::detail
-
-export namespace cbot {
-
-// (context&) -> task<> | void | text | task<text>; a non-empty text is sent with c.reply.
-template <class Fn>
-handler make_handler(Fn f) {
-  static_assert(std::copy_constructible<Fn>, detail::not_copyable);
-  if constexpr (std::invocable<Fn&, context&>) {
-    using R = std::invoke_result_t<Fn&, context&>;
-    static_assert(detail::handler_result<R>, detail::bad_signature);
-    if constexpr (std::same_as<R, task<void>>)
-      return handler(std::move(f));
-    else
-      return [f = std::move(f)](context& c) mutable -> task<void> {
-        co_await detail::deliver(c, [&] { return f(c); });
-      };
-  } else {
-    static_assert(false, detail::bad_signature);
-  }
-}
-
-// "/remind <seconds> <text>" for (context&, int seconds, std::string text).
-template <class Fn>
-std::string usage_of(std::string_view name) {
-  return std::format("/{} {}", name, detail::param_list<Fn>());
-}
-
-// (context&) as make_handler, or (context&, A...) with arguments parsed from the command text:
-// integers, double, std::string (the last one takes the rest of the line), std::optional<...> at
-// the end. When they do not parse, the handler is not called and the user gets c.tr("cbot.usage").
-template <class Fn>
-handler make_command_handler(std::string_view name, Fn f) {
-  static_assert(std::copy_constructible<Fn>, detail::not_copyable);
-  if constexpr (std::invocable<Fn&, context&>) {
-    return make_handler(std::move(f));
-  } else {
-    static_assert(requires { &Fn::operator(); }, detail::bad_signature);
-    using call = detail::command_call<Fn, typename detail::call_traits<decltype(&Fn::operator())>::args>;
-    return [f = std::move(f), name = std::string(name)](context& c) mutable -> task<void> {
-      auto parsed = call::parse(c.args());
-      if (!parsed) {
-        co_await c.reply(c.tr("cbot.usage", name, call::params()) + call::help());
-        co_return;
-      }
-      co_await detail::deliver(c, [&] { return std::apply([&](auto&... a) { return f(c, std::move(a)...); }, *parsed); });
-    };
-  }
-}
-
-}  // namespace cbot

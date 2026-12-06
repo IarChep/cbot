@@ -59,7 +59,7 @@ template <auto F>
 struct on_interrupted {};
 
 // [[=cbot::on_dialog_interrupted]] on a method task<>(context&, interrupted_dialog): the module's
-// general hook, for every interrupted dialog with no hook of its own (b.on_dialog_interrupted(h)).
+// general hook, for every interrupted dialog with no hook of its own.
 struct on_dialog_interrupted_t {};
 inline constexpr on_dialog_interrupted_t on_dialog_interrupted{};
 

@@ -368,7 +368,8 @@ static_assert(contains(modules::scan_error<^^::>(), "global namespace"));
 static_assert(contains(modules::scan_error<^^fx::plain_helper>(), "not a module"));
 static_assert(modules::scan_error<^^fx::early>().empty(), "one class as the only root");
 static_assert(modules::app_error<^^fx>().empty());
-static_assert(std::derived_from<cbot::bot<^^fx>, cbot::detail::runtime> && cbot::bot<^^fx>::module_list.size() == 3);
+static_assert(!std::is_convertible_v<cbot::bot<^^fx>*, cbot::detail::runtime*> && cbot::bot<^^fx>::module_list.size() == 3,
+              "phase 5 B.2: cbot::bot has no public base");
 
 static_assert(contains(modules::tables<^^twice>::clash, "command 'go' is handled by two modules: one::go and two::go"),
               "Review Focus 3: two modules with one command");
@@ -383,7 +384,7 @@ void injection() {
   modules::providers prov;
   prov.add<di::counter>([] { return di::counter{7}; });
   auto env = [&](std::string json, const modules::providers* p) {
-    return modules::shard_env{.shard = 0, .api = &fb.env().api, .db = &fb.db(), .bot = nullptr, .modules_json = std::move(json), .provided = p};
+    return modules::shard_env{.shard = 0, .api = &fb.env().api, .db = &fb.db(), .modules_json = std::move(json), .provided = p};
   };
   di::g_log.clear();
   {

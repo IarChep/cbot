@@ -34,17 +34,16 @@ struct shard_state {
   manager_set managers;  // c.manager<T>(); closed after the handlers and jobs
   jobs_t jobs;
   services env;
-  router routes;  // threads > 1: a copy of the user's router
   dispatcher disp;
   event stop;
 
-  shard_state(tg::transport t, std::unique_ptr<storage::shard_storage> s, bot_data d, i18n* texts, router* user_routes)
+  shard_state(tg::transport t, std::unique_ptr<storage::shard_storage> s, bot_data d, i18n* texts, detail::router& routes)
       : api("TEST", std::move(t)),
         storage(std::move(s)),
         data(d),
         managers(*storage),
         env{.api = api, .db = &storage->db(), .managers = &managers, .storage = storage.get(), .data = &data, .texts = texts, .jobs = &jobs},
-        disp(user_routes ? *user_routes : routes, env) {
+        disp(routes, env) {
     api.limits.enabled = false;  // tests send faster than Telegram allows
     jobs.attach(*data.jobs);
   }
@@ -52,12 +51,12 @@ struct shard_state {
 
 // A shard's state over `url` (default and persistent) and "memory" (cache); inside shards::run every
 // shard's open of "memory" shares one store.
-task<std::unique_ptr<shard_state>> open_state(tg::transport t, i18n* texts, router* user_routes, std::chrono::seconds dialog_timeout,
+task<std::unique_ptr<shard_state>> open_state(tg::transport t, i18n* texts, detail::router& routes, std::chrono::seconds dialog_timeout,
                                               std::string url) {
   std::map<std::string, std::string> roles{{"default", url}, {"cache", "memory"}, {"persistent", url}};
   auto s = co_await storage::shard_storage::open(std::move(roles), {});
   auto d = co_await open_bot_data(s->cols(), dialog_timeout);
-  auto st = std::make_unique<shard_state>(std::move(t), std::move(s), d, texts, user_routes);
+  auto st = std::make_unique<shard_state>(std::move(t), std::move(s), d, texts, routes);
   st->env.dialog_timeout = dialog_timeout;
   co_return st;
 }
@@ -67,7 +66,7 @@ thread_local shard_state* t_state = nullptr;  // the calling shard's (threads > 
 // std::latch over a mutex. libstdc++ 16 waits on a std::latch (a ptrdiff_t counter, no futex) through
 // a proxy inside libstdc++.so, which TSan does not instrument: when the waiter really sleeps (under
 // load) TSan loses the happens-before of count_down() -> wait() and reports a race on what the latch
-// publishes (the router copy of a shard). A mutex and a condition variable it sees.
+// publishes (a shard's state). A mutex and a condition variable it sees.
 class visible_latch {
  public:
   explicit visible_latch(std::ptrdiff_t n) : n_(n) {}
@@ -116,8 +115,7 @@ struct fake_bot::impl {
   std::atomic<std::int64_t> next_id{1};
   i18n texts;
   update_dedup dedup;  // as cbot::bot: a repeated update_id is dropped before routing
-  router routes;  // the user's; threads > 1: copied to every shard when it has changed
-  std::uint64_t routes_sent = ~0ull;  // generation() of the copies the shards have
+  detail::router routes;  // set up before any shard starts, then only read (shared, as in cbot::bot)
 
   // threads == 1
   std::optional<event_loop> loop;
@@ -134,11 +132,14 @@ struct fake_bot::impl {
   std::exception_ptr failed;
   std::atomic<bool> open_failed{false};
 
-  impl(std::size_t threads, std::chrono::seconds dialog, std::string url)
-      : n(std::max<std::size_t>(threads, 1)), dialog_timeout(dialog), storage(std::move(url)), started(std::ptrdiff_t(n)) {
+  impl(const fake_bot_options& o)
+      : n(std::max<std::size_t>(o.threads, 1)), dialog_timeout(o.dialog_timeout), storage(o.storage), started(std::ptrdiff_t(n)) {
+    routes.use_modules(o.modules);
+    routes.set_bot_username(o.bot_username);
+    if (!o.help_command.empty() && !routes.has_command(o.help_command)) routes.add_help(o.help_command);
     if (n == 1) {
       loop.emplace();
-      single = loop->run(open_state(transport(), &texts, &routes, dialog_timeout, storage));
+      single = loop->run(open_state(transport(), &texts, routes, dialog_timeout, storage));
       return;
     }
     states.assign(n, nullptr);
@@ -182,14 +183,13 @@ struct fake_bot::impl {
     start_mark mark{started};
     std::unique_ptr<shard_state> own;
     try {
-      own = co_await open_state(transport(), &texts, nullptr, dialog_timeout, storage);
+      own = co_await open_state(transport(), &texts, routes, dialog_timeout, storage);
     } catch (...) {
       open_failed.store(true);
       shards::current()->stop();  // the others would wait for updates forever
       throw;
     }
     auto& st = *own;
-    st.routes = routes.clone();
     t_state = &st;
     states[i] = &st;
     loops[i] = &event_loop::current();
@@ -214,18 +214,7 @@ struct fake_bot::impl {
     f.get();
   }
 
-  void refresh_routes() {
-    // a test may keep `auto& r = routes()` and add rules any time; handler state survives otherwise
-    if (n == 1 || routes.generation() == routes_sent) return;
-    routes_sent = routes.generation();
-    for (std::size_t i = 0; i < n; ++i) {
-      auto copy = routes.clone();
-      on_shard_thread(i, [&copy] { t_state->routes = std::move(copy); });
-    }
-  }
-
   void run_task(task<void> t) {
-    refresh_routes();
     if (n == 1) {
       loop->run(std::move(t));
       return;
@@ -283,7 +272,6 @@ struct fake_bot::impl {
       single->disp.push(std::move(u), std::move(raw));
       return;
     }
-    refresh_routes();
     loops[0]->post([u = std::move(u), raw = std::move(raw)]() mutable { route_update(std::move(u), std::move(raw)); });
   }
 
@@ -325,12 +313,16 @@ task<std::size_t> count_in_flight() {
 
 }  // namespace
 
-fake_bot::fake_bot(fake_bot_options o) : p_(std::make_unique<impl>(o.threads, o.dialog_timeout, std::move(o.storage))) {}
+fake_bot::fake_bot(fake_bot_options o) : p_(std::make_unique<impl>(o)) {}
 fake_bot::~fake_bot() = default;
 
 std::size_t fake_bot::threads() const noexcept { return p_->n; }
 
-cbot::router& fake_bot::routes() { return p_->routes; }
+std::vector<sent> fake_bot::publish_commands(void* shard_modules) {
+  p_->clear_log();
+  run(p_->routes.publish_commands(env().api, shard_modules));
+  return settle();
+}
 cbot::services& fake_bot::env() { return p_->n == 1 ? p_->single->env : p_->states[0]->env; }
 storage::database& fake_bot::db() { return *(p_->n == 1 ? p_->single->env.db : p_->states[0]->env.db); }
 bot_data& fake_bot::data() { return p_->n == 1 ? p_->single->data : p_->states[0]->data; }
