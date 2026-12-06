@@ -1,8 +1,8 @@
 # lib - the cbot library
 
-One job: the C++26 library a bot imports (`import cbot;`, `src/cbot.cppm`). In the development
-workspace that holds it as `lib/`, it changes only through a plan there (`../docs/superpowers/plans/`,
-the one whose status is `active`).
+One job: the C++26 library a bot imports (`import cbot;`, `src/cbot.cppm`). It changes only through a
+plan in `docs/superpowers/plans/` (the one whose status is `active`; the pipeline:
+`docs/superpowers/CONTEXT.md`).
 
 ## Inputs
 - Reference (every run): `docs/dev/build.md`
