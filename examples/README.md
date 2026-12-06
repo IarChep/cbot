@@ -6,7 +6,7 @@ order: each one is a module of one or two screens (`<name>/<name>.cppm`), with i
 
 ## Build and run
 
-From `lib/`:
+From the root of the library (`lib/` when it is a submodule of your bot):
 
 ```sh
 cmake --preset openssl
