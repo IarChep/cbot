@@ -13,6 +13,9 @@ Do NOT load: `deps/` (git submodules wolfssl, yyjson), `build/` (symlinks to `/m
 `tools/probes/` tree (open the README of the phase you need).
 
 ## Where things live
+Before a change: [map/](map/AGENTS.md), a card per noun and process with what a change hits
+([map/effects/](map/effects/CONTEXT.md)).
+
 | Path | What |
 |---|---|
 | `src/core/` | event loop, tasks, scopes, shards, sync, time, `boxed`, callback, log; OS code in `linux/`, `win/` |
