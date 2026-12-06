@@ -28,7 +28,7 @@ behaviour (TTL, versions, batches, errors), so one runtime suite checks it.
 
 ## If you change this
 
-- **Hits:** every provider's test (`test_storage`, `test_postgres`, `test_mysql`, `test_redis`); `../../docs/storage-providers.md`
+- **Hits:** every provider's test (`test_storage`, `test_postgres`, `test_mysql`, `test_redis`); `docs/storage-providers.md`
 - **Does not hit:** bots
 
 ## Surfaces

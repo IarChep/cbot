@@ -31,7 +31,7 @@ copied into the request before the first suspension, so temporaries are fine.
 
 ## If you change this
 
-- **Hits:** handlers' storage API; `../../docs/storage-providers.md`; `test_database`, `test_storage`
+- **Hits:** handlers' storage API; `docs/storage-providers.md`; `test_database`, `test_storage`
 - **Does not hit:** manager caching ([manager](../managers/manager.md) goes through collections)
 
 ## Surfaces

@@ -39,4 +39,4 @@ A Telegram update carries one of ~30 kinds; holding every optional struct field 
 
 ## See
 
-- Source: `src/core/boxed.cppm`; why: `../../docs/dev/design-facts.md`
+- Source: `src/core/boxed.cppm`; why: `docs/dev/design-facts.md`

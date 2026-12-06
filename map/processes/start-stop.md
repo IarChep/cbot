@@ -10,7 +10,7 @@ description: cbot::bot::run(), storage, getMe, modules, jobs, intake per shard; 
 # start-stop
 
 `cbot::bot::run()` starts the shards; each opens its storage, makes its services and modules, then the
-bot takes updates; on Ctrl+C the same in reverse. The full order is in `../../docs/entry-point.md`.
+bot takes updates; on Ctrl+C the same in reverse. The full order is in `docs/entry-point.md`.
 
 ## Input → Movement → Output
 
@@ -44,4 +44,4 @@ close last (write-behind's last flush) before storage closes.
 
 ## See
 
-- Source: `src/app/bot.cpp`; `../../docs/entry-point.md`
+- Source: `src/app/bot.cpp`; `docs/entry-point.md`

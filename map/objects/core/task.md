@@ -34,7 +34,7 @@ the frames between are destroyed (P2300 `set_stopped`, P3552). Only the synchron
 
 ## If you change this
 
-- **Hits:** every coroutine in the library; the GCC 16 traps in `../../docs/dev/gotchas.md` (coroutine
+- **Hits:** every coroutine in the library; the GCC 16 traps in `docs/dev/gotchas.md` (coroutine
   bodies in `.cpp`, braced temporaries, `co_await` in `&&`); `test_stopped`, `test_conformance`
 - **Does not hit:** the loop's scheduling order ([event-loop](event-loop.md))
 

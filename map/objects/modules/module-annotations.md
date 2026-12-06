@@ -34,7 +34,7 @@ compile time, so the tables are static. A string in an annotation must come from
 
 ## If you change this
 
-- **Hits:** every bot's source (the literature bot `../bot/src/lit/`); [module-scan](module-scan.md) rules; docs `../../docs/entry-point.md`; `test_modules`, `compile_fail/`
+- **Hits:** every bot's source (the literature bot `../bot/src/lit/`); [module-scan](module-scan.md) rules; docs `docs/entry-point.md`; `test_modules`, `compile_fail/`
 - **Does not hit:** the runtime path (tables are already built)
 
 ## Surfaces

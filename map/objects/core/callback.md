@@ -29,7 +29,7 @@ each copy of `resume_fn` a sender; a second call or a call after the waiter stop
 
 ## If you change this
 
-- **Hits:** `test_callback`; user services that wrap SDKs (`../../docs/services.md`)
+- **Hits:** `test_callback`; user services that wrap SDKs (`docs/services.md`)
 - **Does not hit:** storage providers (they use `offload` or sockets)
 
 ## Surfaces

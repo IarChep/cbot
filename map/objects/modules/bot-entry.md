@@ -33,7 +33,7 @@ modules in its own thread and stops them before its storage closes.
 
 ## If you change this
 
-- **Hits:** every bot's `main`; start/stop order; [harness](../testing/harness.md) and [fake-bot](../testing/fake-bot.md) mirror its steps; `test_entry`; `../../docs/entry-point.md`
+- **Hits:** every bot's `main`; start/stop order; [harness](../testing/harness.md) and [fake-bot](../testing/fake-bot.md) mirror its steps; `test_entry`; `docs/entry-point.md`
 - **Does not hit:** handler code
 
 ## Surfaces

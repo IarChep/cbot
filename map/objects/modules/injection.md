@@ -34,7 +34,7 @@ start before modules, their `run()` is spawned then and cancelled after the modu
 
 ## If you change this
 
-- **Hits:** start and stop order of every bot; [harness](../testing/harness.md) (builds `shard_set` the same way); `test_services`, `test_entry`, `bench_services`; `../../docs/services.md`
+- **Hits:** start and stop order of every bot; [harness](../testing/harness.md) (builds `shard_set` the same way); `test_services`, `test_entry`, `bench_services`; `docs/services.md`
 - **Does not hit:** routing tables
 
 ## Surfaces

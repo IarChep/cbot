@@ -28,7 +28,22 @@ function(_cbot_tls_mbedtls)
 endfunction()
 
 function(_cbot_tls_wolfssl)
-  cbot_add(cbot_tls_deps LIBS wolfssl)  # built from deps/wolfssl
+  if(TARGET wolfssl)  # built from CBOT_WOLFSSL_SOURCE (deps/CMakeLists.txt)
+    cbot_add(cbot_tls_deps LIBS wolfssl)
+  else()
+    find_library(WOLFSSL_LIB NAMES libwolfssl.a wolfssl)
+    find_path(WOLFSSL_INCLUDE NAMES wolfssl/ssl.h)
+    if(NOT WOLFSSL_LIB OR NOT WOLFSSL_INCLUDE)
+      message(FATAL_ERROR "TLS backend wolfssl: no installed wolfSSL found. Install it, or set "
+                          "CBOT_WOLFSSL_SOURCE to a wolfSSL source tree (git clone https://github.com/wolfSSL/wolfssl).")
+    endif()
+    message(STATUS "cbot: the installed wolfSSL (${WOLFSSL_LIB}); a distro build may reject the serial-0 root "
+                   "certificate in api.telegram.org's chain: build it from source with CBOT_WOLFSSL_SOURCE if so")
+    add_library(cbot_wolfssl_installed INTERFACE)
+    target_include_directories(cbot_wolfssl_installed SYSTEM INTERFACE ${WOLFSSL_INCLUDE})
+    target_link_libraries(cbot_wolfssl_installed INTERFACE ${WOLFSSL_LIB})
+    cbot_add(cbot_tls_deps LIBS cbot_wolfssl_installed)
+  endif()
   cbot_add(cbot_tls_deps WHEN windows LIBS ws2_32 crypt32 advapi32)
 endfunction()
 

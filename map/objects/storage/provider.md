@@ -36,7 +36,7 @@ SQLite has no socket: its calls go through `offload` ([event-loop](../core/event
 
 ## If you change this
 
-- **Hits:** every provider and its conformance (`check_provider`); `test_storage*`, `test_postgres`, `test_mysql`, `test_redis`, `test_database`; `../../docs/storage-providers.md`
+- **Hits:** every provider and its conformance (`check_provider`); `test_storage*`, `test_postgres`, `test_mysql`, `test_redis`, `test_database`; `docs/storage-providers.md`
 - **Does not hit:** [manager](../managers/manager.md) policy
 
 ## Surfaces

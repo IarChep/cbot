@@ -1,16 +1,16 @@
 # lib - the cbot library
 
-One job: the C++26 library a bot imports (`import cbot;`, `src/cbot.cppm`). Changed only through a
-plan in `../docs/superpowers/plans/`.
+One job: the C++26 library a bot imports (`import cbot;`, `src/cbot.cppm`). In the development
+workspace that holds it as `lib/`, it changes only through a plan there (`../docs/superpowers/plans/`,
+the one whose status is `active`).
 
 ## Inputs
-- Working (this run): the plan whose status is `active`, from `../docs/superpowers/plans/_index.md`
-- Reference (every run): `../docs/dev/build.md`
-- Reference (every run): `../docs/dev/gotchas.md`
-- Reference (every run): `../docs/dev/design-facts.md`
+- Reference (every run): `docs/dev/build.md`
+- Reference (every run): `docs/dev/gotchas.md`
+- Reference (every run): `docs/dev/design-facts.md`
 
-Do NOT load: `deps/` (git submodules wolfssl, yyjson), `build/` (symlinks to `/mnt/pmb`), the whole
-`tools/probes/` tree (open the README of the phase you need).
+Do NOT load: `deps/` (yyjson, a git submodule), `build/` (build trees; may be symlinks elsewhere), the
+whole `tools/probes/` tree (open the README of the phase you need).
 
 ## Where things live
 Before a change: [map/](map/AGENTS.md), a card per noun and process with what a change hits
@@ -36,9 +36,9 @@ Before a change: [map/](map/AGENTS.md), a card per noun and process with what a 
 | `tools/` | build scripts, `gen_botapi.py`, `migrate_cbot_kv.sql`, `probes/` (evidence per phase) |
 
 ## Process
-1. Red test first, then code; build only the affected targets (`../docs/dev/build.md`).
-2. Hold the quality bar in `../AGENTS.md` (hot paths) and the inlining rules in `../docs/dev/gotchas.md`.
+1. Red test first, then code; build only the affected targets (`docs/dev/build.md`).
+2. Hold the quality bar in [AGENTS.md](AGENTS.md) (hot paths) and the inlining rules in `docs/dev/gotchas.md`.
 
 ## Check
-Per task: `ctest --preset openssl` green (including `-L compile_fail`). Per plan: the acceptance gate
-in `../docs/superpowers/CONTEXT.md`.
+Per task: `ctest --preset openssl` green (including `-L compile_fail`). Per change set: the acceptance gate
+in `docs/dev/build.md` (all four presets, zero sanitizer reports).

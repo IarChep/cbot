@@ -1,11 +1,11 @@
 # cbot — the library: event loop, sockets, TLS, HTTP, JSON, Telegram Bot API, storage, router.
-# Builds and tests on its own; a bot uses it via add_subdirectory (see ../bot).
+# Builds and tests on its own; a bot uses it via add_subdirectory(<path to cbot>).
 cmake_minimum_required(VERSION 4.0)
 project(cbot_lib LANGUAGES C CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CbotProject)    # options, tags, cbot_add()/cbot_test(), toolchain, cbot_std
-add_subdirectory(deps)  # yyjson, wolfSSL (submodules)
+add_subdirectory(deps)  # yyjson (a submodule); wolfSSL from CBOT_WOLFSSL_SOURCE when chosen
 include(CbotTls)        # cbot_tls_deps for the selected backend
 cbot_summary()
 
@@ -277,7 +277,7 @@ if(CBOT_BUILD_TESTS)
   cbot_test(test_tls LABELS network)
   cbot_test(test_http_client_net LABELS network)
   # The provider example of docs/storage-providers.md, compiled and run from the document itself.
-  set(_doc ${CMAKE_CURRENT_SOURCE_DIR}/../docs/storage-providers.md)
+  set(_doc ${CMAKE_CURRENT_SOURCE_DIR}/docs/storage-providers.md)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_doc})
   file(READ ${_doc} _doc_text)
   string(REGEX MATCH "<!-- example: test_storage_example -->\n```cpp\n(.*)\n```" _found "${_doc_text}")

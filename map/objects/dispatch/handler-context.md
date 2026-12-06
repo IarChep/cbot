@@ -34,7 +34,7 @@ the library's own texts for the bot's `parse_mode`.
 ## If you change this
 
 - **Hits:** C++ module interface imported by most of `src/bot`, `src/modules`, `src/testing`: a
-  near-full rebuild; every handler's API (`../../docs/entry-point.md`); the literature bot `../bot/`
+  near-full rebuild; every handler's API (`docs/entry-point.md`); the literature bot `../bot/`
 - **Does not hit:** routing order ([router](router.md))
 
 ## Surfaces

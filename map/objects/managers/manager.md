@@ -34,7 +34,7 @@ frame. A key owned by another shard is one `on_shard` round trip. `ask()` inside
 
 ## If you change this
 
-- **Hits:** the literature bot's entities (`../bot/src/lit/model.cppm`); `bench_manager`; `test_manager`; `../../docs/managers.md`
+- **Hits:** the literature bot's entities (`../bot/src/lit/model.cppm`); `bench_manager`; `test_manager`; `docs/managers.md`
 - **Does not hit:** plain collections used without a manager
 
 ## Surfaces
