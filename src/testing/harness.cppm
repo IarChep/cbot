@@ -49,7 +49,7 @@ class harness {
       auto steps = modules::entity_openers<Roots...>(*s.managers);  // as cbot::bot: entities, then modules
       steps.emplace_back([this, i, &s, json, sjson] {
         sets_[i] = std::make_unique<set_type>(modules::shard_env{
-            .shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .modules_json = json, .services_json = sjson,
+            .shard = i, .api = &s.api, .db = s.db, .storage = s.storage, .managers = s.managers, .jobs = s.jobs, .modules_json = json, .services_json = sjson,
             .provided = &provided_});
         s.modules = sets_[i].get();
         modules::register_module_jobs(*sets_[i], s);

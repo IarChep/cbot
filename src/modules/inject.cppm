@@ -4,6 +4,7 @@
 //   tg::api&, storage::database& -> the shard's (database: the default role)
 //   storage::role<"cache">&, storage::role<"cache", P>& -> that role of the shard (P: bound in code)
 //   cbot::manager<E>&           -> this shard's manager of entity E (spec F)
+//   cbot::jobs_t&               -> this shard's job scheduler (phase 5 C.2: services schedule jobs)
 //   const M::config&            -> config.json "modules": {"<name>": {...}} (defaults when absent)
 //   a service S&                -> this shard's S (spec G.1; services are made first, in their order)
 //   anything else, const T&     -> this shard's copy of what bot.provide(obj) got
@@ -54,6 +55,7 @@ struct shard_env {
   storage::database* db = nullptr;
   storage::shard_storage* storage = nullptr;  // every role (storage::role<"name">&)
   manager_set* managers = nullptr;            // cbot::manager<E>&
+  jobs_t* jobs = nullptr;                     // cbot::jobs_t&
   std::string modules_json = {};   // config "modules": {...}, raw
   std::string services_json = {};  // config "services": {...}, raw
   const providers* provided = nullptr;
@@ -403,6 +405,9 @@ class shard_set {
       return detail::remote_v<typename T::service_type>;
     } else if constexpr (std::same_as<T, tg::api>) {
       return *env_.api;
+    } else if constexpr (std::same_as<T, jobs_t>) {
+      if (!env_.jobs) throw config_error(std::format("{} needs the job scheduler, and the bot has no storage", owner));
+      return *env_.jobs;
     } else if constexpr (std::same_as<T, storage::database>) {
       if (!env_.db) throw config_error(std::format("{} needs storage, and the bot has none", owner));
       return *env_.db;
@@ -425,7 +430,8 @@ class shard_set {
       if (!made && env_.provided) made = env_.provided->make(std::type_index(typeid(T)));
       if (!made)
         throw config_error(std::format("{} needs {}: give it with bot.provide({}{{...}})", owner,
-                                       std::meta::display_string_of(^^T), std::meta::display_string_of(^^T)));
+                                       std::meta::display_string_of(std::meta::dealias(^^T)),
+                                       std::meta::display_string_of(std::meta::dealias(^^T))));
       return *static_cast<T*>(made.get());
     }
   }

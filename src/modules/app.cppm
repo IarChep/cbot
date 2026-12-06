@@ -79,6 +79,7 @@ class bot : private detail::runtime {  // spec B.2: no public base
                                                                       .db = s.db,
                                                                       .storage = s.storage,
                                                                       .managers = s.managers,
+                                                                      .jobs = s.jobs,
                                                                       .modules_json = settings().modules.text,
                                                                       .services_json = settings().services.text,
                                                                       .provided = &provided_});

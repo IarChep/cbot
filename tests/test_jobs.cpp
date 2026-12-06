@@ -49,6 +49,33 @@ task<> remind::fire(job_context& j, reminder r) {
 }
 }  // namespace jb
 
+namespace jsvc {  // a service schedules jobs through its constructor's cbot::jobs_t& (spec C.2)
+struct nudge {
+  [[=cbot::shard_key{}]] std::int64_t chat = 0;
+};
+std::atomic<int> g_nudged{0};
+struct [[=cbot::service("planner")]] planner {
+  cbot::jobs_t& jobs;
+  explicit planner(cbot::jobs_t& j) : jobs(j) {}
+  task<std::string> plan(std::int64_t chat);
+};
+task<std::string> planner::plan(std::int64_t chat) { co_return co_await jobs.after(0s, nudge{chat}); }
+struct [[=cbot::module("plans")]] plans {
+  planner& p;
+  explicit plans(planner& pp) : p(pp) {}
+  [[=cbot::on::command("plan")]] task<std::string> plan(context& c);
+  [[=cbot::on::job]] task<> fire(job_context&, nudge);
+};
+task<std::string> plans::plan(context& c) {
+  auto id = co_await p.plan(c.chat_id());
+  co_return "planned " + id;
+}
+task<> plans::fire(job_context&, nudge) {
+  g_nudged.fetch_add(1);
+  co_return;
+}
+}  // namespace jsvc
+
 template <class P>
 void wait_until(P done) {
   for (int i = 0; i < 400 && !done(); ++i) std::this_thread::sleep_for(5ms);
@@ -74,6 +101,17 @@ int main() {
            std::format("N={}: the module's on::job ran on the shard of the job's chat ({} on {})", n, jb::g_fired.load(), jb::g_shard.load()));
     t.user(chat).send("/orphan");
     expect(t.replied("refused: jobs: no handler for job type"), std::format("N={}: a job type without on::job is refused at after()", n));
+  }
+  for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
+    jsvc::g_nudged = 0;
+    testing::harness<^^jsvc> t({.threads = n});
+    t.user(7).send("/plan");
+    for (int i = 0; i < 300 && jsvc::g_nudged.load() == 0; ++i) {
+      if (n == 1) t.bot().run(cbot::sleep(10ms));  // one thread: drive its loop
+      else std::this_thread::sleep_for(10ms);
+    }
+    expect(t.replied("planned ") && jsvc::g_nudged.load() == 1,
+           std::format("N={}: a service schedules a job through its cbot::jobs_t& (nudged {})", n, jsvc::g_nudged.load()));
   }
   {  // stored: survives the bot being made again on the same file
     auto file = std::filesystem::temp_directory_path() / std::format("cbot-jobs-{}.db", std::random_device{}());
