@@ -37,6 +37,7 @@ cbot_example(states)
 cbot_example(storage)
 cbot_example(jobs)
 cbot_example(services)
+cbot_example(guards)
 
 # Without a token and a config file the bot says what is missing and exits 1.
 add_test(NAME example_hello_no_token COMMAND env -u CBOT_TOKEN $<TARGET_FILE:example_hello>)
