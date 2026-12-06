@@ -87,6 +87,10 @@ class harness {
    public:
     // A message in the user's private chat (chat id = user id).
     const std::vector<sent>& send(std::string text) { return h_->keep(h_->bot_.text(std::move(text), id_, id_)); }
+    // A document in the user's private chat.
+    const std::vector<sent>& send_document(std::string file_id, std::string file_name) {
+      return h_->keep(h_->bot_.document(std::move(file_id), std::move(file_name), id_, id_));
+    }
     // A press of a button with this data.
     template <cbot::button_data T>
     const std::vector<sent>& press(const T& data) {

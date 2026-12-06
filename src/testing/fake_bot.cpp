@@ -406,6 +406,15 @@ std::vector<sent> fake_bot::interrupted_dialogs() {
   return settle();
 }
 
+std::vector<sent> fake_bot::document(std::string file_id, std::string file_name, std::int64_t chat, std::int64_t user) {
+  p_->clear_log();
+  auto id = p_->next_id++;
+  p_->push_json(std::format(
+      R"({{"update_id":{},"message":{{"message_id":{},"date":0,"chat":{},"from":{},"document":{{"file_id":{},"file_unique_id":{},"file_name":{}}}}}}})",
+      id, id, impl::chat_json(chat), p_->user_json(user), json::serialize(file_id), json::serialize("u" + file_id), json::serialize(file_name)));
+  return settle();
+}
+
 std::vector<sent> fake_bot::text(std::string text, std::int64_t chat, std::int64_t user) {
   p_->clear_log();
   push_text(std::move(text), chat, user);

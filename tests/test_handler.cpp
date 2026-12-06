@@ -1,5 +1,6 @@
 import std;
 import cbot.core;
+import cbot.tg.api;
 import cbot.bot.router;
 import cbot.modules;
 import cbot.testing.bot;
@@ -49,7 +50,29 @@ struct [[=cbot::module("forms")]] forms {
 task<std::string> forms::later(context&) { co_return "later"; }
 }  // namespace hm
 
+namespace hd {  // documents from the test bench (litbot plan task 1)
+struct [[=cbot::module("docs")]] docs {
+  [[=cbot::on::media(cbot::media_kind::document)]] std::string got(context& c) {
+    auto& d = *c.msg().document;
+    return "doc " + d.file_name.value_or("") + " " + d.file_id;
+  }
+  [[=cbot::on::command("upload")]] task<> upload(context& c);
+};
+task<> docs::upload(context& c) {
+  auto m = co_await c.ask<tg::message>("send a file");
+  co_await c.reply(m.document ? "asked " + m.document->file_id : std::string("no file"));
+}
+}  // namespace hd
+
 int main() {
+  for (std::size_t n : {std::size_t(1), std::size_t(4)}) {
+    testing::harness<^^hd> t({.threads = n});
+    t.user(5).send_document("F1", "r.docx");
+    expect(t.replied("doc r.docx F1"), std::format("N={}: a document reaches on::media(document)", n));
+    t.user(5).send("/upload");
+    t.user(5).send_document("F2", "x.docx");
+    expect(t.replied("asked F2"), std::format("N={}: ask<tg::message> gets a document", n));
+  }
   testing::harness<^^hm> t0({.threads = 1});
   auto& bot = t0.bot();
   bool& called = hm::g_called;

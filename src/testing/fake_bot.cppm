@@ -89,6 +89,8 @@ class fake_bot {
 
   std::vector<sent> text(std::string text, std::int64_t chat = 1, std::int64_t user = 1);
   std::vector<sent> press(std::string callback_data, std::int64_t chat = 1, std::int64_t user = 1);
+  // A message with a document (message.document: file_id, file_name).
+  std::vector<sent> document(std::string file_id, std::string file_name, std::int64_t chat = 1, std::int64_t user = 1);
   std::vector<sent> feed_json(std::string update_json);  // a whole update as Telegram sends it
   std::vector<sent> feed(tg::update u);
 
