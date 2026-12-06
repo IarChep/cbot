@@ -71,7 +71,7 @@ log::level level_of(std::string_view s) {
 task<void> cancel_state(context& c) {
   bool had = c.has_chat() && c.has_user() && c.env().db && !(co_await c.state().current()).empty();
   if (had) co_await c.state().clear();
-  co_await c.reply(c.tr(had ? "cbot.cancelled" : "cbot.nothing_to_cancel"));
+  co_await c.reply(c.plain(c.tr(had ? "cbot.cancelled" : "cbot.nothing_to_cancel")));
 }
 
 }  // namespace

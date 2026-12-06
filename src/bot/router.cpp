@@ -94,16 +94,16 @@ router& router::add_help(std::string name) {
       if (mods)
         for (auto& e : mods->commands)
           if (!e.description.empty() && on(e)) text += std::format("\n/{} — {}", e.key, e.description);
-      co_await c.reply(std::move(text));
+      co_await c.reply(c.plain(text));
       co_return;
     }
     if (mods)
       for (auto& e : mods->commands)
         if (e.key == what && on(e)) {
-          co_await c.reply(c.tr("cbot.usage", what, e.usage) + std::string(e.usage_help));
+          co_await c.reply(c.plain(c.tr("cbot.usage", what, e.usage) + std::string(e.usage_help)));
           co_return;
         }
-    co_await c.reply(c.tr("cbot.help_unknown", what));
+    co_await c.reply(c.plain(c.tr("cbot.help_unknown", what)));
   };
   return add_command(std::move(name), show);
 }
@@ -237,7 +237,7 @@ task<void> router::report_failure(context& ctx, std::exception_ptr e) {
     co_return;
   }
   log::exception(e);
-  if (ctx.has_chat()) co_await ctx.reply(ctx.tr("cbot.failed"));
+  if (ctx.has_chat()) co_await ctx.reply(ctx.plain(ctx.tr("cbot.failed")));
 }
 
 task<void> router::report_interrupted(context& ctx, interrupted_dialog d) {

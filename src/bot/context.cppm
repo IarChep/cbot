@@ -390,6 +390,10 @@ class context {
   // Inline buttons, one per option; the index of the pressed one.
   task<std::size_t> choose(std::string question, std::vector<std::string> options);
 
+  // Plain text escaped for the bot's parse_mode (HTML, MarkdownV2, Markdown; unchanged without one):
+  // the library's own replies are plain, and a command's usage "<who>" is not markup.
+  std::string plain(std::string_view text) const;
+
   // Text in the user's language: the bot's texts, then cbot's built-in ones.
   template <class... A>
   inline std::string tr(std::string_view key, A&&... args) const {
@@ -557,7 +561,7 @@ task<T> context::ask(std::string question, ask_options<T> opts) {
     auto v = answer_of<T>();
     if (callback() && v) co_await answer();
     if (v && (!opts.check || opts.check(*v))) co_return std::move(*v);
-    co_await reply(opts.retry.empty() ? tr("cbot.retry") : opts.retry);
+    co_await reply(opts.retry.empty() ? plain(tr("cbot.retry")) : opts.retry);
   }
 }
 

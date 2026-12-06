@@ -200,7 +200,7 @@ task<void> command_body(M& m, context& c, std::index_sequence<I...>) {
   }();
   if (!parsed) {
     auto [params, help] = usage_of<F>();
-    co_await c.reply(c.tr("cbot.usage", c.command(), params) + help);
+    co_await c.reply(c.plain(c.tr("cbot.usage", c.command(), params) + help));
     co_return;
   }
   co_await cbot::detail::deliver(c, [&] { return std::apply([&](auto&... a) { return m.[:F:](c, std::move(a)...); }, *parsed); });

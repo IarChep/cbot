@@ -124,6 +124,16 @@ int main() {
   t = texts(bot.text("/help nothing"));
   expect(t.size() == 1 && t[0].contains("/nothing"), "/help of an unknown command says so");
 
+  // the library's own texts are plain: escaped for the bot's parse_mode (a live /review with HTML failed)
+  bot.configure([](services& s) { s.api.default_parse_mode = "HTML"; });
+  t = texts(bot.text("/remind"));
+  expect(t.size() == 1 && t[0].contains("/remind &lt;s&gt; &lt;text&gt;") && !t[0].contains("<s>"), "usage escaped for HTML");
+  t = texts(bot.text("/help ban"));
+  expect(t.size() == 1 && t[0].contains("&lt;who&gt;"), "/help <command> escaped for HTML");
+  bot.configure([](services& s) { s.api.default_parse_mode = "MarkdownV2"; });
+  t = texts(bot.text("/page 3 4"));
+  expect(t.size() == 1 && t[0].contains(R"(\\[p\\])"), std::format("usage escaped for MarkdownV2: {}", t.empty() ? "" : t[0]));
+  bot.configure([](services& s) { s.api.default_parse_mode = ""; });
   bot.language("ru");
   t = texts(bot.text("/remind"));
   expect(t.size() == 1 && t[0].contains("Формат: /remind"), "usage in the user's language");

@@ -212,7 +212,7 @@ task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::update
   auto cmd = std::string(c.command());
   if (!cmd.empty() && cmd == s_->cancel_command) {
     co_await cancel(s, dialog_cancelled::why::command);
-    co_await c.reply(c.tr("cbot.cancelled"));
+    co_await c.reply(c.plain(c.tr("cbot.cancelled")));
     co_return;
   }
   if (!cmd.empty() && root_->has_command(cmd)) {  // any other command ends the dialog, then runs

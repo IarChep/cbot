@@ -44,6 +44,20 @@ const tg::user& bot_base::me() const {
   return *me_;
 }
 
+std::string context::plain(std::string_view text) const {
+  const auto& mode = s_->api.default_parse_mode;
+  if (mode == "HTML") return html(text);
+  std::string_view special = mode == "MarkdownV2" ? std::string_view("_*[]()~`>#+-=|{}.!\\") : mode == "Markdown" ? std::string_view("_*`[") : std::string_view();
+  if (special.empty()) return std::string(text);
+  std::string out;
+  out.reserve(text.size() + 8);
+  for (char ch : text) {
+    if (special.contains(ch)) out += '\\';
+    out += ch;
+  }
+  return out;
+}
+
 std::string html(std::string_view text) {
   std::string out;
   out.reserve(text.size());
