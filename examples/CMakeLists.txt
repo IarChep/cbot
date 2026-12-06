@@ -31,6 +31,7 @@ function(cbot_example name)
 endfunction()
 
 cbot_example(hello NO_SOURCES)
+cbot_example(dialogs)
 
 # Without a token and a config file the bot says what is missing and exits 1.
 add_test(NAME example_hello_no_token COMMAND env -u CBOT_TOKEN $<TARGET_FILE:example_hello>)
