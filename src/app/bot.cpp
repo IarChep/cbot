@@ -170,10 +170,12 @@ task<void> detail::runtime::serve(impl& p, std::size_t i) {
   if (stopped) co_await just_stopped();
 }
 
-// One shard. Shard 0 opens storage first (migrations, persistent jobs, getMe, the command menu),
-// then lets the others start, waits until each has its dispatcher, and only then takes updates
-// (polling or webhook) and routes each to the shard of its chat. Ctrl+C on shard 0 stops every
-// shard: stop taking updates, finish running handlers (up to 10 s), shutdown hooks.
+// One shard (the order is described in docs/entry-point.md). Shard 0 opens storage first (getMe,
+// the library's commands), then lets the others start; each makes its scheduler, services and
+// modules; shard 0 publishes the command menu, waits until every shard has its dispatcher, resumes
+// stored jobs, reports interrupted dialogs, and only then takes updates (polling or webhook) and
+// routes each to the shard of its chat. Ctrl+C on shard 0 stops every shard: stop taking updates,
+// finish running handlers (up to 10 s), cancel jobs, stop modules and services, close managers.
 task<void> detail::runtime::serve_shard(impl& p, std::size_t i, shard_parts& s) {
   auto& cfg = p.cfg;
   if (i == 0) {
