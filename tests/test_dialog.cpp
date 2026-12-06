@@ -66,11 +66,25 @@ task<> dlg::slowask(context& c) {
 namespace btn {
 int got = -1;
 std::size_t chosen = 99;
+std::string asked;
+struct panel {  // a button of an earlier message, not part of any ask()
+  int n = 0;
+};
 struct [[=cbot::module("btn")]] btn {
   [[=cbot::on::command("pick")]] task<> pick(context& c);
   [[=cbot::on::command("choose")]] task<> choose(context& c);
+  [[=cbot::on::command("name")]] task<> name(context& c);
+  [[=cbot::on::button]] task<> open(context& c, panel p);
 };
 task<> btn::pick(context& c) { got = (co_await c.ask<press>("Press", {.keyboard = tg::keyboard{}.button("one", press{1})})).n; }
+task<> btn::name(context& c) {
+  alive_guard g;
+  asked = co_await c.ask("Name?");
+}
+task<> btn::open(context& c, panel p) {
+  co_await c.reply(std::format("panel {}", p.n));
+  asked = co_await c.ask("Panel name?");  // the press runs as a new update: it may ask in turn
+}
 task<> btn::choose(context& c) { chosen = co_await c.choose("?", {"A", "B"}); }
 }  // namespace btn
 
@@ -263,6 +277,13 @@ int main() {
     bot.text("x");
     expect(texts == std::vector<std::string>{"x"}, "dialog is over");
 
+    // the interrupting command runs as an update of its own: it may ask in turn
+    bot.text("/signup");
+    expect(last_text(bot.text("/signup")) == "\"Name?\"", "a command that interrupts a dialog can ask");
+    expect(last_text(bot.text("Ann")) == "\"Age?\"", "and its dialog goes on");
+    bot.text("/cancel");
+    expect(alive == 0, "both dialogs unwound");
+
     // unknown command is just text
     bot.text("/signup");
     expect(last_text(bot.text("/unknowncmd")) == "\"Age?\"", "unregistered command is an answer");
@@ -299,6 +320,23 @@ int main() {
     expect(shown.size() == 1 && testing::callback_data(shown[0]).size() == 2, "choose shows one button per option");
     bot.press(testing::callback_data(shown[0]).at(1));
     expect(chosen == 1, "choose returns the index");
+
+    // a press ask() cannot take (another button of an earlier message) ends the dialog and runs its own handler
+    btn::asked.clear();
+    bot.text("/name");
+    out = bot.press(encode_button(btn::panel{3}));
+    expect(std::ranges::none_of(out, [](auto& s) { return s.json.contains("try again"); }), "no retry for a foreign press");
+    expect(std::ranges::any_of(out, [](auto& s) { return s.json.contains("panel 3"); }), "the press reaches its handler");
+    expect(last_text(out) == "\"Panel name?\"" && alive == 0, "the old dialog unwound; the new handler asks");
+    bot.text("Bob");
+    expect(btn::asked == "Bob", "the text answers the new dialog");
+    // a foreign press while ask<T> waits for a button
+    got = -1;
+    bot.text("/pick");
+    bot.press(encode_button(btn::panel{4}));
+    bot.press(encode_button(press{1}));
+    expect(got == -1, "the press of another type ended ask<press>");
+    bot.text("/cancel");
   }
 
   // ---- Review Focus 5: users of one group chat; two quick messages ----

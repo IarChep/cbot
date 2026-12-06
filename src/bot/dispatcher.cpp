@@ -29,6 +29,7 @@ struct dispatcher::session final : dialog_hooks {
   std::optional<dialog_cancelled::why> cancelled;
   bool done = false;
   bool marked = false;  // its dialog mark is stored (written at the first ask())
+  bool (*takes_press)(const tg::update&) = nullptr;  // of the ask() waiting
   std::weak_ptr<session> self;
 
   // The limit of active time (spec I.5): a loop timer stops the handler's scope; while it waits in
@@ -70,8 +71,9 @@ struct dispatcher::session final : dialog_hooks {
   }
 
   task<void> mark();
-  task<void> next_update() override {
+  task<void> next_update(bool (*takes)(const tg::update&)) override {
     if (cancelled) throw dialog_cancelled(*cancelled);
+    takes_press = takes;
     if (!marked) co_await mark();
     disarm();  // waiting for the user is not the handler's time
     struct rearm {
@@ -196,6 +198,16 @@ task<void> dispatcher::handle(tg::update u, std::string raw) {
   }
   auto s = it->second;
   context c(*s_, u, raw);  // for the root middleware (antiflood, counters see the answer too)
+  detail::context_access::parse_command(c, root_->bot_username());
+  auto cmd = c.command();
+  // Another registered command, or a press this ask() does not take (a menu of an earlier message),
+  // ends the dialog and runs as a new update: its handler may ask in turn.
+  bool other_command = !cmd.empty() && cmd != s_->cancel_command && root_->has_command(cmd);
+  if (other_command || (u.callback_query && !s->takes_press(u))) {
+    co_await cancel(s, dialog_cancelled::why::command);
+    co_await start(std::move(u), std::move(raw));
+    co_return;
+  }
   co_await root_->dispatch(c, [&](context& ctx) { return answer(s, ctx, std::move(u), std::move(raw)); });
 }
 
@@ -208,16 +220,9 @@ task<void> dispatcher::start(tg::update u, std::string raw) {
 }
 
 task<void> dispatcher::answer(std::shared_ptr<session> s, context& c, tg::update u, std::string raw) {
-  detail::context_access::parse_command(c, root_->bot_username());
-  auto cmd = std::string(c.command());
-  if (!cmd.empty() && cmd == s_->cancel_command) {
+  if (!c.command().empty() && c.command() == s_->cancel_command) {
     co_await cancel(s, dialog_cancelled::why::command);
     co_await c.reply(c.plain(c.tr("cbot.cancelled")));
-    co_return;
-  }
-  if (!cmd.empty() && root_->has_command(cmd)) {  // any other command ends the dialog, then runs
-    co_await cancel(s, dialog_cancelled::why::command);
-    co_await root_->route(c);
     co_return;
   }
   waiters_.erase(s->my_key());

@@ -10,7 +10,8 @@ export namespace cbot {
 
 // Turns incoming updates into handler runs: one chat's updates in order, chats in parallel.
 // A handler runs in a session; one waiting in ask() is parked under its (chat, user) and gets that
-// pair's next update (after the root middleware) instead of the router.
+// pair's next update (after the root middleware) instead of the router; another registered command
+// or a press that ask() does not take ends it and runs as a new update.
 class dispatcher {
  public:
   dispatcher(detail::router& root, services& s);

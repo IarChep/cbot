@@ -123,7 +123,9 @@ struct handler_timeout : error {
 // How ask() waits for the next update of its (chat, user); implemented by the dispatcher.
 class dialog_hooks {
  public:
-  virtual task<void> next_update() = 0;  // the context now shows it; throws dialog_cancelled
+  // The context now shows it; throws dialog_cancelled. `takes_press`: whether this ask() takes a
+  // button press as its answer; a press it does not take ends the dialog and is routed as usual.
+  virtual task<void> next_update(bool (*takes_press)(const tg::update&)) = 0;
   virtual void set_time_limit(std::chrono::milliseconds limit) = 0;  // from now on, active time only
 
  protected:
@@ -383,8 +385,9 @@ class context {
   // T: std::string (text), integers / double (the whole text parsed), tg::message (any message), or a
   // button data struct (keyboard::button(text, T{...}); the press is answered). A wrong answer gets
   // `retry` and the question stays open. Afterwards c.msg() / c.text() show the answer; references
-  // taken earlier stay valid. /cancel (bot_base::cancel_command), another registered command or
-  // services::dialog_timeout throw dialog_cancelled into the handler.
+  // taken earlier stay valid. /cancel (bot_base::cancel_command), another registered command, a
+  // press of a button that is not a T (a menu of an earlier message) or services::dialog_timeout
+  // throw dialog_cancelled into the handler; the command or the press then runs as a new update.
   template <class T = std::string>
   task<T> ask(std::string question, ask_options<T> opts = {});
   // Inline buttons, one per option; the index of the pressed one.
@@ -547,6 +550,15 @@ std::optional<T> context::answer_of() {
   }
 }
 
+namespace detail {
+// For dialog_hooks::next_update: a press is ask<T>'s answer only if it decodes as a T.
+template <class T>
+bool takes_press(const tg::update& u) {
+  if constexpr (button_data<T>) return u.callback_query && decode_button<T>(u.callback_query->data.value_or("")).value;
+  else return false;
+}
+}  // namespace detail
+
 template <class T>
 task<T> context::ask(std::string question, ask_options<T> opts) {
   if (!has_chat() || !has_user()) throw cbot::error("ask needs a chat and a user");
@@ -557,7 +569,7 @@ task<T> context::ask(std::string question, ask_options<T> opts) {
     throw std::logic_error("ask() inside a transaction or a manager's update: collect the answers first, then write");
   co_await reply(std::move(question), std::move(opts.keyboard));
   for (;;) {
-    co_await dialog_->next_update();
+    co_await dialog_->next_update(&detail::takes_press<T>);
     auto v = answer_of<T>();
     if (callback() && v) co_await answer();
     if (v && (!opts.check || opts.check(*v))) co_return std::move(*v);
