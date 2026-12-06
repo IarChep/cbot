@@ -40,6 +40,10 @@ cbot_example(services)
 cbot_example(guards)
 cbot_example(texts NO_SOURCES)
 
+# The showcase: every example's module in one bot, plus a menu.
+cbot_example(showcase LIBS example_hello_mod example_dialogs_mod example_buttons_mod example_states_mod
+             example_storage_mod example_jobs_mod example_services_mod example_guards_mod example_texts_mod)
+
 # Without a token and a config file the bot says what is missing and exits 1.
 add_test(NAME example_hello_no_token COMMAND env -u CBOT_TOKEN $<TARGET_FILE:example_hello>)
 set_tests_properties(example_hello_no_token PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
